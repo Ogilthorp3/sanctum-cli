@@ -18,6 +18,7 @@ Pure, testable orchestration over injected seams plus live macOS TB5 discovery:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFAULT_CLUSTER_PORT",
+    "DEFAULT_OMLX_MODEL",
     "DEFAULT_TB5_LOCAL_IP",
     "DEFAULT_TB5_PEER_HOST",
     "DEFAULT_TB5_PEER_IP",
@@ -49,13 +51,16 @@ __all__ = [
     "ModelRecommendation",
     "Tb5LinkStatus",
     "build_mlx_hostfile",
+    "build_omlx_runner_script",
     "detect_local_tb5",
     "detect_rdma_status",
     "load_cluster_state",
     "park_local_mlx_services",
+    "pick_omlx_coordinator",
     "plan_cluster_sharding",
     "probe_tb5_tcp",
     "recommended_models_for_vram",
+    "resolve_omlx_python",
     "run_live_tb5_bench",
     "save_cluster_state",
     "stop_tb5_cluster",
@@ -67,6 +72,7 @@ DEFAULT_TB5_LOCAL_IP = "10.0.5.1"
 DEFAULT_TB5_PEER_IP = "10.0.5.2"
 DEFAULT_TB5_PEER_HOST = "mbp"
 DEFAULT_CLUSTER_PORT = 1340
+DEFAULT_OMLX_MODEL = "~/.omlx/models/GLM-5.3-Flash-oQ3e-mtp"
 _DEFAULT_USABLE_FRACTION = 0.80
 _OS_RESERVE_GB = 4
 _LOCAL_MLX_LABELS: tuple[str, ...] = ("haus.sanctum.mlx", "haus.sanctum.mlx-coder")
@@ -90,6 +96,7 @@ class ClusterEngine(StrEnum):
     """Inference server runtime driven by ``sanctum hive tb5``."""
 
     MLX_LM = "mlx-lm"
+    OMLX = "omlx"
     SANCTUM_MLX = "sanctum-mlx"
 
 
@@ -185,6 +192,13 @@ class ModelRecommendation:
 
 
 _MODEL_CATALOG: tuple[ModelRecommendation, ...] = (
+    ModelRecommendation(
+        hf_id="Jundot/GLM-5.3-Flash-oQ3e-mtp",
+        params="320B MoE (18B active, 3.69 bpw + MTP)",
+        est_vram_gb=135,
+        recommended_mode=ClusterMode.PIPELINE,
+        notes="Flagship 320B MoE — 28s boot, 21 tok/s w/ Lightning MTP via `--engine omlx` on 192 GB TB5",
+    ),
     ModelRecommendation(
         hf_id="mlx-community/Qwen3-235B-A22B-4bit",
         params="235B MoE (22B active)",
@@ -324,6 +338,209 @@ def build_mlx_hostfile(nodes: Sequence[ClusterNode]) -> list[dict[str, Any]]:
         }
         for n in ordered
     ]
+
+
+def pick_omlx_coordinator(nodes: Sequence[ClusterNode]) -> tuple[ClusterNode, list[ClusterNode]]:
+    """Select the highest-RAM node as oMLX Rank 0 coordinator (holds MTP head & larger stage).
+
+    Returns ``(coordinator, ordered_nodes)`` where ``ordered_nodes[0]`` is the coordinator
+    and the remaining nodes follow in descending RAM order.
+    """
+    if len(nodes) < 2:
+        msg = "oMLX cluster requires at least 2 Apple Silicon nodes"
+        raise ValueError(msg)
+    ordered = sorted(nodes, key=lambda n: (-n.memory_gb, 0 if n.is_local else 1, n.name))
+    return ordered[0], ordered
+
+
+def resolve_omlx_python(peer_host: str | None = None) -> str:
+    """Resolve the Homebrew oMLX virtualenv Python executable locally or on ``peer_host``."""
+    probe = (
+        'for p in /opt/homebrew/Cellar/omlx/*/libexec/bin/python3.*; do '
+        '[ -x "$p" ] && echo "$p"; done | sort -V | tail -n 1'
+    )
+    try:
+        if peer_host:
+            res = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", peer_host, probe],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            found = res.stdout.strip()
+            if found:
+                return found
+        else:
+            candidates = sorted(Path("/opt/homebrew/Cellar/omlx").glob("*/libexec/bin/python3.*"))
+            exes = [p for p in candidates if p.is_file() and os.access(p, os.X_OK) and not p.name.endswith("-config")]
+            if exes:
+                return str(exes[-1])
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "/opt/homebrew/Cellar/omlx/0.8.4/libexec/bin/python3.11"
+
+
+def build_omlx_runner_script(
+    *,
+    model_path: str,
+    coordinator: ClusterNode,
+    ordered_nodes: Sequence[ClusterNode],
+    omlx_python_map: dict[str, str],
+    backend: ClusterBackend = ClusterBackend.RING,
+    mtp: bool = True,
+    mtp_depth: int = 3,
+    context_tokens: int = 8192,
+    reserve_gb: int = 8,
+    memory_guard_tier: str = "aggressive",
+    local_node_ssh_from_coord: str | None = None,
+) -> str:
+    """Generate a self-contained oMLX DistributedJobSupervisor runner script for Rank 0."""
+    node_specs: list[dict[str, Any]] = []
+    host_specs: list[dict[str, Any]] = []
+    for rank, node in enumerate(ordered_nodes):
+        # Conservative Metal working-set capacity (~93% on 128 GB, ~80% on 64 GB)
+        cap_gb = max(16, int(node.memory_gb * (0.93 if node.memory_gb >= 96 else 0.80)))
+        node_specs.append(
+            {
+                "node_id": node.name,
+                "rank": rank,
+                "capacity_gb": cap_gb,
+                "reserve_gb": reserve_gb,
+            }
+        )
+        if node.name == coordinator.name:
+            ssh_target = "127.0.0.1"
+        elif node.is_local:
+            ssh_target = local_node_ssh_from_coord or node.name
+        else:
+            ssh_target = node.ssh_target
+        host_specs.append(
+            {
+                "node_id": node.name,
+                "ssh": ssh_target,
+                "ips": [node.tb5_ip],
+                "rdma": [],
+                "python_executable": omlx_python_map.get(node.name, omlx_python_map.get("default", "")),
+            }
+        )
+
+    cfg = {
+        "model_path": model_path,
+        "backend": backend.value,
+        "mtp": mtp,
+        "mtp_depth": mtp_depth if mtp else 0,
+        "context_tokens": context_tokens,
+        "memory_guard_tier": memory_guard_tier,
+        "nodes": node_specs,
+        "hosts": host_specs,
+        "coord_py": omlx_python_map.get(coordinator.name, ""),
+    }
+    cfg_json = json.dumps(cfg, indent=2)
+    return f"""#!/usr/bin/env python3
+from __future__ import annotations
+import json, os, signal, sys, time
+from pathlib import Path
+from omlx.cluster.deployment import ClusterDeployment
+from omlx.cluster.launch import DistributedJobSupervisor
+from omlx.cluster.performance import execution_profile
+from omlx.cluster.planner import NodeBudget, inspect_safetensors_layout, plan_unequal_pipeline
+
+CFG = json.loads({cfg_json!r})
+GiB = 1024**3
+model_dir = str(Path(CFG["model_path"]).expanduser())
+layout = inspect_safetensors_layout(model_dir)
+budgets = tuple(
+    NodeBudget(
+        node_id=n["node_id"],
+        rank=n["rank"],
+        capacity_bytes=n["capacity_gb"] * GiB,
+        reserve_bytes=n["reserve_gb"] * GiB,
+        role="headless",
+        memory_guard_tier=CFG["memory_guard_tier"],
+    )
+    for n in CFG["nodes"]
+)
+shard_plan = plan_unequal_pipeline(
+    layout,
+    budgets,
+    workload_profile="interactive",
+    context_tokens=CFG["context_tokens"],
+)
+plan = shard_plan.to_dict()
+exec_dict = execution_profile("interactive", auto_tune=False, sampling_rank_only=True).to_dict()
+if CFG["mtp"]:
+    exec_dict["mtp"] = True
+    exec_dict["mtp_depth"] = int(CFG["mtp_depth"])
+
+deployment = ClusterDeployment.from_dict({{
+    "schema_version": 2,
+    "deployment_id": f"sanctum-tb5-{{plan['plan_hash'][:12]}}",
+    "model": model_dir,
+    "backend": CFG["backend"],
+    "hosts": CFG["hosts"],
+    "assignments": plan["assignments"],
+    "plan_hash": plan["plan_hash"],
+    "trust_remote_code": False,
+    "execution": exec_dict,
+    "performance_profiles": [],
+    "tensor_parallel_size": 1,
+    "target_context_tokens": CFG["context_tokens"],
+    "path_map": {{}},
+}})
+
+sup = DistributedJobSupervisor(
+    deployment,
+    python_executable=CFG["coord_py"] or sys.executable,
+    preflight=True,
+    load_timeout=900.0,
+    stop_timeout=20.0,
+)
+stopping = False
+def _handle_sig(_signum, _frame):
+    global stopping
+    stopping = True
+signal.signal(signal.SIGTERM, _handle_sig)
+signal.signal(signal.SIGINT, _handle_sig)
+
+t0 = time.perf_counter()
+try:
+    ready = sup.start()
+    boot_s = round(time.perf_counter() - t0, 1)
+    payload = {{
+        "ok": True,
+        "port": sup.port,
+        "endpoint": sup.endpoint,
+        "deployment_id": deployment.deployment_id,
+        "model": model_dir,
+        "boot_sec": boot_s,
+        "lightning_mtp": (ready or {{}}).get("optimizations", {{}}).get("lightning_mtp", {{}}),
+        "assignments": [
+            {{"node_id": a["node_id"], "rank": a["rank"], "layers": f"[{{a['start_layer']}}..{{a['end_layer']}})"}}
+            for a in plan["assignments"]
+        ],
+    }}
+    print("OMLX_TB5_READY:" + json.dumps(payload), flush=True)
+    while not stopping:
+        if sup.process is not None and sup.process.poll() is not None:
+            print("OMLX_TB5_EXITED:" + str(sup.process.returncode), flush=True)
+            break
+        time.sleep(0.5)
+except BaseException as exc:
+    print(f"OMLX_TB5_ERROR:{{type(exc).__name__}}:{{exc}}", flush=True)
+    try:
+        snap = sup.snapshot().to_dict()
+        for line in (snap.get("stderr_tail") or [])[-40:]:
+            print("  [STDERR] " + line, flush=True)
+    except Exception:
+        pass
+    raise
+finally:
+    try:
+        sup.stop()
+    except Exception:
+        pass
+"""
 
 
 # ─── Live macOS TB5 & RDMA Probes ────────────────────────────────────────────
@@ -675,20 +892,28 @@ def unpark_local_mlx_services(labels: Sequence[str] = _LOCAL_MLX_LABELS) -> list
         plist = Path.home() / "Library" / "LaunchAgents" / f"{lbl}.plist"
         if not plist.is_file():
             continue
-        subprocess.run(
-            ["launchctl", "bootstrap", domain, str(plist)],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        subprocess.run(
-            ["launchctl", "kickstart", "-k", f"{domain}/{lbl}"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
+        boot_rc = -1
+        try:
+            res = subprocess.run(
+                ["launchctl", "bootstrap", domain, str(plist)],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            boot_rc = res.returncode
+        except (OSError, subprocess.SubprocessError):
+            pass
+        # Only kickstart if already bootstrapped (bootstrap starts RunAtLoad=true daemons).
+        if boot_rc != 0:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                subprocess.run(
+                    ["launchctl", "kickstart", "-k", f"{domain}/{lbl}"],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    check=False,
+                )
         woken.append(lbl)
     return woken
 
@@ -813,42 +1038,91 @@ if rank == 0:
                 )
 
 
+def _restore_omlx_settings(peer_host: str | None, state: dict[str, Any]) -> None:
+    """Restore or remove any temporary ~/.omlx/settings.json created for oMLX cluster runs."""
+    managed = state.get("omlx_temp_settings_hosts")
+    if not managed:
+        return
+    if "local" in managed:
+        local_cfg = Path.home() / ".omlx" / "settings.json"
+        local_cfg.unlink(missing_ok=True)
+    if peer_host and "peer" in managed:
+        subprocess.run(
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=5",
+                peer_host,
+                'rm -f "$HOME/.omlx/settings.json"',
+            ],
+            capture_output=True,
+            check=False,
+        )
+
+
 def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
     """Terminate any running TB5 cluster ranks cleanly and wake parked local MLX services."""
     state = load_cluster_state()
+    engine = str(state.get("engine") or ClusterEngine.MLX_LM.value)
     pid = int(state.get("pid") or 0)
+    tunnel_pid = int(state.get("tunnel_pid") or 0)
     killed = False
-    if pid > 0:
+
+    for target_pid in (tunnel_pid, pid):
+        if target_pid <= 0:
+            continue
         try:
-            os.killpg(os.getpgid(pid), signal.SIGTERM)
+            os.killpg(os.getpgid(target_pid), signal.SIGTERM)
             killed = True
         except OSError:
             try:
-                os.kill(pid, signal.SIGTERM)
+                os.kill(target_pid, signal.SIGTERM)
                 killed = True
             except OSError:
                 pass
 
     peer_host = str(state.get("peer_host") or DEFAULT_TB5_PEER_HOST)
     port = int(state.get("port") or DEFAULT_CLUSTER_PORT)
-    subprocess.run(
-        ["pkill", "-f", f"mlx_lm\\.server.*--port {port}"],
-        capture_output=True,
-        check=False,
-    )
-    subprocess.run(
-        [
-            "ssh",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=5",
-            peer_host,
-            f"pkill -f 'mlx_lm\\.server.*--port {port}' || true",
-        ],
-        capture_output=True,
-        check=False,
-    )
+
+    if engine == ClusterEngine.OMLX.value:
+        # Allow supervisor SIGTERM handler to stop both ranks cleanly before any hard cleanup
+        time.sleep(2.0)
+        subprocess.run(["pkill", "-f", "omlx\\.cluster\\.inference_worker"], capture_output=True, check=False)
+        subprocess.run(
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=5",
+                peer_host,
+                "pkill -f 'omlx_tb5_runner\\.py' || true; pkill -f 'omlx\\.cluster\\.inference_worker' || true",
+            ],
+            capture_output=True,
+            check=False,
+        )
+        _restore_omlx_settings(peer_host, state)
+    else:
+        subprocess.run(
+            ["pkill", "-f", f"mlx_lm\\.server.*--port {port}"],
+            capture_output=True,
+            check=False,
+        )
+        subprocess.run(
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=5",
+                peer_host,
+                f"pkill -f 'mlx_lm\\.server.*--port {port}' || true",
+            ],
+            capture_output=True,
+            check=False,
+        )
 
     parked = list(state.get("parked_services") or [])
     woken: list[str] = []
@@ -858,8 +1132,9 @@ def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
     save_cluster_state(
         {
             "active": False,
+            "engine": engine,
             "stopped_at": datetime.now(UTC).isoformat(),
             "last_woken_services": woken,
         }
     )
-    return {"ok": True, "stopped_pid": pid if killed else None, "woken_services": woken}
+    return {"ok": True, "engine": engine, "stopped_pid": pid if killed else None, "woken_services": woken}

@@ -11,10 +11,13 @@ from typer.testing import CliRunner
 from sanctum_cli.cli import app as cli_app
 from sanctum_cli.hive.tb5_cluster import (
     ClusterBackend,
+    ClusterEngine,
     ClusterMode,
     ClusterNode,
     Tb5LinkStatus,
     build_mlx_hostfile,
+    build_omlx_runner_script,
+    pick_omlx_coordinator,
     plan_cluster_sharding,
     recommended_models_for_vram,
 )
@@ -162,3 +165,81 @@ def test_tb5_cli_probe_tcp_firewall_diagnostic(monkeypatch: pytest.MonkeyPatch, 
     assert res.exit_code == 0, res.output
     assert "macOS Firewall Diagnostic" in res.output
     assert "socketfilterfw" in res.output
+
+
+def test_omlx_coordinator_picks_largest_ram_node_and_builds_runner() -> None:
+    nodes = _hub_and_peer(rdma=False)
+    coord, ordered = pick_omlx_coordinator(nodes)
+    assert coord.name == "peer-mac"
+    assert coord.memory_gb == 128
+    assert [n.name for n in ordered] == ["peer-mac", "hub-mac"]
+
+    script = build_omlx_runner_script(
+        model_path="~/.omlx/models/GLM-5.3-Flash-oQ3e-mtp",
+        coordinator=coord,
+        ordered_nodes=ordered,
+        omlx_python_map={"peer-mac": "/opt/omlx/py", "hub-mac": "/opt/omlx/py"},
+        mtp=True,
+        mtp_depth=3,
+        local_node_ssh_from_coord="manoir",
+    )
+    assert "plan_unequal_pipeline" in script
+    assert "OMLX_TB5_READY:" in script
+    assert '"mtp": true' in script
+    assert '"mtp_depth": 3' in script
+    assert '"ssh": "127.0.0.1"' in script
+    assert '"ssh": "manoir"' in script
+
+
+def test_tb5_cli_up_omlx_dry_run_defaults_to_glm53_and_mtp(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
+    nodes = _hub_and_peer(rdma=False)
+    link = Tb5LinkStatus(
+        bridge_up=True,
+        local_ip="10.0.5.1",
+        peer_ip="10.0.5.2",
+        link_speed_gbps=80,
+        peer_mac_visible=True,
+        rdma_local=False,
+        rdma_peer=False,
+        recommended_backend=ClusterBackend.RING,
+    )
+    monkeypatch.setattr("sanctum_cli.commands.hive_tb5_cmd.detect_local_tb5", lambda **_: (link, nodes))
+    monkeypatch.setattr("sanctum_cli.commands.hive_tb5_cmd.resolve_omlx_python", lambda _p=None: "/opt/omlx/py311")
+
+    runner = CliRunner()
+    res = runner.invoke(
+        cli_app,
+        ["hive", "tb5", "up", "--engine", ClusterEngine.OMLX.value, "--dry-run", "--json"],
+    )
+    assert res.exit_code == 0, res.output
+    data = json.loads(res.output)
+    assert data["ok"] is True
+    assert data["engine"] == "omlx"
+    assert data["coordinator"] == "peer-mac"
+    assert data["ordered_ranks"] == ["peer-mac", "hub-mac"]
+    assert data["mtp"] is True
+    assert data["mtp_depth"] == 3
+    assert "GLM-5.3-Flash-oQ3e-mtp" in data["model"]
+    assert data["local_tunnel_port"] == 1340
+    assert any("Jundot/GLM-5.3-Flash-oQ3e-mtp" in m["hf_id"] for m in data["plan"]["recommendations"])
+
+
+def test_tb5_up_refuses_when_cluster_pid_already_alive(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import os
+
+    monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
+    state_file = tmp_path / "state" / "tb5-cluster.json"
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(
+        json.dumps({"active": True, "pid": os.getpid(), "endpoint": "http://127.0.0.1:1340/v1"}),
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    res = runner.invoke(cli_app, ["hive", "tb5", "up", "--engine", "omlx"])
+    assert res.exit_code != 0
+    assert "already active" in res.output
