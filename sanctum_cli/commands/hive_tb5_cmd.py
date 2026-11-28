@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import time
 from datetime import UTC, datetime
@@ -215,7 +216,7 @@ def _ensure_temp_omlx_settings(peer_host: str, tier: str) -> list[str]:
             "-o",
             "ConnectTimeout=5",
             peer_host,
-            f'if [ ! -f "$HOME/.omlx/settings.json" ]; then mkdir -p "$HOME/.omlx" && printf %s {json.dumps(payload)} > "$HOME/.omlx/settings.json" && echo CREATED; fi',
+            f'if [ ! -f "$HOME/.omlx/settings.json" ]; then mkdir -p "$HOME/.omlx" && printf %s {shlex.quote(payload)} > "$HOME/.omlx/settings.json" && echo CREATED; fi',
         ],
         capture_output=True,
         text=True,
