@@ -183,14 +183,14 @@ def test_omlx_coordinator_picks_largest_ram_node_and_builds_runner() -> None:
         omlx_python_map={"peer-mac": "/opt/omlx/py", "hub-mac": "/opt/omlx/py"},
         mtp=True,
         mtp_depth=3,
-        local_node_ssh_from_coord="manoir",
+        local_node_ssh_from_coord="hub-mac",
     )
     assert "plan_unequal_pipeline" in script
     assert "OMLX_TB5_READY:" in script
     assert '"mtp": true' in script
     assert '"mtp_depth": 3' in script
     assert '"ssh": "127.0.0.1"' in script
-    assert '"ssh": "manoir"' in script
+    assert '"ssh": "hub-mac"' in script
 
 
 def test_tb5_cli_up_omlx_dry_run_defaults_to_glm53_and_mtp(
@@ -292,13 +292,17 @@ def test_tb5_up_refuses_during_heavy_ci_build(
     assert "Refusing TB5 launch" in res.output
 
 
-def test_local_park_labels_include_tts_and_sanctum_rs_runner() -> None:
-    from sanctum_cli.hive.tb5_cluster import _LOCAL_MLX_LABELS
+def test_local_park_labels_include_tts_and_sanctum_rs_runner(tmp_path: Path) -> None:
+    from sanctum_cli.hive.tb5_cluster import _LOCAL_MLX_LABELS, _discover_local_park_labels
 
     assert "haus.sanctum.mlx" in _LOCAL_MLX_LABELS
     assert "haus.sanctum.mlx-coder" in _LOCAL_MLX_LABELS
     assert "haus.sanctum.tts" in _LOCAL_MLX_LABELS
-    assert "actions.runner.Ogilthorp3-sanctum-rs.manoir" in _LOCAL_MLX_LABELS
+    la_dir = tmp_path / "LaunchAgents"
+    la_dir.mkdir()
+    (la_dir / "actions.runner.example-org-repo.hub-runner.plist").write_text("<plist/>", encoding="utf-8")
+    discovered = _discover_local_park_labels(agents_dir=la_dir)
+    assert "actions.runner.example-org-repo.hub-runner" in discovered
 
 
 def test_save_cluster_state_enforces_0600_for_castellan_lease(

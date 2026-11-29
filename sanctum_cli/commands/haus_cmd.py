@@ -39,6 +39,15 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from rich.console import Console
 from rich.panel import Panel
+from rich.progress import (
+    BarColumn,
+    DownloadColumn,
+    Progress,
+    SpinnerColumn,
+    TextColumn,
+    TimeRemainingColumn,
+    TransferSpeedColumn,
+)
 from rich.table import Table
 
 from sanctum_cli import hive_pulse
@@ -198,6 +207,21 @@ def _safe_extract_tar_gz(tar_path: Path, dest: Path) -> list[str]:
     return sorted(set(installed))
 
 
+def _make_download_progress() -> Progress:
+    """Live Rich byte/speed/ETA progress bar for multi-hundred-MB and multi-GB downloads."""
+    return Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(bar_width=24),
+        DownloadColumn(),
+        TransferSpeedColumn(),
+        TimeRemainingColumn(),
+        console=console,
+        transient=True,
+        disable=bool(os.environ.get("PYTEST_CURRENT_TEST")),
+    )
+
+
 def download_and_install_rust_suite(
     url: str,
     expected_sha256: str,
@@ -213,9 +237,12 @@ def download_and_install_rust_suite(
             client.stream("GET", url) as resp,
         ):
             resp.raise_for_status()
-            with tar_path.open("wb") as out_fh:
+            total_len = int(resp.headers.get("content-length") or "0") or None
+            with _make_download_progress() as progress, tar_path.open("wb") as out_fh:
+                task_id = progress.add_task("sanctum-rust-suite-arm64.tar.gz", total=total_len)
                 for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
                     out_fh.write(chunk)
+                    progress.update(task_id, advance=len(chunk))
 
         actual_sha = _sha256_file(tar_path)
         if expected_sha256 and actual_sha.lower() != expected_sha256.lower():
@@ -555,11 +582,19 @@ def download_hf_snapshot(
             expected_len = int(resp.headers.get("content-length") or "0")
             if out_path.is_file() and expected_len > 0 and out_path.stat().st_size == expected_len:
                 continue
-            console.print(f"  [dim][{idx}/{len(files)}][/] {fname}")
+            label = f"[{idx}/{len(files)}] {fname}"
+            if expected_len < 1_000_000:
+                console.print(f"  [dim]{label}[/]")
             tmp_path = out_path.with_name(out_path.name + ".part")
-            with tmp_path.open("wb") as fh:
+            with _make_download_progress() as progress, tmp_path.open("wb") as fh:
+                task_id = progress.add_task(
+                    label,
+                    total=expected_len if expected_len > 0 else None,
+                    visible=expected_len >= 1_000_000,
+                )
                 for chunk in resp.iter_bytes(chunk_size=4 * 1024 * 1024):
                     fh.write(chunk)
+                    progress.update(task_id, advance=len(chunk))
             tmp_path.replace(out_path)
     return dest_dir
 

@@ -1,4 +1,4 @@
-blank_issues_enabled: false
+blank_issues_enabled: true
 contact_links:
   - name: Quick Start
     url: https://sanctum.run/getting-started/quick-start/

@@ -28,6 +28,7 @@ from sanctum_cli.mesh.metrics import detect_chip, detect_os, detect_ram_gb
 console = Console()
 
 ISSUES_NEW_URL = "https://github.com/Ogilthorp3/sanctum-cli/issues/new"
+FEEDBACK_FORM_URL = "https://github.com/Ogilthorp3/sanctum-cli/issues/new?template=beta_feedback.yml"
 
 # Patterns scrubbed unconditionally before any diagnostic leaves the machine.
 _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -223,11 +224,14 @@ def bug_report_command(
     console.print(Panel(md, title="Sanctum Redacted Bug Report", border_style="cyan"))
     if copied:
         console.print("[green]✓[/] Copied redacted report to clipboard.")
-    console.print(f"[dim]Issue URL:[/] {url[:140]}{'…' if len(url) > 140 else ''}")
+    console.print(f"[dim]Feedback form:[/] {FEEDBACK_FORM_URL}")
 
     if not no_open:
         opened = webbrowser.open(url)
         if opened:
-            console.print("[green]✓[/] Opened GitHub issue form in your browser.")
+            console.print("[green]✓[/] Opened pre-filled GitHub issue in your browser.")
         else:
-            console.print("[yellow]Could not open browser automatically — paste the URL above.[/]")
+            console.print(
+                f"[yellow]Could not open browser automatically.[/] Open {FEEDBACK_FORM_URL} "
+                "and paste the redacted report above."
+            )

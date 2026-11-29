@@ -275,7 +275,7 @@ def tb5_up(
     resolved_model = model or (DEFAULT_OMLX_MODEL if engine == ClusterEngine.OMLX else None)
     if not resolved_model:
         console.print("[red]--model is required for --engine mlx-lm (or pass --engine omlx for default GLM-5.3-Flash).[/]")
-        raise typer.Exit(code=int(ExitCode.USAGE_ERROR))
+        raise typer.Exit(code=int(ExitCode.USER_ERROR))
 
     if not dry_run:
         existing = load_cluster_state()

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.10] - 2026-11-29
+
+### Fixed
+
+- **Fresh Mac Mini `sanctum yoda setup` / `sanctum update` (`EACCES` on `npm install -g`)**: when Node.js is installed via the signed Node.js Foundation `.pkg` (`/usr/local` owned by `root:wheel`), `npm install -g openclaw@latest` now detects the non-writable global prefix and installs cleanly into `~/.sanctum/npm-global`, resolving `~/.sanctum/npm-global/bin/openclaw` across setup, status, update, and the `haus.sanctum.yoda-signal` LaunchAgent `PATH`.
+- **Feedback form & `sanctum bug-report` friction**: enabled `blank_issues_enabled: true` so GitHub honors pre-filled `/issues/new?title=...&body=...` links from `sanctum bug-report` instead of redirecting to `/issues/new/choose` and discarding the report, and replaced truncated issue URL output with the direct un-truncated beta feedback URL for headless/SSH terminals.
+- **Live download progress in `sanctum haus install`**: added Rich byte/speed/ETA progress bars when streaming the 186 MB Rust suite and 5–15 GB HuggingFace MLX model shards so first-time installs visibly advance instead of appearing frozen.
+- **`sanctum hive tb5 up` exit-code typo**: fixed `ExitCode.USAGE_ERROR` → `ExitCode.USER_ERROR` so strict `mypy` and CI pass cleanly.
+
 ## [1.0.9] - 2026-11-27
 
 ### Added

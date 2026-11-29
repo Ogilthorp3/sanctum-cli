@@ -112,6 +112,62 @@ def _cmd_version(cmd: list[str]) -> str | None:
         return None
 
 
+def _npm_user_prefix() -> Path:
+    """User-writable global npm prefix fallback when `/usr/local` is owned by root:wheel."""
+    return Path.home() / ".sanctum" / "npm-global"
+
+
+def _npm_prefix_is_writable(prefix: Path) -> bool:
+    """Return True iff the current user can install global packages under ``prefix``."""
+    node_modules = prefix / "lib" / "node_modules"
+    bin_dir = prefix / "bin"
+    nm_target = node_modules if node_modules.exists() else prefix
+    bin_target = bin_dir if bin_dir.exists() else prefix
+    return os.access(nm_target, os.W_OK) and os.access(bin_target, os.W_OK)
+
+
+def _npm_global_install_cmd(pkg: str, *, npm_bin: str = "npm") -> list[str]:
+    """Build an ``npm install -g`` command that never hits EACCES on Node.js .pkg Macs.
+
+    On a brand-new Mac where ``install.sh`` installed the signed Node.js Foundation
+    ``.pkg`` into ``/usr/local``, ``/usr/local/lib/node_modules`` is owned by
+    ``root:wheel`` and bare ``npm install -g`` fails with ``EACCES``. When the active
+    npm prefix is not user-writable, install into ``~/.sanctum/npm-global`` instead.
+    """
+    try:
+        r = subprocess.run(
+            [npm_bin, "config", "get", "prefix"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        raw_prefix = (r.stdout or "").strip()
+        if r.returncode == 0 and raw_prefix and _npm_prefix_is_writable(Path(raw_prefix)):
+            return [npm_bin, "install", "-g", pkg]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+    user_prefix = _npm_user_prefix()
+    user_prefix.mkdir(parents=True, exist_ok=True)
+    return [npm_bin, "install", "-g", "--prefix", str(user_prefix), pkg]
+
+
+def _resolve_openclaw_bin() -> str | None:
+    """Locate the ``openclaw`` binary across PATH, ``~/.sanctum/npm-global/bin``, and Homebrew."""
+    found = shutil.which("openclaw")
+    if found:
+        return found
+    for candidate in (
+        _npm_user_prefix() / "bin" / "openclaw",
+        Path("/opt/homebrew/bin/openclaw"),
+        Path("/usr/local/bin/openclaw"),
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
 def _write_launchagent(*, openclaw_bin: str) -> Path:
     plist_dir = Path.home() / "Library" / "LaunchAgents"
     plist_dir.mkdir(parents=True, exist_ok=True)
@@ -119,9 +175,10 @@ def _write_launchagent(*, openclaw_bin: str) -> Path:
     log_dir.mkdir(parents=True, exist_ok=True)
     plist_path = plist_dir / f"{YODA_PLIST_LABEL}.plist"
     ca_cert = Path.home() / ".sanctum" / "certs" / "ca.crt"
+    npm_bin_dir = _npm_user_prefix() / "bin"
     env_vars = {
         "HOME": str(Path.home()),
-        "PATH": f"{Path.home() / '.sanctum' / 'bin'}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+        "PATH": f"{Path.home() / '.sanctum' / 'bin'}:{npm_bin_dir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
         "NODE_EXTRA_CA_CERTS": str(ca_cert),
     }
     payload = {
@@ -162,9 +219,10 @@ def update_yoda_if_needed(*, dry_run: bool = False) -> tuple[bool, str]:
         if r.returncode != 0 and "already installed" not in (r.stdout + r.stderr).lower():
             errors.append(f"signal-cli: {(r.stderr or r.stdout).strip()[-120:]}")
 
-    if shutil.which("npm"):
+    npm_bin = shutil.which("npm")
+    if npm_bin:
         r = subprocess.run(
-            ["npm", "install", "-g", "openclaw@latest"],
+            _npm_global_install_cmd("openclaw@latest", npm_bin=npm_bin),
             capture_output=True,
             text=True,
             check=False,
@@ -172,7 +230,7 @@ def update_yoda_if_needed(*, dry_run: bool = False) -> tuple[bool, str]:
         if r.returncode != 0:
             errors.append(f"openclaw: {(r.stderr or r.stdout).strip()[-120:]}")
 
-    openclaw_bin = shutil.which("openclaw")
+    openclaw_bin = _resolve_openclaw_bin()
     if openclaw_bin:
         subprocess.run(
             [openclaw_bin, "--profile", YODA_PROFILE, "plugins", "install", "@openclaw/signal"],
@@ -192,7 +250,7 @@ def update_yoda_if_needed(*, dry_run: bool = False) -> tuple[bool, str]:
     state.update(
         {
             "signal_cli_version": _cmd_version(["signal-cli", "--version"]) or state.get("signal_cli_version"),
-            "openclaw_version": _cmd_version(["openclaw", "--version"]) or state.get("openclaw_version"),
+            "openclaw_version": _cmd_version([openclaw_bin or "openclaw", "--version"]) or state.get("openclaw_version"),
             "updated_at": datetime.now(UTC).isoformat(),
         }
     )
@@ -269,14 +327,21 @@ def yoda_setup(
 
     # Step 1: Install/check signal-cli, node, openclaw, @openclaw/signal
     console.print("\n[bold]Step 1.[/] Installing latest signal-cli + OpenClaw + @openclaw/signal…")
-    if not shutil.which("signal-cli"):
-        subprocess.run(["brew", "install", "signal-cli"], check=True)
-    if not shutil.which("npm"):
-        subprocess.run(["brew", "install", "node"], check=True)
-    subprocess.run(["npm", "install", "-g", "openclaw@latest"], check=True)
-    openclaw_bin = shutil.which("openclaw")
+    try:
+        if not shutil.which("signal-cli"):
+            subprocess.run(["brew", "install", "signal-cli"], check=True)
+        npm_bin = shutil.which("npm")
+        if not npm_bin:
+            subprocess.run(["brew", "install", "node"], check=True)
+            npm_bin = shutil.which("npm") or "/opt/homebrew/bin/npm"
+        subprocess.run(_npm_global_install_cmd("openclaw@latest", npm_bin=npm_bin), check=True)
+    except subprocess.CalledProcessError as exc:
+        console.print(f"[red]Runtime dependency install failed (exit {exc.returncode}).[/]")
+        console.print("[dim]Share what broke with `sanctum bug-report` or https://github.com/Ogilthorp3/sanctum-cli/issues[/]")
+        raise typer.Exit(code=1) from exc
+    openclaw_bin = _resolve_openclaw_bin()
     if not openclaw_bin:
-        console.print("[red]openclaw installed but not found on PATH.[/]")
+        console.print("[red]openclaw installed but not found on PATH or ~/.sanctum/npm-global/bin.[/]")
         raise typer.Exit(code=1)
     subprocess.run(
         [openclaw_bin, "--profile", YODA_PROFILE, "plugins", "install", "@openclaw/signal"],
@@ -453,12 +518,13 @@ def yoda_setup(
             "http_port": http_port,
             "plist_path": str(plist_path),
             "signal_cli_version": _cmd_version(["signal-cli", "--version"]),
-            "openclaw_version": _cmd_version(["openclaw", "--version"]),
+            "openclaw_version": _cmd_version([openclaw_bin, "--version"]),
             "installed_at": datetime.now(UTC).isoformat(),
             "updated_at": datetime.now(UTC).isoformat(),
         }
     )
 
+    openclaw_display = "openclaw" if shutil.which("openclaw") else openclaw_bin
     start_hint = (
         "  1. Verify Rust engine is live: [cyan]sanctum haus status[/]\n"
         if chosen_backend == "rust"
@@ -470,7 +536,7 @@ def yoda_setup(
             f"{start_hint}"
             f"  2. Send a Signal message from your personal phone to [bold]{e164}[/]\n"
             f"  3. Approve the pairing code shown in Signal:\n"
-            f"     [cyan]openclaw --profile {YODA_PROFILE} pairing approve signal <CODE>[/]\n"
+            f"     [cyan]{openclaw_display} --profile {YODA_PROFILE} pairing approve signal <CODE>[/]\n"
             "  4. Check health anytime: [cyan]sanctum yoda status[/]\n"
             "  5. Update everything later: [cyan]sanctum update[/]",
             border_style="green",
@@ -484,7 +550,7 @@ def yoda_status(
 ) -> None:
     state = load_yoda_state()
     sig_ver = _cmd_version(["signal-cli", "--version"])
-    oc_ver = _cmd_version(["openclaw", "--version"])
+    oc_ver = _cmd_version([_resolve_openclaw_bin() or "openclaw", "--version"])
     proxyd_up = haus_cmd.proxyd_health()
     mlx_up = haus_cmd.mlx_health()
     dragon_up = dragon_cmd._dragon_health() is not None

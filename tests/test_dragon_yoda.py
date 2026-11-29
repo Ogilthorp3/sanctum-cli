@@ -206,3 +206,73 @@ def test_unified_update_runs_dragon_and_yoda_when_installed(
     res_only = runner.invoke(app, ["update", "--skip-self-test", "--cli-only"])
     assert res_only.exit_code == 0, res_only.output
     assert called == []
+
+
+def test_yoda_npm_prefix_fallback_on_readonly_usr_local(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """When Node.js .pkg installs root-owned /usr/local, use ~/.sanctum/npm-global."""
+    from pathlib import Path as _Path
+
+    home = _Path.home()
+    ro_prefix = tmp_path / "usr-local"
+    ro_prefix.mkdir()
+
+    def fake_run(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[:3] == ["npm", "config", "get"]:
+            return subprocess.CompletedProcess(cmd, 0, str(ro_prefix) + "\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(yoda_cmd.subprocess, "run", fake_run)
+    monkeypatch.setattr(yoda_cmd, "_npm_prefix_is_writable", lambda _p: False)
+
+    cmd = yoda_cmd._npm_global_install_cmd("openclaw@latest")
+    expected_prefix = str(home / ".sanctum" / "npm-global")
+    assert cmd == ["npm", "install", "-g", "--prefix", expected_prefix, "openclaw@latest"]
+    assert (home / ".sanctum" / "npm-global").is_dir()
+
+    # Writable prefix (e.g. Homebrew) keeps standard `npm install -g`
+    monkeypatch.setattr(yoda_cmd, "_npm_prefix_is_writable", lambda _p: True)
+    assert yoda_cmd._npm_global_install_cmd("openclaw@latest") == [
+        "npm",
+        "install",
+        "-g",
+        "openclaw@latest",
+    ]
+
+
+def test_yoda_resolves_user_prefix_openclaw_and_launchagent_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import plistlib
+    from pathlib import Path as _Path
+
+    home = _Path.home()
+    monkeypatch.setattr(yoda_cmd.shutil, "which", lambda _name: None)
+
+    oc_bin = home / ".sanctum" / "npm-global" / "bin" / "openclaw"
+    oc_bin.parent.mkdir(parents=True, exist_ok=True)
+    oc_bin.write_text("#!/bin/sh\necho 2026.11.10\n", encoding="utf-8")
+    oc_bin.chmod(0o755)
+
+    assert yoda_cmd._resolve_openclaw_bin() == str(oc_bin)
+
+    plist_path = yoda_cmd._write_launchagent(openclaw_bin=str(oc_bin))
+    doc = plistlib.loads(plist_path.read_bytes())
+    assert str(oc_bin.parent) in doc["EnvironmentVariables"]["PATH"]
+    assert doc["EnvironmentVariables"]["NODE_EXTRA_CA_CERTS"].endswith(".sanctum/certs/ca.crt")
+    assert doc["ProgramArguments"][0] == str(oc_bin)
+
+
+def test_bug_report_prints_untruncated_feedback_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sanctum_cli.commands import bug_report as br
+
+    monkeypatch.setattr(br.haus_cmd, "probe_core_services", lambda: {})
+    res = runner.invoke(
+        app,
+        ["bug-report", "--summary", "fresh mac mini test", "--no-open", "--no-copy", "--skip-self-test"],
+    )
+    assert res.exit_code == 0, res.output
+    assert "beta_feedback.yml" in res.output
+
+

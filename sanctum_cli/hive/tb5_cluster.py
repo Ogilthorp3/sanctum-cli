@@ -81,10 +81,10 @@ _LOCAL_MLX_LABELS: tuple[str, ...] = (
     "haus.sanctum.mlx",
     "haus.sanctum.mlx-coder",
     "haus.sanctum.tts",
-    # Prevent GitHub Actions Rust/Metal builds (~6-8 GiB air-lld spikes) from
-    # ambushing manoir mid-session; woken unconditionally on `tb5 down`.
-    "actions.runner.Ogilthorp3-sanctum-rs.manoir",
 )
+# Prevent self-hosted GitHub Actions Rust/Metal builds (~6-8 GiB air-lld spikes)
+# from ambushing the hub mid-session; discovered dynamically and woken on `tb5 down`.
+_LOCAL_RUNNER_GLOB = "actions.runner.*.plist"
 _HEAVY_BUILD_PATTERNS: tuple[str, ...] = (
     "air-lld",
     "Metal.xctoolchain",
@@ -421,8 +421,9 @@ def build_omlx_runner_script(
     node_specs: list[dict[str, Any]] = []
     host_specs: list[dict[str, Any]] = []
     for rank, node in enumerate(ordered_nodes):
-        # Verified 21.3 tok/s split on 128 GB + 64 GB: 119 GB / 51 GB -> mbp [14..45) (98 GiB) + manoir [0..14) (36.5 GiB).
-        cap_gb = max(16, int(node.memory_gb * (0.93 if node.memory_gb >= 96 else 0.80)))
+        # 128 GB + 64 GB desktop split: 119 GB (0.93) / 46 GB (0.72) -> peer [12..45) (~108 GiB) + hub [0..12) (~34.7 GiB).
+        # Keeping 64 GB desktop Rank-1 under ~38 GiB avoids daytime preflight admission failures when VM + desktop apps sit ~24 GiB.
+        cap_gb = max(16, int(node.memory_gb * (0.93 if node.memory_gb >= 96 else 0.72)))
         node_specs.append(
             {
                 "node_id": node.name,
@@ -945,15 +946,32 @@ def wait_for_heavy_builds(
     return (not hits), hits
 
 
+def _discover_local_park_labels(
+    base_labels: Sequence[str] = _LOCAL_MLX_LABELS,
+    *,
+    agents_dir: Path | None = None,
+) -> list[str]:
+    """Return local MLX/TTS labels plus any installed self-hosted Actions runner plists."""
+    resolved = list(base_labels)
+    la_dir = agents_dir or (Path.home() / "Library" / "LaunchAgents")
+    if la_dir.is_dir():
+        for plist in sorted(la_dir.glob(_LOCAL_RUNNER_GLOB)):
+            lbl = plist.stem
+            if lbl not in resolved:
+                resolved.append(lbl)
+    return resolved
+
+
 def park_local_mlx_services(
-    labels: Sequence[str] = _LOCAL_MLX_LABELS,
+    labels: Sequence[str] | None = None,
     *,
     unload_wait_sec: float = 15.0,
 ) -> list[str]:
     """Gracefully park local LaunchAgent MLX/TTS/CI services and wait for unload so wired Metal RAM frees."""
+    target_labels = _discover_local_park_labels() if labels is None else list(labels)
     parked: list[str] = []
     domain = _launchd_domain()
-    for lbl in labels:
+    for lbl in target_labels:
         plist = Path.home() / "Library" / "LaunchAgents" / f"{lbl}.plist"
         if not plist.is_file():
             continue
@@ -989,11 +1007,12 @@ def park_local_mlx_services(
     return parked
 
 
-def unpark_local_mlx_services(labels: Sequence[str] = _LOCAL_MLX_LABELS) -> list[str]:
+def unpark_local_mlx_services(labels: Sequence[str] | None = None) -> list[str]:
     """Wake previously parked local MLX LaunchAgents (deadman restoration for Yoda)."""
+    target_labels = _discover_local_park_labels() if labels is None else list(labels)
     woken: list[str] = []
     domain = _launchd_domain()
-    for lbl in labels:
+    for lbl in target_labels:
         plist = Path.home() / "Library" / "LaunchAgents" / f"{lbl}.plist"
         if not plist.is_file():
             continue
