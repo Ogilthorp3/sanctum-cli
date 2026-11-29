@@ -26,6 +26,7 @@ from rich.table import Table
 
 from sanctum_cli.errors import ExitCode
 from sanctum_cli.hive.tb5_cluster import (
+    _LOCAL_MLX_LABELS,
     DEFAULT_CLUSTER_PORT,
     DEFAULT_OMLX_MODEL,
     DEFAULT_TB5_PEER_HOST,
@@ -34,6 +35,7 @@ from sanctum_cli.hive.tb5_cluster import (
     ClusterMode,
     build_mlx_hostfile,
     build_omlx_runner_script,
+    detect_active_heavy_builds,
     detect_local_tb5,
     load_cluster_state,
     park_local_mlx_services,
@@ -45,6 +47,7 @@ from sanctum_cli.hive.tb5_cluster import (
     save_cluster_state,
     stop_tb5_cluster,
     unpark_local_mlx_services,
+    wait_for_heavy_builds,
 )
 
 console = Console()
@@ -256,8 +259,16 @@ def tb5_up(
     ] = "aggressive",
     park_local_mlx: Annotated[
         bool,
-        typer.Option("--park-local-mlx/--keep-local-mlx", help="Park local MLX daemons to free ~50 GB."),
+        typer.Option("--park-local-mlx/--keep-local-mlx", help="Park local MLX/TTS daemons to free ~52 GB."),
     ] = True,
+    wait_ci: Annotated[
+        int,
+        typer.Option("--wait-ci", help="Seconds to wait for active Metal/sanctum-mlx CI builds before launching (0=fail fast)."),
+    ] = 120,
+    ignore_ci: Annotated[
+        bool,
+        typer.Option("--ignore-ci", help="Bypass the active Metal/CI build contention guard."),
+    ] = False,
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Print launch command and plan without starting.")] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
@@ -280,6 +291,21 @@ def tb5_up(
                 raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
             except OSError:
                 pass
+        if not ignore_ci:
+            hits = detect_active_heavy_builds()
+            if hits:
+                if not json_output:
+                    console.print(
+                        f"[yellow]Active Metal/CI build detected ({len(hits)} proc) — "
+                        f"waiting up to {wait_ci}s before parking Yoda...[/]"
+                    )
+                cleared, remaining = wait_for_heavy_builds(timeout_sec=wait_ci)
+                if not cleared:
+                    console.print(
+                        f"[red]Refusing TB5 launch while heavy CI build holds hub RAM:[/] {remaining[0]} "
+                        "(retry later or pass --ignore-ci)"
+                    )
+                    raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
 
     link, nodes = detect_local_tb5(peer_host=peer)
     if len(nodes) < 2:
@@ -347,6 +373,19 @@ def tb5_up(
         return
 
     hf_path.write_text(json.dumps(hostfile, indent=2) + "\n", encoding="utf-8")
+    if park_local_mlx:
+        # Write pre-park lease BEFORE bootout so Castellan's 2s loop never races to resurrect Yoda.
+        save_cluster_state(
+            {
+                "active": True,
+                "phase": "booting",
+                "engine": engine.value,
+                "pid": os.getpid(),
+                "peer_host": peer,
+                "parked_services": list(_LOCAL_MLX_LABELS),
+                "started_at": datetime.now(UTC).isoformat(),
+            }
+        )
     parked = park_local_mlx_services() if park_local_mlx else []
     log_path = Path.home() / ".sanctum" / "logs" / "tb5-cluster.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -357,6 +396,7 @@ def tb5_up(
         save_cluster_state(
             {
                 "active": True,
+                "phase": "running",
                 "engine": engine.value,
                 "pid": proc.pid,
                 "model": resolved_model,
@@ -383,9 +423,11 @@ def tb5_up(
                 pass
             time.sleep(2.0)
         if proc.poll() is not None and parked:
+            save_cluster_state({"active": False, "engine": engine.value, "stopped_at": datetime.now(UTC).isoformat()})
             unpark_local_mlx_services(parked)
             parked = []
     except Exception:
+        save_cluster_state({"active": False, "engine": engine.value, "stopped_at": datetime.now(UTC).isoformat()})
         if parked:
             unpark_local_mlx_services(parked)
         raise
@@ -494,9 +536,22 @@ def _run_omlx_up(
             check=True,
         )
 
+    if park_local_mlx:
+        # Write pre-park lease BEFORE bootout so Castellan's 2s loop never races to resurrect Yoda.
+        save_cluster_state(
+            {
+                "active": True,
+                "phase": "booting",
+                "engine": ClusterEngine.OMLX.value,
+                "pid": os.getpid(),
+                "peer_host": peer,
+                "parked_services": list(_LOCAL_MLX_LABELS),
+                "started_at": datetime.now(UTC).isoformat(),
+            }
+        )
     parked = park_local_mlx_services() if park_local_mlx else []
     if parked:
-        time.sleep(3.5)
+        time.sleep(2.0)
 
     managed_settings = _ensure_temp_omlx_settings(peer, memory_guard_tier)
     log_path = Path.home() / ".sanctum" / "logs" / "tb5-cluster.log"

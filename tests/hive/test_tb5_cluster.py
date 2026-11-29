@@ -17,9 +17,11 @@ from sanctum_cli.hive.tb5_cluster import (
     Tb5LinkStatus,
     build_mlx_hostfile,
     build_omlx_runner_script,
+    detect_active_heavy_builds,
     pick_omlx_coordinator,
     plan_cluster_sharding,
     recommended_models_for_vram,
+    wait_for_heavy_builds,
 )
 
 if TYPE_CHECKING:
@@ -224,7 +226,7 @@ def test_tb5_cli_up_omlx_dry_run_defaults_to_glm53_and_mtp(
     assert data["mtp_depth"] == 3
     assert "GLM-5.3-Flash-oQ3e-mtp" in data["model"]
     assert data["local_tunnel_port"] == 1340
-    assert any("Jundot/GLM-5.3-Flash-oQ3e-mtp" in m["hf_id"] for m in data["plan"]["recommendations"])
+    assert any("Jundot/GLM-5.3-Flash-oQ2.5e-mtp" in m["hf_id"] for m in data["plan"]["recommendations"])
 
 
 def test_tb5_up_refuses_when_cluster_pid_already_alive(
@@ -243,3 +245,71 @@ def test_tb5_up_refuses_when_cluster_pid_already_alive(
     res = runner.invoke(cli_app, ["hive", "tb5", "up", "--engine", "omlx"])
     assert res.exit_code != 0
     assert "already active" in res.output
+
+
+def test_detect_and_wait_for_heavy_ci_builds() -> None:
+    sample_ps = (
+        "123 140000 cargo test --release -p sanctum-mlx --lib --no-run\n"
+        "456 5871904 /private/var/run/Metal.xctoolchain/usr/metal/current/bin/air-lld\n"
+        "789 12000 /usr/bin/python3 helper.py\n"
+    )
+    hits = detect_active_heavy_builds(ps_output=sample_ps)
+    assert len(hits) == 2
+    assert any("air-lld" in h for h in hits)
+    assert detect_active_heavy_builds(ps_output="789 12000 /usr/bin/python3 helper.py\n") == []
+
+    # Clears on second poll
+    seq = [["456 air-lld"], []]
+    cleared, rem = wait_for_heavy_builds(
+        timeout_sec=10, poll_sec=0.01, detect_fn=lambda: seq.pop(0) if seq else [], sleep_fn=lambda _s: None
+    )
+    assert cleared is True
+    assert rem == []
+
+    # Fails fast when timeout_sec=0
+    cleared0, rem0 = wait_for_heavy_builds(
+        timeout_sec=0, detect_fn=lambda: ["456 air-lld"], sleep_fn=lambda _s: None
+    )
+    assert cleared0 is False
+    assert rem0 == ["456 air-lld"]
+
+
+def test_tb5_up_refuses_during_heavy_ci_build(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        "sanctum_cli.commands.hive_tb5_cmd.detect_active_heavy_builds",
+        lambda: ["1923 5871904 air-lld"],
+    )
+    monkeypatch.setattr(
+        "sanctum_cli.commands.hive_tb5_cmd.wait_for_heavy_builds",
+        lambda **_kw: (False, ["1923 5871904 air-lld"]),
+    )
+    runner = CliRunner()
+    res = runner.invoke(cli_app, ["hive", "tb5", "up", "--engine", "omlx", "--wait-ci", "0"])
+    assert res.exit_code != 0
+    assert "Refusing TB5 launch" in res.output
+
+
+def test_local_park_labels_include_tts_and_sanctum_rs_runner() -> None:
+    from sanctum_cli.hive.tb5_cluster import _LOCAL_MLX_LABELS
+
+    assert "haus.sanctum.mlx" in _LOCAL_MLX_LABELS
+    assert "haus.sanctum.mlx-coder" in _LOCAL_MLX_LABELS
+    assert "haus.sanctum.tts" in _LOCAL_MLX_LABELS
+    assert "actions.runner.Ogilthorp3-sanctum-rs.manoir" in _LOCAL_MLX_LABELS
+
+
+def test_save_cluster_state_enforces_0600_for_castellan_lease(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import stat
+
+    from sanctum_cli.hive.tb5_cluster import save_cluster_state
+
+    monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
+    p = save_cluster_state({"active": True, "pid": 12345, "parked_services": ["haus.sanctum.mlx"]})
+    mode = stat.S_IMODE(p.stat().st_mode)
+    assert mode == 0o600
+    assert (mode & 0o022) == 0

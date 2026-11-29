@@ -52,6 +52,7 @@ __all__ = [
     "Tb5LinkStatus",
     "build_mlx_hostfile",
     "build_omlx_runner_script",
+    "detect_active_heavy_builds",
     "detect_local_tb5",
     "detect_rdma_status",
     "load_cluster_state",
@@ -66,6 +67,7 @@ __all__ = [
     "stop_tb5_cluster",
     "tb5_state_path",
     "unpark_local_mlx_services",
+    "wait_for_heavy_builds",
 ]
 
 DEFAULT_TB5_LOCAL_IP = "10.0.5.1"
@@ -75,7 +77,20 @@ DEFAULT_CLUSTER_PORT = 1340
 DEFAULT_OMLX_MODEL = "~/.omlx/models/GLM-5.3-Flash-oQ3e-mtp"
 _DEFAULT_USABLE_FRACTION = 0.80
 _OS_RESERVE_GB = 4
-_LOCAL_MLX_LABELS: tuple[str, ...] = ("haus.sanctum.mlx", "haus.sanctum.mlx-coder")
+_LOCAL_MLX_LABELS: tuple[str, ...] = (
+    "haus.sanctum.mlx",
+    "haus.sanctum.mlx-coder",
+    "haus.sanctum.tts",
+    # Prevent GitHub Actions Rust/Metal builds (~6-8 GiB air-lld spikes) from
+    # ambushing manoir mid-session; woken unconditionally on `tb5 down`.
+    "actions.runner.Ogilthorp3-sanctum-rs.manoir",
+)
+_HEAVY_BUILD_PATTERNS: tuple[str, ...] = (
+    "air-lld",
+    "Metal.xctoolchain",
+    "cargo test --release -p sanctum-mlx",
+    "cargo build --release -p sanctum-mlx",
+)
 
 
 class ClusterMode(StrEnum):
@@ -197,7 +212,14 @@ _MODEL_CATALOG: tuple[ModelRecommendation, ...] = (
         params="320B MoE (18B active, 3.69 bpw + MTP)",
         est_vram_gb=135,
         recommended_mode=ClusterMode.PIPELINE,
-        notes="Flagship 320B MoE — 28s boot, 21 tok/s w/ Lightning MTP via `--engine omlx` on 192 GB TB5",
+        notes="Flagship 320B MoE — 28s boot, 21 tok/s, 92.6% Carmack (100% jailbreak) w/ Lightning MTP via `--engine omlx`",
+    ),
+    ModelRecommendation(
+        hf_id="Jundot/GLM-5.3-Flash-oQ2.5e-mtp",
+        params="320B MoE (18B active, 2.5-bit + MTP)",
+        est_vram_gb=119,
+        recommended_mode=ClusterMode.PIPELINE,
+        notes="Lighter 320B MoE (-20 GiB SSD/RAM, ~22 tok/s; trades -8.5% Carmack direct vs oQ3e)",
     ),
     ModelRecommendation(
         hf_id="mlx-community/Qwen3-235B-A22B-4bit",
@@ -859,6 +881,7 @@ def save_cluster_state(data: dict[str, Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.chmod(0o600)
     tmp.replace(path)
     return path
 
@@ -867,8 +890,67 @@ def _launchd_domain() -> str:
     return f"gui/{os.getuid()}"
 
 
-def park_local_mlx_services(labels: Sequence[str] = _LOCAL_MLX_LABELS) -> list[str]:
-    """Gracefully park local LaunchAgent MLX servers to free unified GPU RAM for 192 GB cluster."""
+def detect_active_heavy_builds(
+    *,
+    ps_output: str | None = None,
+) -> list[str]:
+    """Detect active heavy Metal/Rust CI builds (e.g. gh-runner `air-lld` / `sanctum-mlx`).
+
+    A concurrent Metal metallib link can claim 5-6 GiB RAM and 100% CPU on a 64 GB hub,
+    pushing a 192 GB TB5 cluster into swap thrashing.
+    """
+    raw = ps_output
+    if raw is None:
+        try:
+            proc = subprocess.run(
+                ["ps", "-axo", "pid=,rss=,command="],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                check=False,
+            )
+            raw = proc.stdout
+        except (OSError, subprocess.SubprocessError):
+            return []
+    hits: list[str] = []
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if any(pat in stripped for pat in _HEAVY_BUILD_PATTERNS):
+            hits.append(stripped[:160])
+    return hits
+
+
+def wait_for_heavy_builds(
+    *,
+    timeout_sec: int = 120,
+    poll_sec: float = 3.0,
+    detect_fn: Any = None,
+    sleep_fn: Any = None,
+) -> tuple[bool, list[str]]:
+    """Wait up to ``timeout_sec`` for active heavy CI Metal builds to clear.
+
+    Returns ``(cleared, remaining_hits)``.
+    """
+    _detect = detect_fn or detect_active_heavy_builds
+    _sleep = sleep_fn or time.sleep
+    hits = _detect()
+    if not hits:
+        return True, []
+    deadline = time.monotonic() + max(0, int(timeout_sec))
+    while hits and time.monotonic() < deadline:
+        _sleep(min(poll_sec, max(0.05, deadline - time.monotonic())))
+        hits = _detect()
+    return (not hits), hits
+
+
+def park_local_mlx_services(
+    labels: Sequence[str] = _LOCAL_MLX_LABELS,
+    *,
+    unload_wait_sec: float = 15.0,
+) -> list[str]:
+    """Gracefully park local LaunchAgent MLX/TTS/CI services and wait for unload so wired Metal RAM frees."""
     parked: list[str] = []
     domain = _launchd_domain()
     for lbl in labels:
@@ -884,6 +966,26 @@ def park_local_mlx_services(labels: Sequence[str] = _LOCAL_MLX_LABELS) -> list[s
         )
         if res.returncode == 0:
             parked.append(lbl)
+    # Wait for launchd to finish tearing down parked jobs (especially sanctum-mlx draining
+    # active connections) so wired GPU pages are released before oMLX allocates Metal buffers.
+    if parked and unload_wait_sec > 0:
+        deadline = time.monotonic() + unload_wait_sec
+        remaining = list(parked)
+        while remaining and time.monotonic() < deadline:
+            still_up: list[str] = []
+            for lbl in remaining:
+                chk = subprocess.run(
+                    ["launchctl", "print", f"{domain}/{lbl}"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                if chk.returncode == 0:
+                    still_up.append(lbl)
+            remaining = still_up
+            if remaining:
+                time.sleep(0.35)
     return parked
 
 
@@ -1128,16 +1230,25 @@ def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
         )
 
     parked = list(state.get("parked_services") or [])
-    woken: list[str] = []
-    if unpark_local and parked:
-        woken = unpark_local_mlx_services(parked)
-
+    # Release the TB5 park lease BEFORE waking services so Castellan immediately
+    # resumes P0 supervision as Yoda comes back online.
     save_cluster_state(
         {
             "active": False,
             "engine": engine,
             "stopped_at": datetime.now(UTC).isoformat(),
-            "last_woken_services": woken,
+            "last_woken_services": [],
         }
     )
+    woken: list[str] = []
+    if unpark_local and parked:
+        woken = unpark_local_mlx_services(parked)
+        save_cluster_state(
+            {
+                "active": False,
+                "engine": engine,
+                "stopped_at": datetime.now(UTC).isoformat(),
+                "last_woken_services": woken,
+            }
+        )
     return {"ok": True, "engine": engine, "stopped_pid": pid if killed else None, "woken_services": woken}
