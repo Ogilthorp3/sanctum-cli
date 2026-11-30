@@ -52,7 +52,7 @@ from rich.table import Table
 
 from sanctum_cli import hive_pulse
 from sanctum_cli.commands import dragon as dragon_cmd
-from sanctum_cli.mesh.metrics import detect_ram_gb
+from sanctum_cli.mesh.metrics import detect_chip, detect_ram_gb
 
 console = Console()
 app = typer.Typer(
@@ -1070,6 +1070,116 @@ def write_and_bootstrap_launchagents(
     return written
 
 
+def first_breath_greeting(
+    *,
+    certs_dir: Path,
+    chip: str,
+    ram_gb: int,
+    model: str = "council-mlx",
+    wait_timeout_s: float = 45.0,
+    poll_interval_s: float = 1.5,
+    transport: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
+    """Wait briefly for local Rust proxyd + sanctum-mlx, then elicit a 100% offline first breath."""
+    ca_cert = certs_dir / "ca.crt"
+    cli_cert = _resolve_client_cert(certs_dir)
+    if transport is None and not ca_cert.is_file():
+        return {"ok": False, "reason": "missing_ca_cert"}
+
+    verify_proxyd: ssl.SSLContext | bool = (
+        ssl.create_default_context(cafile=str(ca_cert)) if ca_cert.is_file() else True
+    )
+    verify_mlx: ssl.SSLContext | bool = True
+    if ca_cert.is_file():
+        mlx_ctx = ssl.create_default_context(cafile=str(ca_cert))
+        if cli_cert is not None:
+            mlx_ctx.load_cert_chain(certfile=str(cli_cert[0]), keyfile=str(cli_cert[1]))
+        verify_mlx = mlx_ctx
+
+    deadline = time.monotonic() + max(0.0, wait_timeout_s)
+    ready = False
+    while True:
+        proxyd_up = False
+        mlx_up = False
+        try:
+            with httpx.Client(timeout=2.0, verify=verify_proxyd, transport=transport) as c:
+                proxyd_up = c.get("https://127.0.0.1:4040/health").status_code < 400
+        except Exception:
+            proxyd_up = False
+        if proxyd_up:
+            try:
+                with httpx.Client(timeout=2.0, verify=verify_mlx, transport=transport) as c:
+                    mlx_up = c.get("https://127.0.0.1:1337/health").status_code < 400
+            except Exception:
+                mlx_up = False
+        if proxyd_up and mlx_up:
+            ready = True
+            break
+        if time.monotonic() >= deadline or transport is not None:
+            break
+        time.sleep(min(poll_interval_s, max(0.1, deadline - time.monotonic())))
+
+    if not ready:
+        return {"ok": False, "reason": "warming_up"}
+
+    t0 = time.monotonic()
+    try:
+        with httpx.Client(timeout=60.0, verify=verify_proxyd, transport=transport) as client:
+            r = client.post(
+                "https://127.0.0.1:4040/v1/chat/completions",
+                headers={"Authorization": "Bearer sanctum-local"},
+                json={
+                    "model": model,
+                    "max_tokens": 96,
+                    "temperature": 0.5,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are Yoda, the local sovereign AI consigliere running offline on Apple Silicon "
+                                "inside Sanctum. Reply in 1-2 short, warm, witty sentences — concise, memorable, zero fluff."
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": (
+                                f"I just installed Sanctum on my {chip} ({ram_gb} GB unified RAM) — "
+                                "this is your very first local breath. Greet me!"
+                            ),
+                        },
+                    ],
+                },
+            )
+            r.raise_for_status()
+            body = r.json()
+    except Exception as exc:
+        return {"ok": False, "reason": str(exc)[:160]}
+
+    elapsed = max(0.01, time.monotonic() - t0)
+    choices = body.get("choices") or []
+    reply = ""
+    if choices and isinstance(choices[0], dict):
+        msg = choices[0].get("message") or {}
+        if isinstance(msg, dict):
+            reply = str(msg.get("content") or "").strip()
+    if not reply:
+        return {"ok": False, "reason": "empty_reply"}
+
+    usage = body.get("usage") or {}
+    comp_tokens = int(usage.get("completion_tokens") or 0) if isinstance(usage, dict) else 0
+    if comp_tokens <= 0:
+        comp_tokens = max(1, (len(reply.split()) * 4) // 3)
+    tok_per_s = round(comp_tokens / elapsed, 1)
+    return {
+        "ok": True,
+        "reply": reply,
+        "elapsed_s": round(elapsed, 2),
+        "tokens": comp_tokens,
+        "tok_per_s": tok_per_s,
+        "model": model,
+    }
+
+
 def _probe_http(url: str, *, ca_cert: Path | None = None, client_cert: tuple[Path, Path] | None = None) -> bool:
     try:
         verify: ssl.SSLContext | bool = True
@@ -1308,6 +1418,9 @@ def haus_install(
     skip_boot: Annotated[
         bool, typer.Option("--skip-boot", help="Stage LaunchAgent plists without bootstrapping them now.")
     ] = False,
+    no_greeting: Annotated[
+        bool, typer.Option("--no-greeting", help="Skip the live local Dragon first-breath greeting.")
+    ] = False,
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Show plan without modifying this Mac.")] = False,
     force: Annotated[
         bool, typer.Option("--force", help="Allow running even on an existing operator hub.")
@@ -1527,12 +1640,40 @@ def haus_install(
             f"sanctum-mlx={'[green]UP[/]' if mlx_ok else '[yellow]loading GPU weights[/]'}"
         )
 
+        if not skip_model and not no_greeting and not os.environ.get("PYTEST_CURRENT_TEST"):
+            chip = detect_chip()
+            with console.status(
+                f"[bold cyan]Waking your local Dragon on {chip} ({ram_gb} GB)…[/]",
+                spinner="dots",
+            ):
+                breath = first_breath_greeting(
+                    certs_dir=certs_dir,
+                    chip=chip,
+                    ram_gb=ram_gb,
+                )
+            if breath.get("ok"):
+                console.print(
+                    Panel.fit(
+                        f"[bold white]“{breath['reply']}”[/]\n\n"
+                        f"[dim]{breath['tok_per_s']} tok/s · {breath['elapsed_s']}s · "
+                        f"100% local on {chip} ({ram_gb} GB) · 0 cloud · 0 API keys[/]",
+                        title="[bold yellow]◆ First Breath — Local Sanctum Dragon[/]",
+                        border_style="yellow",
+                    )
+                )
+            else:
+                console.print(
+                    "  [dim]Dragon is warming Metal shaders in the background — talk anytime via "
+                    "`sanctum ui` or `sanctum yoda chat \"hello\"`.[/]"
+                )
+
     console.print(
         Panel(
             f"[bold green]Sanctum Rust Engine installed ({rust_rel['rust_tag']}).[/]\n\n"
+            "  [cyan]sanctum ui[/]             open the local web dashboard (127.0.0.1:1119)\n"
             "  [cyan]sanctum haus status[/]    live health of all Rust services\n"
             "  [cyan]sanctum council[/]        open the Jedi Council (via Rust proxyd + sanctum-mlx)\n"
-            "  [cyan]sanctum yoda setup[/]     connect Yoda on Signal (wired to Rust proxyd :4040)\n"
+            "  [cyan]sanctum yoda setup[/]     connect Yoda on Signal (optional — dedicated Signal number)\n"
             "  [cyan]sanctum update[/]         update CLI + Rust suite + Dragon + Yoda in one command",
             border_style="green",
         )

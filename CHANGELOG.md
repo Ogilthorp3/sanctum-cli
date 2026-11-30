@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.11] - 2026-11-29
+
+### Added
+
+- **Local Dragon "First Breath" greeting in `sanctum haus install`**: waits briefly for local `proxyd :4040` + `sanctum-mlx :1337`, elicits a live 100% offline greeting from your local Dragon, and displays measured `tok/s` + latency (opt-out via `--no-greeting`; fail-soft if Metal shaders are still warming).
+- **Historic `Seed #1` & `Founding Circle` celebration in `sanctum hive join`**: displays a dedicated Gold celebration banner and auto-opens the rendered local SVG Sovereign Crest on interactive macOS desktops (never under SSH/CI; opt-out via `--no-open`).
+- **One-click Beta Feedback, starter chat chips, and "Expand Your Haus" card in `sanctum ui`**: zero-cloud local dashboard now includes a pre-filled `Say Hi / 1-Line Beta Feedback` button (macro hardware + CLI version + Seal title, zero PII), 3 clickable starter prompts for local Dragon chat, and contextual next-step cards (`sanctum yoda setup`, `sanctum onboard --recipe family`, `sanctum haus seats`), plus SSH-safe browser launch gating.
+
 ## [1.0.10] - 2026-11-29
 
 ### Fixed

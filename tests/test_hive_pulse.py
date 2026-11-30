@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 
 from sanctum_cli import hive_pulse
 from sanctum_cli.cli import app
+from sanctum_cli.commands import hive_cmd
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -144,3 +145,57 @@ def test_cli_hive_status_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     data = json.loads(res.stdout)
     assert data["enabled"] is False
     assert "payload_preview" in data
+
+
+def test_hive_join_seed_one_celebration_and_crest_open_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svg_file = tmp_path / "sovereign-seal.svg"
+    svg_file.write_text("<svg/>", encoding="utf-8")
+
+    fake_res = {
+        "ok": True,
+        "hive_nodes": 4,
+        "active_7d": 4,
+        "newly_minted": True,
+        "seal_svg_path": str(svg_file),
+        "seal": {
+            "seat_number": 1,
+            "tier": "seed-1",
+            "title": "Seed #1 — First Beyond the Walls",
+            "motto": "First sovereign Mac to answer from beyond the Founder's Fleet.",
+            "claim_code": "SEED1-TEST-0001",
+            "minted_at": "2026-11-29T20:00:00Z",
+            "public_hash": "abcdef0123456789",
+            "verify_url": "https://hive.sanctum.run/verify-seal?code=SEED1-TEST-0001",
+        },
+        "payload": {
+            "chip": "Apple M4 Pro",
+            "memory_gb": 64,
+            "os_version": "macOS 26.0",
+            "country": "CA",
+            "cli_version": "1.0.11",
+            "modules": [],
+        },
+    }
+    monkeypatch.setattr(hive_pulse, "join_hive", lambda **_kw: fake_res)
+
+    # Under pytest, _should_auto_open_crest() must refuse to launch GUI apps
+    assert hive_cmd._should_auto_open_crest() is False
+
+    # Even with desktop open simulated, --no-open suppresses launching Safari/open
+    opened: list[str] = []
+    monkeypatch.setattr(hive_cmd, "_should_auto_open_crest", lambda: True)
+    monkeypatch.setattr(hive_cmd, "_open_crest_svg", lambda p: (opened.append(p), True)[1])
+
+    res_no_open = runner.invoke(app, ["hive", "join", "--no-open"])
+    assert res_no_open.exit_code == 0, res_no_open.output
+    assert "YOU ARE SEED #1" in res_no_open.output
+    assert "First sovereign Mac outside the founder's house" in res_no_open.output
+    assert opened == []
+
+    # Without --no-open on interactive desktop, Gold SVG crest opens automatically
+    res_open = runner.invoke(app, ["hive", "join"])
+    assert res_open.exit_code == 0, res_open.output
+    assert opened == [str(svg_file)]
+    assert "Opened your Gold Sovereign Crest SVG" in res_open.output

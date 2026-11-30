@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
+import platform
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 from typing import Annotated, Any
 
 import typer
@@ -26,7 +30,42 @@ app.add_typer(swarm_app, name="swarm")
 app.add_typer(tb5_app, name="tb5")
 
 
-def _print_seal_panel(seal: dict[str, Any], *, svg_path: str = "") -> None:
+def _should_auto_open_crest() -> bool:
+    """True only on an interactive local macOS desktop (never SSH, CI, or pytest)."""
+    if platform.system() != "Darwin" or not shutil.which("open"):
+        return False
+    if os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS") or os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
+        return False
+    return sys.stdout.isatty()
+
+
+def _open_crest_svg(svg_path: str) -> bool:
+    """Open the rendered Gold SVG Sovereign Crest cleanly on macOS (Safari renders SVG + fonts out of the box)."""
+    if not svg_path or not Path(svg_path).is_file():
+        return False
+    open_bin = shutil.which("open")
+    if not open_bin:
+        return False
+    cmd = (
+        [open_bin, "-a", "Safari", svg_path]
+        if Path("/Applications/Safari.app").exists() or Path("/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app").exists()
+        else [open_bin, svg_path]
+    )
+    try:
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except OSError:
+        return False
+
+
+def _print_seal_panel(
+    seal: dict[str, Any],
+    *,
+    svg_path: str = "",
+    newly_minted: bool = False,
+) -> None:
     tier = str(seal.get("tier") or "sovereign")
     title = str(seal.get("title") or "Sovereign Node")
     motto = str(seal.get("motto") or "Local silicon, zero cloud leash.")
@@ -34,26 +73,52 @@ def _print_seal_panel(seal: dict[str, Any], *, svg_path: str = "") -> None:
     minted = str(seal.get("minted_at") or "")[:10]
     pub_hash = str(seal.get("public_hash") or "")[:16].upper()
     verify_url = str(seal.get("verify_url") or "")
+    seat_number = int(seal.get("seat_number") or 0)
 
     border = "yellow" if tier in ("seed-1", "founding-circle", "seed-0") else "cyan"
-    icon = "◆" if tier in ("seed-1", "seed-0") else "◇"
-    lines = [
-        f"[bold yellow]{icon} {title}[/]" if border == "yellow" else f"[bold cyan]{icon} {title}[/]",
-        f"[dim]{motto}[/]",
-        "",
-        f"Claim Code:  [bold]{claim_code}[/]  [dim](keep private unless claiming publicly)[/]",
-        f"Minted:      {minted}   ·   Seal Hash: {pub_hash}",
-    ]
+    icon = "★" if tier == "seed-1" else ("◆" if tier in ("founding-circle", "seed-0") else "◇")
+    lines: list[str] = []
+    if tier == "seed-1":
+        lines.append("[bold yellow]★ YOU ARE SEED #1 — FIRST BEYOND THE WALLS ★[/]")
+        lines.append("[italic white]First sovereign Mac outside the founder's house to cross the wall.[/]")
+        lines.append("[dim]Your seat is permanently etched in the Sanctum Hive.[/]")
+    elif tier == "founding-circle":
+        lines.append(f"[bold yellow]◆ FOUNDING CIRCLE — SEAT #{seat_number} OF 10 ◆[/]")
+        lines.append(f"[dim]{motto}[/]")
+    else:
+        lines.append(f"[bold yellow]{icon} {title}[/]" if border == "yellow" else f"[bold cyan]{icon} {title}[/]")
+        lines.append(f"[dim]{motto}[/]")
+    lines.extend(
+        [
+            "",
+            f"Claim Code:  [bold]{claim_code}[/]  [dim](keep private unless claiming publicly)[/]",
+            f"Minted:      {minted}   ·   Seal Hash: {pub_hash}",
+        ]
+    )
     if svg_path:
         lines.append(f"SVG Crest:   [cyan]{svg_path}[/]")
     if verify_url:
         lines.append(f"Verify:      [dim]{verify_url}[/]")
-    lines.append("[dim]View anytime with `sanctum hive seal` · Gold crest auto-unlocked in `sanctum ui`.[/]")
-    console.print(Panel.fit("\n".join(lines), title="Sanctum Sovereign Seal", border_style=border))
+    if tier == "seed-1" and newly_minted:
+        lines.append(
+            "[bold yellow]Screenshot your Gold Crest or say hi with `sanctum ui` / `sanctum bug-report`![/]"
+        )
+    else:
+        lines.append("[dim]View anytime with `sanctum hive seal` · Gold crest auto-unlocked in `sanctum ui`.[/]")
+    panel_title = (
+        "[bold yellow]Sanctum Sovereign Seal · Historic First Node[/]"
+        if tier == "seed-1"
+        else "Sanctum Sovereign Seal"
+    )
+    console.print(Panel.fit("\n".join(lines), title=panel_title, border_style=border))
 
 
 @app.command("join", help="Opt into the anonymous Sanctum Hive counter and mint your Sovereign Seal.")
 def hive_join(
+    no_open: Annotated[
+        bool,
+        typer.Option("--no-open", help="Do not auto-open the Gold SVG Sovereign Crest for Seed #1 / Founding Circle."),
+    ] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     res = hive_pulse.join_hive(event="join")
@@ -69,8 +134,19 @@ def hive_join(
             f"[bold]{res.get('active_7d', 1)}[/] active this week)"
         )
         seal = res.get("seal")
+        svg_path = str(res.get("seal_svg_path") or "")
+        newly_minted = bool(res.get("newly_minted"))
         if isinstance(seal, dict) and seal.get("tier"):
-            _print_seal_panel(seal, svg_path=str(res.get("seal_svg_path") or ""))
+            _print_seal_panel(seal, svg_path=svg_path, newly_minted=newly_minted)
+            tier = str(seal.get("tier") or "")
+            if (
+                not no_open
+                and svg_path
+                and tier in ("seed-1", "founding-circle")
+                and _should_auto_open_crest()
+                and _open_crest_svg(svg_path)
+            ):
+                console.print("  [bold yellow]★[/] Opened your Gold Sovereign Crest SVG.")
     else:
         console.print(
             f"[yellow]![/] Opt-in saved locally, but could not reach {res.get('endpoint')}: "

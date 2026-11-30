@@ -279,6 +279,41 @@ def test_sovereign_seal_mint_svg_ui_and_bug_report_privacy(
             assert r_svg.status_code == 200
             assert "image/svg+xml" in r_svg.headers["content-type"]
             assert "<svg" in r_svg.text
+            assert "beta_feedback.yml" in snap["feedback_url"]
+            assert "Seed+%231" in snap["feedback_url"]
+            assert "SEED1-ABCD-1234" not in snap["feedback_url"]
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_ui_beta_feedback_url_chips_and_expand_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = ui_cmd.build_beta_feedback_url(
+        cli_version="1.0.11",
+        os_ver="macOS 26.0",
+        chip="Apple M4 Pro",
+        ram_gb=64,
+        seal_title="Seed #1 — First Beyond the Walls",
+    )
+    assert url.startswith("https://github.com/Ogilthorp3/sanctum-cli/issues/new?")
+    assert "template=beta_feedback.yml" in url
+    assert "sanctum-version=1.0.11" in url
+    assert "Apple+M4+Pro" in url
+    assert "Seed+%231" in url
+
+    html = ui_cmd.render_dashboard_html(csrf_token="test-tok")
+    assert 'id="btn-feedback"' in html
+    assert "Say Hi / 1-Line Beta Feedback" in html
+    assert html.count("data-prompt=") == 3
+    assert 'id="next-card"' in html
+    assert "sanctum yoda setup" in html
+    assert "sanctum onboard --recipe family" in html
+    assert "sanctum haus seats" in html
+
+    monkeypatch.setattr(haus_cmd, "probe_core_services", lambda: {})
+    monkeypatch.setattr(haus_cmd, "probe_subscription_seats", lambda: {})
+    monkeypatch.setattr(ui_cmd, "_fetch_castellan_status", lambda: None)
+    snap = ui_cmd.collect_ui_snapshot()
+    assert "feedback_url" in snap
+    assert isinstance(snap["yoda_installed"], bool)
+    assert isinstance(snap["backup_configured"], bool)

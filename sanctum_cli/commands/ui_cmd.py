@@ -16,10 +16,12 @@ CSRF token, and surfaces:
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import shutil
 import ssl
 import threading
+import urllib.parse
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,11 +32,12 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 
-from sanctum_cli import __version__, hive_pulse
+from sanctum_cli import __version__, config, hive_pulse
 from sanctum_cli.commands import bug_report as bug_report_cmd
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.commands import haus_cmd
 from sanctum_cli.commands import status as status_cmd
+from sanctum_cli.commands import yoda as yoda_cmd
 from sanctum_cli.mesh.metrics import detect_chip, detect_os, detect_ram_gb
 
 console = Console()
@@ -70,6 +73,27 @@ def _public_seal() -> dict[str, Any] | None:
     }
 
 
+def build_beta_feedback_url(
+    *,
+    cli_version: str,
+    os_ver: str,
+    chip: str,
+    ram_gb: int,
+    seal_title: str = "",
+) -> str:
+    """Build a zero-PII pre-filled Beta Feedback GitHub form URL for one-click hello/feedback."""
+    params: dict[str, str] = {
+        "template": "beta_feedback.yml",
+        "sanctum-version": cli_version,
+        "mac": f"{os_ver} / {chip} / {ram_gb} GB",
+        "how-far": "I installed it",
+        "install-method": "install.sh",
+    }
+    if seal_title:
+        params["what-worked"] = f"Claimed Sovereign Seal: {seal_title}"
+    return f"{bug_report_cmd.ISSUES_NEW_URL}?{urllib.parse.urlencode(params)}"
+
+
 def collect_ui_snapshot() -> dict[str, Any]:
     """Collect a bounded, loopback-only JSON snapshot for the local Sanctum UI."""
     services = haus_cmd.probe_core_services()
@@ -77,16 +101,37 @@ def collect_ui_snapshot() -> dict[str, Any]:
     castellan = _fetch_castellan_status()
     disk = status_cmd.probe_disk()
     rust_state = haus_cmd.load_rust_state()
+    chip = detect_chip()
+    ram_gb = detect_ram_gb()
+    os_ver = detect_os()
+    seal = _public_seal()
+
+    backup_configured = False
+    if config.instance_path().is_file():
+        try:
+            cfg = config.load()
+            backup_configured = bool(cfg.cli.cloud_backup and cfg.cli.cloud_backup.primary)
+        except Exception:
+            backup_configured = False
 
     up_count = sum(1 for v in services.values() if v)
     return {
         "cli_version": __version__,
         "rust_release": rust_state.get("release_tag")
         or ("operator-live" if haus_cmd.is_operator_haus() else "not-installed"),
-        "chip": detect_chip(),
-        "ram_gb": detect_ram_gb(),
-        "os": detect_os(),
-        "seal": _public_seal(),
+        "chip": chip,
+        "ram_gb": ram_gb,
+        "os": os_ver,
+        "seal": seal,
+        "feedback_url": build_beta_feedback_url(
+            cli_version=__version__,
+            os_ver=os_ver,
+            chip=chip,
+            ram_gb=ram_gb,
+            seal_title=str((seal or {}).get("title") or ""),
+        ),
+        "yoda_installed": yoda_cmd.is_yoda_signal_installed() or yoda_cmd.is_operator_haus(),
+        "backup_configured": backup_configured,
         "services": [{"name": k, "up": v} for k, v in services.items()],
         "services_up": up_count,
         "services_total": len(services),
@@ -234,6 +279,23 @@ def render_dashboard_html(*, csrf_token: str) -> str:
     color: #f5c451; border-radius: 8px; padding: 0.55rem 0.75rem; font-size: 0.86rem; font-weight: 600;
   }}
   .btn-link:hover {{ background: rgba(245,196,81,0.28); }}
+  .btn-hi {{
+    background: rgba(52,211,153,0.14); border-color: rgba(52,211,153,0.45); color: var(--green);
+  }}
+  .btn-hi:hover {{ background: rgba(52,211,153,0.24); }}
+  .chips {{ display: flex; gap: 0.45rem; flex-wrap: wrap; margin: 0.6rem 0 0.25rem; }}
+  .chip {{
+    font-family: var(--f-mono); font-size: 0.74rem; padding: 0.3rem 0.6rem; border-radius: 999px;
+    background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.12); color: var(--muted);
+    cursor: pointer; font-weight: 500;
+  }}
+  .chip:hover {{ color: var(--amber); border-color: var(--border); background: rgba(212,149,46,0.1); }}
+  .next-list {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.6rem; }}
+  .next-item {{
+    background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 10px; padding: 0.65rem 0.8rem; font-size: 0.82rem;
+  }}
+  .next-item code {{ font-family: var(--f-mono); color: var(--amber); font-size: 0.78rem; }}
   .seal-pill {{
     font-family: var(--f-mono); font-size: 0.72rem; font-weight: 700;
     padding: 0.25rem 0.65rem; border-radius: 999px;
@@ -273,6 +335,7 @@ def render_dashboard_html(*, csrf_token: str) -> str:
       <div class="bar"><span id="disk-bar" style="width:0%"></span></div>
       <div id="seats-text" class="muted"></div>
       <div class="actions">
+        <a id="btn-feedback" class="btn-link btn-hi" href="https://github.com/Ogilthorp3/sanctum-cli/issues/new?template=beta_feedback.yml" target="_blank" rel="noopener noreferrer">Say Hi / 1-Line Beta Feedback ↗</a>
         <button id="btn-bug" type="button">Copy Redacted Bug Report</button>
         <a id="btn-seal" class="btn-link" href="/api/seal.svg" download="sanctum-sovereign-seal.svg" style="display:none">Download Sovereign SVG Seal</a>
       </div>
@@ -291,7 +354,17 @@ def render_dashboard_html(*, csrf_token: str) -> str:
         <input id="chat-in" placeholder="Ask your local Sanctum anything…" />
         <button id="btn-send" type="button">Send</button>
       </div>
-      <pre id="chat-out">Ready. Answers route through local proxyd (:4040 TLS) → sanctum-mlx (:1337 mTLS).</pre>
+      <div class="chips">
+        <button class="chip" type="button" data-prompt="Introduce yourself in 2 punchy sentences as my local Sanctum Dragon.">Say hello to your Dragon</button>
+        <button class="chip" type="button" data-prompt="Explain how Sanctum keeps my data 100% local and private in 3 bullets.">How am I protected?</button>
+        <button class="chip" type="button" data-prompt="Give me 3 cool things I can do next with Sanctum on this Mac.">What can I build next?</button>
+      </div>
+      <pre id="chat-out">Ready. Click a starter prompt above or ask anything — answers stay 100% on this Mac via proxyd (:4040 TLS) → sanctum-mlx (:1337 mTLS).</pre>
+    </section>
+
+    <section id="next-card" class="card chat-box" style="display:none">
+      <h2>Expand Your Haus (Optional)</h2>
+      <div id="next-list" class="next-list"></div>
     </section>
   </div>
 </div>
@@ -323,6 +396,8 @@ async function refresh() {{
     }}
     const seats = Object.entries(d.seats || {{}}).map(([k,v]) => `${{k}}:${{v.up ? 'UP' : 'off'}}`).join(' · ');
     document.getElementById('seats-text').textContent = `$0 Subscription Proxies: ${{seats}}`;
+    const fbBtn = document.getElementById('btn-feedback');
+    if (fbBtn && d.feedback_url) {{ fbBtn.href = d.feedback_url; }}
     const sealEl = document.getElementById('seal-pill');
     const sealBtn = document.getElementById('btn-seal');
     if (d.seal && d.seal.title) {{
@@ -332,6 +407,19 @@ async function refresh() {{
       if (['seed-0', 'seed-1', 'founding-circle'].includes(d.seal.tier)) {{
         document.body.classList.add('sovereign-gold');
       }}
+    }}
+    const nextItems = [];
+    if (!d.yoda_installed) {{
+      nextItems.push('<div class="next-item"><strong>Yoda on Signal</strong><br/><span class="muted">Chat with your Mac from your phone (needs a dedicated Signal number):</span><br/><code>sanctum yoda setup</code></div>');
+    }}
+    if (!d.backup_configured) {{
+      nextItems.push('<div class="next-item"><strong>Encrypted R2 Backups</strong><br/><span class="muted">Zero-knowledge daily restic backups + restore canary:</span><br/><code>sanctum onboard --recipe family</code></div>');
+    }}
+    nextItems.push('<div class="next-item"><strong>$0 Subscription Seats</strong><br/><span class="muted">Wire your flat-rate Claude Max, Grok, or Gemini subs into local proxyd:</span><br/><code>sanctum haus seats</code></div>');
+    const nextCard = document.getElementById('next-card');
+    if (nextCard && (!d.yoda_installed || !d.backup_configured)) {{
+      document.getElementById('next-list').innerHTML = nextItems.join('');
+      nextCard.style.display = 'block';
     }}
   }} catch (e) {{}}
 }}
@@ -353,6 +441,12 @@ async function sendChat() {{
 }}
 document.getElementById('btn-send').onclick = sendChat;
 document.getElementById('chat-in').addEventListener('keydown', e => {{ if (e.key === 'Enter') sendChat(); }});
+document.querySelectorAll('.chip[data-prompt]').forEach(btn => {{
+  btn.onclick = () => {{
+    document.getElementById('chat-in').value = btn.getAttribute('data-prompt') || '';
+    sendChat();
+  }};
+}});
 document.getElementById('btn-bug').onclick = async () => {{
   const r = await fetch('/api/bug-report', {{ headers: {{'X-Sanctum-UI-Token': CSRF}} }});
   const d = await r.json();
@@ -476,7 +570,12 @@ def ui_command(
             border_style="cyan",
         )
     )
-    if not no_open and shutil.which("open"):
+    if (
+        not no_open
+        and shutil.which("open")
+        and not os.environ.get("SSH_CONNECTION")
+        and not os.environ.get("SSH_TTY")
+    ):
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()
     try:
         server.serve_forever()

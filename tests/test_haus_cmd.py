@@ -295,3 +295,68 @@ def test_unified_update_includes_rust_suite_step(
     res = runner.invoke(app, ["update", "--skip-self-test"])
     assert res.exit_code == 0, res.output
     assert called == ["rust:False"]
+
+
+def test_first_breath_greeting_happy_and_warming_up(tmp_path: Path) -> None:
+    certs_dir = tmp_path / "certs"
+    certs_dir.mkdir()
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/v1/chat/completions":
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "Awake on Apple Silicon I am. Zero cloud, full sovereignty."
+                            }
+                        }
+                    ],
+                    "usage": {"completion_tokens": 14},
+                },
+            )
+        return httpx.Response(404)
+
+    breath = haus_cmd.first_breath_greeting(
+        certs_dir=certs_dir,
+        chip="Apple M4 Pro",
+        ram_gb=64,
+        transport=httpx.MockTransport(ok_handler),
+    )
+    assert breath["ok"] is True
+    assert "Apple Silicon" in breath["reply"]
+    assert breath["tokens"] == 14
+    assert breath["tok_per_s"] > 0
+    assert breath["model"] == "council-mlx"
+
+    # Warming-up MLX fails soft without raising
+    def warming_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.port == 4040 and request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(503, json={"status": "loading"})
+
+    cold = haus_cmd.first_breath_greeting(
+        certs_dir=certs_dir,
+        chip="Apple M4",
+        ram_gb=24,
+        wait_timeout_s=0.0,
+        transport=httpx.MockTransport(warming_handler),
+    )
+    assert cold == {"ok": False, "reason": "warming_up"}
+
+    # Empty completion fails soft
+    def empty_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "   "}}]})
+
+    empty = haus_cmd.first_breath_greeting(
+        certs_dir=certs_dir,
+        chip="Apple M4",
+        ram_gb=24,
+        transport=httpx.MockTransport(empty_handler),
+    )
+    assert empty == {"ok": False, "reason": "empty_reply"}
