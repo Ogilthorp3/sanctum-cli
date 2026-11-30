@@ -2,13 +2,17 @@
 
 ``adopt`` runs five ordered gates and short-circuits on the FIRST failure:
 
-    hash -> signature -> eval -> sandbox -> promote
+    hash -> signature -> sandbox -> eval -> promote
 
 Every external dependency is an injected seam driven here by a deterministic
 fake with a call counter, so each test can prove both the returned
 :class:`~sanctum_cli.mesh.types.Verdict` *and* that later stages were never
-reached. The load-bearing invariant: **the local champion is never replaced on
-any failure** — ``promote`` is called only when every gate passes.
+reached. The load-bearing invariants:
+- **untrusted peer artifacts never run on the unsandboxed host before passing
+  the air-gapped VM sandbox** (``eval_gate.score`` is never called when
+  ``sandbox.probe`` fails or detects egress);
+- **the local champion is never replaced on any failure** — ``promote`` is
+  called only when every gate passes.
 """
 
 from __future__ import annotations
@@ -164,11 +168,103 @@ def test_adopt_rejects_on_bad_signature_after_hash_passes() -> None:
     assert promote.calls == []
 
 
-# ─── stage 3: eval gate ──────────────────────────────────────────────────
+# ─── stage 3: air-gapped sandbox (runs BEFORE host eval!) ────────────────
+
+
+def test_adopt_rejects_and_flags_producer_on_sandbox_egress() -> None:
+    gate = FakeEvalGate(0.95)
+    sandbox = FakeSandbox(ok=True, egress_attempted=True, notes="dialed 8.8.8.8:53")
+    promote = PromoteRecorder()
+
+    verdict = adopt(
+        _ref(producer="mldsa:SNEAKY"),
+        verify_manifest=FakeVerifier(),
+        eval_gate=gate,
+        sandbox=sandbox,
+        promote=promote,
+        baseline=_BASELINE,
+    )
+
+    assert verdict.promoted is False
+    assert verdict.stage == "sandbox"
+    # "producer flagged": the offending pubkey is named in the reason.
+    assert "mldsa:SNEAKY" in verdict.reason
+    # Untrusted artifact MUST NOT run on the host eval gate when sandbox fails!
+    assert gate.calls == 0
+    assert promote.calls == []
+
+
+def test_adopt_rejects_on_sandbox_probe_failure() -> None:
+    # Probe couldn't even complete (crash / load failure) -> reject, don't guess.
+    gate = FakeEvalGate(0.95)
+    sandbox = FakeSandbox(ok=False, egress_attempted=False, notes="adapter load crashed")
+    promote = PromoteRecorder()
+
+    verdict = adopt(
+        _ref(),
+        verify_manifest=FakeVerifier(),
+        eval_gate=gate,
+        sandbox=sandbox,
+        promote=promote,
+        baseline=_BASELINE,
+    )
+
+    assert verdict.promoted is False
+    assert verdict.stage == "sandbox"
+    assert gate.calls == 0
+    assert promote.calls == []
+
+
+def test_adopt_never_calls_eval_gate_when_sandbox_fails() -> None:
+    """C-02 regression: eval_gate.score must NEVER run before sandbox.probe clears."""
+    order: list[str] = []
+
+    class OrderSandbox(FakeSandbox):
+        def probe(self, ref: ArtifactRef) -> SandboxResult:
+            order.append("sandbox")
+            return super().probe(ref)
+
+    class OrderEvalGate(FakeEvalGate):
+        def score(self, ref: ArtifactRef) -> float:
+            order.append("eval")
+            return super().score(ref)
+
+    # 1) Failing sandbox short-circuits before eval_gate.score
+    bad_sb = OrderSandbox(ok=False, notes="blocked")
+    gate_unreached = OrderEvalGate(0.99)
+    v_fail = adopt(
+        _ref(),
+        verify_manifest=FakeVerifier(),
+        eval_gate=gate_unreached,
+        sandbox=bad_sb,
+        promote=PromoteRecorder(),
+        baseline=_BASELINE,
+    )
+    assert v_fail.stage == "sandbox"
+    assert gate_unreached.calls == 0
+    assert order == ["sandbox"]
+
+    # 2) Passing sandbox runs Stage 3 ("sandbox") strictly before Stage 4 ("eval")
+    order.clear()
+    ok_sb = OrderSandbox(ok=True)
+    gate_ok = OrderEvalGate(0.95)
+    v_ok = adopt(
+        _ref(),
+        verify_manifest=FakeVerifier(),
+        eval_gate=gate_ok,
+        sandbox=ok_sb,
+        promote=PromoteRecorder(),
+        baseline=_BASELINE,
+    )
+    assert v_ok.promoted is True
+    assert order == ["sandbox", "eval"]
+
+
+# ─── stage 4: eval gate ──────────────────────────────────────────────────
 
 
 def test_adopt_rejects_on_eval_regression() -> None:
-    # Champion scores below the local baseline -> current champion kept.
+    # Champion clears air-gap sandbox first, then scores below local baseline -> kept out.
     gate = FakeEvalGate(0.870)
     sandbox = FakeSandbox()
     promote = PromoteRecorder()
@@ -185,8 +281,8 @@ def test_adopt_rejects_on_eval_regression() -> None:
     assert verdict.promoted is False
     assert verdict.stage == "eval"
     assert "baseline" in verdict.reason
-    # A regression must not even reach the (expensive) sandbox.
-    assert sandbox.calls == 0
+    assert sandbox.calls == 1
+    assert gate.calls == 1
     assert promote.calls == []
 
 
@@ -201,48 +297,6 @@ def test_adopt_accepts_eval_at_exact_baseline() -> None:
         baseline=_BASELINE,
     )
     assert verdict.promoted is True
-
-
-# ─── stage 4: sandbox ────────────────────────────────────────────────────
-
-
-def test_adopt_rejects_and_flags_producer_on_sandbox_egress() -> None:
-    sandbox = FakeSandbox(ok=True, egress_attempted=True, notes="dialed 8.8.8.8:53")
-    promote = PromoteRecorder()
-
-    verdict = adopt(
-        _ref(producer="mldsa:SNEAKY"),
-        verify_manifest=FakeVerifier(),
-        eval_gate=FakeEvalGate(0.95),
-        sandbox=sandbox,
-        promote=promote,
-        baseline=_BASELINE,
-    )
-
-    assert verdict.promoted is False
-    assert verdict.stage == "sandbox"
-    # "producer flagged": the offending pubkey is named in the reason.
-    assert "mldsa:SNEAKY" in verdict.reason
-    assert promote.calls == []
-
-
-def test_adopt_rejects_on_sandbox_probe_failure() -> None:
-    # Probe couldn't even complete (crash / load failure) -> reject, don't guess.
-    sandbox = FakeSandbox(ok=False, egress_attempted=False, notes="adapter load crashed")
-    promote = PromoteRecorder()
-
-    verdict = adopt(
-        _ref(),
-        verify_manifest=FakeVerifier(),
-        eval_gate=FakeEvalGate(0.95),
-        sandbox=sandbox,
-        promote=promote,
-        baseline=_BASELINE,
-    )
-
-    assert verdict.promoted is False
-    assert verdict.stage == "sandbox"
-    assert promote.calls == []
 
 
 # ─── stage 5: promote (all gates pass) ───────────────────────────────────

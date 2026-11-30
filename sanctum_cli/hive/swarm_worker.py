@@ -26,6 +26,7 @@ from sanctum_cli.hive.swarm_crypto import (
     UniversalSwarmSigner,
     build_signed_result,
     verify_packet,
+    verify_project,
 )
 from sanctum_cli.hive.swarm_types import SwarmProject, TaskKind, WorkPacket, WorkResult
 
@@ -181,7 +182,28 @@ class SwarmWorker:
         project: SwarmProject,
         packet: WorkPacket,
     ) -> WorkResult:
-        """Verify packet trust invariants, execute strictly in-sandbox, and sign the result."""
+        """Verify project + packet trust invariants, execute strictly in-sandbox, and sign."""
+        if not verify_project(project, verifier=self._verifier):
+            msg = (
+                f"refusing untrusted project {project.project_id!r}: "
+                "invalid project signature or policy"
+            )
+            raise ValueError(msg)
+        if project.project_id != packet.project_id:
+            msg = (
+                f"packet {packet.packet_id!r} project_id {packet.project_id!r} "
+                f"!= project {project.project_id!r}"
+            )
+            raise ValueError(msg)
+        if project.creator_pubkey != packet.creator_pubkey:
+            msg = f"packet {packet.packet_id!r} creator_pubkey does not match project creator"
+            raise ValueError(msg)
+        if project.kind != packet.kind:
+            msg = (
+                f"packet {packet.packet_id!r} kind {packet.kind.value!r} "
+                f"!= project kind {project.kind.value!r}"
+            )
+            raise ValueError(msg)
         if project.required_ram_gb > self._max_ram_gb:
             msg = (
                 f"packet requires {project.required_ram_gb} GB RAM, exceeding local worker "

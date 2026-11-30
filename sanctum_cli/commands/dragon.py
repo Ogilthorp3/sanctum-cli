@@ -15,11 +15,13 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import subprocess
 import tempfile
 import time
+import urllib.parse
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -53,6 +55,37 @@ DEFAULT_MLX_LM_VERSION = "0.32.2"
 DEFAULT_DRAGON_PORT = 8787
 MODEL_27B = "mlx-community/Qwen3.8-27B-4bit"
 MODEL_9B = "mlx-community/Qwen3.5-9B-4bit"
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+ALLOWED_RELEASE_HOSTS: frozenset[str] = frozenset(
+    {
+        "sanctum.run",
+        "hive.sanctum.run",
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    }
+)
+
+
+def _is_valid_sha256(digest: str | None) -> bool:
+    return bool(digest and _SHA256_RE.fullmatch(digest.strip()))
+
+
+def _is_allowed_release_url(
+    url: str,
+    *,
+    extra_hosts: frozenset[str] = frozenset(),
+    allow_custom_transport: bool = False,
+) -> bool:
+    parsed = urllib.parse.urlparse(url.strip())
+    if parsed.scheme != "https" or parsed.username or parsed.password:
+        return False
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return False
+    if allow_custom_transport:
+        return True
+    return host in (ALLOWED_RELEASE_HOSTS | extra_hosts)
 
 
 def dragon_dir() -> Path:
@@ -114,25 +147,33 @@ def fetch_latest_dragon_release(
         "mlx_lm_version": DEFAULT_MLX_LM_VERSION,
     }
     endpoint = hive_pulse._endpoint()
+    extra_hosts: frozenset[str] = frozenset()
+    if transport is not None:
+        ep_parsed = urllib.parse.urlparse(endpoint)
+        if ep_parsed.scheme == "https" and ep_parsed.hostname:
+            extra_hosts = frozenset({ep_parsed.hostname.lower()})
     try:
         with httpx.Client(timeout=5.0, transport=transport) as client:
             r = client.get(f"{endpoint}/latest.json")
             if r.status_code == 200:
                 data = r.json()
                 if isinstance(data, dict) and data.get("dragon_tag") and data.get("dragon_url"):
-                    return {
-                        "dragon_tag": str(data["dragon_tag"]).strip(),
-                        "dragon_adapter": str(
-                            data.get("dragon_adapter") or DEFAULT_DRAGON_ADAPTER
-                        ).strip(),
-                        "dragon_url": str(data["dragon_url"]).strip(),
-                        "dragon_sha256": str(
-                            data.get("dragon_sha256") or DEFAULT_DRAGON_SHA256
-                        ).strip(),
-                        "mlx_lm_version": str(
-                            data.get("mlx_lm_version") or DEFAULT_MLX_LM_VERSION
-                        ).strip(),
-                    }
+                    cand_url = str(data["dragon_url"]).strip()
+                    cand_sha = str(data.get("dragon_sha256") or "").strip()
+                    if _is_valid_sha256(cand_sha) and _is_allowed_release_url(
+                        cand_url, extra_hosts=extra_hosts
+                    ):
+                        return {
+                            "dragon_tag": str(data["dragon_tag"]).strip(),
+                            "dragon_adapter": str(
+                                data.get("dragon_adapter") or DEFAULT_DRAGON_ADAPTER
+                            ).strip(),
+                            "dragon_url": cand_url,
+                            "dragon_sha256": cand_sha,
+                            "mlx_lm_version": str(
+                                data.get("mlx_lm_version") or DEFAULT_MLX_LM_VERSION
+                            ).strip(),
+                        }
     except Exception:
         pass
     return fallback
@@ -168,6 +209,13 @@ def _download_and_verify_bundle(
     transport: httpx.BaseTransport | None = None,
 ) -> str:
     """Download Dragon zip, verify SHA-256, and stage code + adapter into ``target_dir``."""
+    clean_sha = (expected_sha256 or "").strip()
+    if not _is_valid_sha256(clean_sha):
+        msg = "expected_sha256 must be a valid 64-character hex SHA-256 digest"
+        raise ValueError(msg)
+    if not _is_allowed_release_url(url, allow_custom_transport=transport is not None):
+        msg = f"refusing untrusted or non-HTTPS Dragon release URL: {url}"
+        raise ValueError(msg)
     with tempfile.TemporaryDirectory(prefix="sanctum-dragon-") as td:
         tmp_dir = Path(td)
         zip_path = tmp_dir / "sanctum-dragon-guest.zip"
@@ -175,16 +223,19 @@ def _download_and_verify_bundle(
             httpx.Client(timeout=300.0, follow_redirects=True, transport=transport) as client,
             client.stream("GET", url) as resp,
         ):
+            if transport is None and not _is_allowed_release_url(str(resp.url)):
+                msg = f"refusing redirect to untrusted Dragon release host: {resp.url}"
+                raise ValueError(msg)
             resp.raise_for_status()
             with zip_path.open("wb") as out:
                 for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
                     out.write(chunk)
 
         actual_sha = _sha256_file(zip_path)
-        if expected_sha256 and actual_sha.lower() != expected_sha256.lower():
+        if actual_sha.lower() != clean_sha.lower():
             msg = (
                 f"SHA-256 mismatch for {url}: "
-                f"expected {expected_sha256[:16]}…, got {actual_sha[:16]}…"
+                f"expected {clean_sha[:16]}…, got {actual_sha[:16]}…"
             )
             raise ValueError(msg)
 

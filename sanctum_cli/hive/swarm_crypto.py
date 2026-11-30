@@ -36,27 +36,36 @@ from sanctum_cli.mesh.adapters import (
 from sanctum_cli.mesh.identity import LoadedIdentity, MeshIdentityStore, Signer
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 __all__ = [
     "UniversalSwarmSigner",
+    "build_signed_claim_request",
     "build_signed_diloco_delta",
+    "build_signed_finalize_request",
     "build_signed_packet",
     "build_signed_project",
     "build_signed_result",
+    "build_signed_worker_registration",
     "default_swarm_identity_dir",
     "ensure_swarm_identity",
     "pubkey_fingerprint",
+    "verify_claim_request",
     "verify_diloco_delta",
+    "verify_finalize_request",
     "verify_packet",
     "verify_project",
     "verify_result",
+    "verify_worker_registration",
 ]
 
 _DOMAIN_PROJECT = b"sanctum-swarm-project-v1:"
 _DOMAIN_PACKET = b"sanctum-swarm-packet-v1:"
 _DOMAIN_RESULT = b"sanctum-swarm-result-v1:"
 _DOMAIN_DILOCO = b"sanctum-swarm-diloco-v1:"
+_DOMAIN_REGISTER = b"sanctum-swarm-register-v1:"
+_DOMAIN_CLAIM = b"sanctum-swarm-claim-v1:"
+_DOMAIN_FINALIZE = b"sanctum-swarm-finalize-v1:"
 _SLH_PREFIX = "ed25519+slh-dsa-sha2-128s:"
 
 
@@ -66,6 +75,7 @@ class UniversalSwarmSigner:
     def __init__(self, *, prefer_pq: bool = True, openssl_bin: str | None = None) -> None:
         self._ed = Ed25519Signer()
         self._prefer_pq = prefer_pq
+        self._openssl_bin = openssl_bin
         self._pq: CompositeSlhDsaEd25519Signer | None = None
         if prefer_pq and (openssl_bin is not None or slh_dsa_available()):
             self._pq = CompositeSlhDsaEd25519Signer(openssl_bin=openssl_bin)
@@ -81,7 +91,7 @@ class UniversalSwarmSigner:
 
     def sign(self, private_key: str, message: bytes) -> str:
         if private_key.startswith(_SLH_PREFIX):
-            pq = self._pq or CompositeSlhDsaEd25519Signer()
+            pq = self._pq or CompositeSlhDsaEd25519Signer(openssl_bin=self._openssl_bin)
             return pq.sign(private_key, message)
         return self._ed.sign(private_key, message)
 
@@ -89,7 +99,7 @@ class UniversalSwarmSigner:
         if public_key.startswith(_SLH_PREFIX) or signature.startswith(_SLH_PREFIX):
             if not (public_key.startswith(_SLH_PREFIX) and signature.startswith(_SLH_PREFIX)):
                 return False
-            pq = self._pq or CompositeSlhDsaEd25519Signer()
+            pq = self._pq or CompositeSlhDsaEd25519Signer(openssl_bin=self._openssl_bin)
             return pq.verify(public_key, message, signature)
         return self._ed.verify(public_key, message, signature)
 
@@ -353,11 +363,199 @@ def build_signed_diloco_delta(
 
 def verify_diloco_delta(delta: DiLoCoDelta, *, verifier: Signer | None = None) -> tuple[bool, str]:
     """Verify basic bounds and cryptographic signature of a :class:`DiLoCoDelta`."""
+    sig_verifier = verifier or UniversalSwarmSigner(prefer_pq=False)
+    if not sig_verifier.verify(delta.worker_pubkey, _diloco_bytes(delta), delta.signature):
+        return (False, "invalid_signature")
     if delta.local_steps <= 0 or delta.num_samples <= 0 or delta.size_bytes <= 0:
         return (False, "invalid_training_bounds")
     if delta.delta_l2_norm <= 0.0:
         return (False, "non_positive_l2_norm")
-    sig_verifier = verifier or UniversalSwarmSigner(prefer_pq=False)
-    if not sig_verifier.verify(delta.worker_pubkey, _diloco_bytes(delta), delta.signature):
-        return (False, "invalid_signature")
     return (True, "ok")
+
+
+def _register_signable(body: Mapping[str, Any]) -> dict[str, Any]:
+    raw_kinds = body.get("supported_kinds") or [TaskKind.INFERENCE_MAP.value]
+    out: dict[str, Any] = {
+        "node_id": str(body["node_id"]),
+        "pubkey": str(body["pubkey"]),
+        "chip": str(body.get("chip", "Apple Silicon")),
+        "memory_gb": int(body.get("memory_gb", 16)),
+        "trust_zone": TrustZone(str(body.get("trust_zone", TrustZone.OPEN_HIVE.value))).value,
+        "supported_kinds": [TaskKind(str(k)).value for k in raw_kinds],
+        "psk_fingerprint": str(body.get("psk_fingerprint", "")),
+        "ts": str(body["ts"]),
+    }
+    if "nonce" in body and body["nonce"] is not None:
+        out["nonce"] = str(body["nonce"])
+    return out
+
+
+def build_signed_worker_registration(
+    identity: LoadedIdentity,
+    *,
+    node_id: str,
+    chip: str = "Apple Silicon",
+    memory_gb: int = 16,
+    trust_zone: TrustZone | str = TrustZone.OPEN_HIVE,
+    supported_kinds: Sequence[TaskKind | str] = (TaskKind.INFERENCE_MAP,),
+    psk_fingerprint: str = "",
+    ts: str | None = None,
+    nonce: str | None = None,
+) -> dict[str, Any]:
+    """Build and sign a ``POST /workers/register`` request payload."""
+    stamp = ts if ts is not None else datetime.now(UTC).isoformat()
+    req_nonce = nonce if nonce is not None else secrets.token_hex(8)
+    raw = {
+        "node_id": node_id,
+        "pubkey": identity.pubkey,
+        "chip": chip,
+        "memory_gb": int(memory_gb),
+        "trust_zone": TrustZone(str(trust_zone)).value,
+        "supported_kinds": [TaskKind(str(k)).value for k in supported_kinds],
+        "psk_fingerprint": psk_fingerprint,
+        "ts": stamp,
+        "nonce": req_nonce,
+    }
+    signable = _register_signable(raw)
+    sig = identity.sign(_DOMAIN_REGISTER + canonical_json_bytes(signable))
+    return {**signable, "signature": sig}
+
+
+def verify_worker_registration(
+    body: Mapping[str, Any], *, verifier: Signer | None = None
+) -> bool:
+    """Verify cryptographic signature on ``POST /workers/register``."""
+    pubkey = body.get("pubkey")
+    sig = body.get("signature")
+    ts = body.get("ts")
+    if not isinstance(pubkey, str) or not pubkey.strip():
+        return False
+    if not isinstance(sig, str) or not sig.strip():
+        return False
+    if not isinstance(ts, str) or not ts.strip():
+        return False
+    try:
+        signable = _register_signable(body)
+    except (KeyError, TypeError, ValueError):
+        return False
+    sig_verifier = verifier or UniversalSwarmSigner(prefer_pq=False)
+    return sig_verifier.verify(pubkey, _DOMAIN_REGISTER + canonical_json_bytes(signable), sig)
+
+
+def _claim_signable(body: Mapping[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "worker_pubkey": str(body["worker_pubkey"]),
+        "ts": str(body["ts"]),
+    }
+    if "available_ram_gb" in body and body["available_ram_gb"] is not None:
+        out["available_ram_gb"] = int(body["available_ram_gb"])
+    if "supported_kinds" in body and body["supported_kinds"] is not None:
+        out["supported_kinds"] = [TaskKind(str(k)).value for k in body["supported_kinds"]]
+    if "nonce" in body and body["nonce"] is not None:
+        out["nonce"] = str(body["nonce"])
+    return out
+
+
+def build_signed_claim_request(
+    identity: LoadedIdentity,
+    *,
+    available_ram_gb: int | None = None,
+    supported_kinds: Sequence[TaskKind | str] | None = None,
+    ts: str | None = None,
+    nonce: str | None = None,
+) -> dict[str, Any]:
+    """Build and sign a ``POST /packets/claim`` request payload."""
+    stamp = ts if ts is not None else datetime.now(UTC).isoformat()
+    req_nonce = nonce if nonce is not None else secrets.token_hex(8)
+    raw: dict[str, Any] = {
+        "worker_pubkey": identity.pubkey,
+        "ts": stamp,
+        "nonce": req_nonce,
+    }
+    if available_ram_gb is not None:
+        raw["available_ram_gb"] = int(available_ram_gb)
+    if supported_kinds is not None:
+        raw["supported_kinds"] = [TaskKind(str(k)).value for k in supported_kinds]
+    signable = _claim_signable(raw)
+    sig = identity.sign(_DOMAIN_CLAIM + canonical_json_bytes(signable))
+    return {**signable, "signature": sig}
+
+
+def verify_claim_request(body: Mapping[str, Any], *, verifier: Signer | None = None) -> bool:
+    """Verify cryptographic signature on ``POST /packets/claim``."""
+    pubkey = body.get("worker_pubkey")
+    sig = body.get("signature")
+    ts = body.get("ts")
+    if not isinstance(pubkey, str) or not pubkey.strip():
+        return False
+    if not isinstance(sig, str) or not sig.strip():
+        return False
+    if not isinstance(ts, str) or not ts.strip():
+        return False
+    try:
+        signable = _claim_signable(body)
+    except (KeyError, TypeError, ValueError):
+        return False
+    sig_verifier = verifier or UniversalSwarmSigner(prefer_pq=False)
+    return sig_verifier.verify(pubkey, _DOMAIN_CLAIM + canonical_json_bytes(signable), sig)
+
+
+def _finalize_signable(body: Mapping[str, Any]) -> dict[str, Any]:
+    if isinstance(body.get("round_num"), bool):
+        raise ValueError("round_num must be an integer")
+    out: dict[str, Any] = {
+        "project_id": str(body["project_id"]),
+        "round_num": int(body["round_num"]),
+        "ts": str(body["ts"]),
+    }
+    if "nonce" in body and body["nonce"] is not None:
+        out["nonce"] = str(body["nonce"])
+    return out
+
+
+def build_signed_finalize_request(
+    identity: LoadedIdentity,
+    *,
+    project_id: str,
+    round_num: int,
+    ts: str | None = None,
+    nonce: str | None = None,
+) -> dict[str, Any]:
+    """Build and sign a ``POST /diloco/finalize`` request payload (creator-authenticated)."""
+    stamp = ts if ts is not None else datetime.now(UTC).isoformat()
+    req_nonce = nonce if nonce is not None else secrets.token_hex(8)
+    raw: dict[str, Any] = {
+        "project_id": project_id,
+        "round_num": int(round_num),
+        "ts": stamp,
+        "nonce": req_nonce,
+    }
+    signable = _finalize_signable(raw)
+    sig = identity.sign(_DOMAIN_FINALIZE + canonical_json_bytes(signable))
+    return {**signable, "creator_pubkey": identity.pubkey, "signature": sig}
+
+
+def verify_finalize_request(
+    body: Mapping[str, Any],
+    *,
+    creator_pubkey: str,
+    verifier: Signer | None = None,
+) -> bool:
+    """Verify creator signature on ``POST /diloco/finalize``."""
+    sig = body.get("signature")
+    ts = body.get("ts")
+    claimed_creator = body.get("creator_pubkey")
+    if claimed_creator is not None and str(claimed_creator) != creator_pubkey:
+        return False
+    if not isinstance(sig, str) or not sig.strip():
+        return False
+    if not isinstance(ts, str) or not ts.strip():
+        return False
+    try:
+        signable = _finalize_signable(body)
+    except (KeyError, TypeError, ValueError):
+        return False
+    sig_verifier = verifier or UniversalSwarmSigner(prefer_pq=False)
+    return sig_verifier.verify(
+        creator_pubkey, _DOMAIN_FINALIZE + canonical_json_bytes(signable), sig
+    )

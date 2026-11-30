@@ -28,8 +28,8 @@ def test_bug_report_redact_text_scrubs_all_secrets_and_pii() -> None:
         "anthropic=sk-ant-api03-secretvalue1234567890 "
         "or=sk-or-v1-abcdef1234567890abcdef "
         "xai=xai-SuperSecretToken9876543210 "
-        "gh=ghp_1234567890abcdefghij1234567890 "
-        "google=AIzaSyA1234567890abcdefghijklmno "
+        "gh=ghp_1234567890abcdefghij1234567890 "  # secret-scan: allow synthetic redaction test fixture
+        "google=AIzaSyA1234567890abcdefghijklmno "  # secret-scan: allow synthetic redaction test fixture
         "Authorization: Bearer super_secret_bearer_token_value "
         "email=alice@example.org phone=+15145551234 "
         "home=/Users/alice/.sanctum/config.yaml "
@@ -153,11 +153,31 @@ def test_ui_loopback_server_snapshot_and_csrf_guards(monkeypatch: pytest.MonkeyP
             assert "SANCTUM LOCAL CONTROL" in r_html.text
             assert r_html.headers.get("X-Frame-Options") == "DENY"
 
-            r_snap = client.get(f"{base}/api/snapshot")
+            # Unauthenticated /api/snapshot must be rejected (403)
+            assert client.get(f"{base}/api/snapshot").status_code == 403
+            r_snap = client.get(f"{base}/api/snapshot", headers={"X-Sanctum-UI-Token": csrf})
             assert r_snap.status_code == 200
             snap = r_snap.json()
             assert snap["services_up"] == 2
             assert snap["castellan"]["pool_mb"] == 51200
+
+            # Host / Origin / Sec-Fetch-Site anti-rebinding & cross-site guards
+            assert client.get(f"{base}/", headers={"Host": f"evil.attacker.test:{port}"}).status_code == 403
+            assert (
+                client.get(
+                    f"{base}/api/snapshot",
+                    headers={"X-Sanctum-UI-Token": csrf, "Sec-Fetch-Site": "cross-site"},
+                ).status_code
+                == 403
+            )
+            assert (
+                client.post(
+                    f"{base}/api/chat",
+                    headers={"X-Sanctum-UI-Token": csrf, "Origin": "https://evil.example"},
+                    json={"model": "council-mlx", "prompt": "hi"},
+                ).status_code
+                == 403
+            )
 
             # CSRF enforced on /api/bug-report and /api/chat
             assert client.get(f"{base}/api/bug-report").status_code == 403
@@ -168,7 +188,7 @@ def test_ui_loopback_server_snapshot_and_csrf_guards(monkeypatch: pytest.MonkeyP
             assert client.post(f"{base}/api/chat", json={"model": "council-mlx", "prompt": "hi"}).status_code == 403
             r_chat = client.post(
                 f"{base}/api/chat",
-                headers={"X-Sanctum-UI-Token": csrf},
+                headers={"X-Sanctum-UI-Token": csrf, "Origin": f"http://127.0.0.1:{port}"},
                 json={"model": "council-mlx", "prompt": "hi"},
             )
             assert r_chat.status_code == 200
@@ -264,13 +284,16 @@ def test_sovereign_seal_mint_svg_ui_and_bug_report_privacy(
     # Verify `sanctum ui` returns public seal (without claim_code) + serves /api/seal.svg
     monkeypatch.setattr(haus_cmd, "probe_subscription_seats", lambda: {})
     monkeypatch.setattr(ui_cmd, "_fetch_castellan_status", lambda: None)
-    server, _csrf = ui_cmd.create_ui_server(port=0)
+    server, csrf = ui_cmd.create_ui_server(port=0)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         with httpx.Client(timeout=5.0) as client:
-            snap = client.get(f"http://127.0.0.1:{port}/api/snapshot").json()
+            snap = client.get(
+                f"http://127.0.0.1:{port}/api/snapshot",
+                headers={"X-Sanctum-UI-Token": csrf},
+            ).json()
             assert snap["seal"]["tier"] == "seed-1"
             assert "claim_code" not in snap["seal"]
             assert "signature" not in snap["seal"]

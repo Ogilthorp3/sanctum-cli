@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import tempfile
+from typing import TYPE_CHECKING
+
 import pytest
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 from sanctum_cli.commands.mesh import fingerprint
 from sanctum_cli.errors import LocalError
@@ -79,3 +85,51 @@ def test_composite_slh_dsa_ed25519_roundtrip_and_tamper_rejection() -> None:
     assert gate.sign(priv, msg).startswith("ed25519+slh-dsa-sha2-128s:")
     minted_pub, _minted_priv = gate.generate()
     assert minted_pub.startswith("ed25519+slh-dsa-sha2-128s:")
+
+
+@pytest.mark.skipif(
+    not slh_dsa_available(), reason="OpenSSL FIPS 205 SLH-DSA-SHA2-128s unavailable"
+)
+def test_composite_signer_binds_both_halves_against_key_substitution() -> None:
+    """H-07 regression: splicing an attacker's Ed25519 half onto a victim's SLH-DSA half fails."""
+    signer = CompositeSlhDsaEd25519Signer()
+    pub_victim, priv_victim = signer.generate()
+    pub_attacker, priv_attacker = signer.generate()
+
+    msg = b"champion-manifest-payload"
+    sig_victim = signer.sign(priv_victim, msg)
+    sig_attacker = signer.sign(priv_attacker, msg)
+
+    prefix, _ed_pub_v, slh_pub_v = pub_victim.split(":")
+    _, ed_pub_a, _slh_pub_a = pub_attacker.split(":")
+    hybrid_pub = f"{prefix}:{ed_pub_a}:{slh_pub_v}"
+
+    _, _ed_sig_v, slh_sig_v = sig_victim.split(":")
+    _, ed_sig_a, _slh_sig_a = sig_attacker.split(":")
+    spliced_sig = f"{prefix}:{ed_sig_a}:{slh_sig_v}"
+
+    assert signer.verify(hybrid_pub, msg, spliced_sig) is False
+
+
+@pytest.mark.skipif(
+    not slh_dsa_available(), reason="OpenSSL FIPS 205 SLH-DSA-SHA2-128s unavailable"
+)
+def test_composite_signer_writes_zero_private_key_files_under_tmpdir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """H-07 regression: generate() and sign() never write private key material to TMPDIR."""
+    isolated_tmp = tmp_path / "isolated-tmp"
+    isolated_tmp.mkdir(mode=0o700)
+    monkeypatch.setenv("TMPDIR", str(isolated_tmp))
+    monkeypatch.setattr(tempfile, "tempdir", str(isolated_tmp))
+
+    signer = CompositeSlhDsaEd25519Signer()
+    pub, priv = signer.generate()
+    _, ed_priv_hex, slh_priv_hex = priv.split(":")
+    sig = signer.sign(priv, b"in-memory-fd-sign-check")
+    assert signer.verify(pub, b"in-memory-fd-sign-check", sig) is True
+
+    # Zero residual files in isolated TMPDIR
+    assert list(isolated_tmp.rglob("*")) == []
+    assert ed_priv_hex not in pub
+    assert slh_priv_hex not in sig

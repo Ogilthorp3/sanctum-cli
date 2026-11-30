@@ -177,3 +177,37 @@ def test_acl_operator_tree_never_recurses_on_sanctum_or_secrets(monkeypatch, tmp
     assert not any("ca.key" in p for p in touched_files)
     assert any(p.endswith("ha-token") for p in touched_files)
     assert any(p.endswith("ca.crt") for p in touched_files)
+
+
+def test_h13_acl_operator_tree_keeps_state_and_endocrine_non_group_writable(
+    monkeypatch, tmp_path
+) -> None:
+    sanctum = tmp_path / ".sanctum"
+    (sanctum / "state" / "endocrine").mkdir(parents=True, exist_ok=True)
+    (sanctum / "state" / "proxyd").mkdir(parents=True, exist_ok=True)
+    (sanctum / "state" / "endocrine" / "panel.json").write_text("{}", encoding="utf-8")
+
+    cmds: list[list[str]] = []
+    monkeypatch.setattr(
+        su,
+        "_run",
+        lambda cmd, **_kw: cmds.append(list(cmd)) or su.subprocess.CompletedProcess(cmd, 0, "", ""),
+    )
+    su._acl_operator_tree(tmp_path)
+
+    state_str = str(sanctum / "state")
+    endocrine_str = str(sanctum / "state" / "endocrine")
+    proxyd_state_str = str(sanctum / "state" / "proxyd")
+
+    # Top-level ~/.sanctum/state gets non-recursive 0750 (never -R, never g+w / g+rwX)
+    assert ["chmod", "0750", state_str] in cmds
+    for c in cmds:
+        if "-R" in c:
+            assert c[-1] != state_str
+            assert not c[-1].startswith(endocrine_str)
+        if c[-1] == state_str and c[0] == "chmod":
+            assert "w" not in c[1]
+        assert endocrine_str not in c[-1]
+
+    # Dedicated service subdir state/proxyd is still shared cleanly
+    assert ["chmod", "-R", "g+rwX", proxyd_state_str] in cmds

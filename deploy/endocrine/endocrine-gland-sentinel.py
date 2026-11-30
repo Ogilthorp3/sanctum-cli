@@ -83,13 +83,17 @@ ALERT_COOLDOWN = int(os.environ.get("ENDOCRINE_ALERT_COOLDOWN", "1800"))  # 30 m
 HORMONES = (
     "dopamine", "cortisol", "noradrenaline", "oxytocin", "melatonin", "serotonin",
 )
-NOW = int(time.time())
+
+
+def _now() -> int:
+    """Current epoch seconds (computed dynamically per call, never frozen at import)."""
+    return int(time.time())
 
 
 def read_panel() -> tuple[dict | None, int | None]:
     """Return (panel_dict, age_sec). (None, None) if unreadable/absent."""
     try:
-        age = NOW - int(os.path.getmtime(PANEL_FILE))
+        age = _now() - int(os.path.getmtime(PANEL_FILE))
     except OSError:
         return None, None
     try:
@@ -109,7 +113,7 @@ def read_beat_age() -> int | None:
     mtime is the signal. The file body is only there for a person reading it.
     """
     try:
-        return NOW - int(os.path.getmtime(BEAT_FILE))
+        return _now() - int(os.path.getmtime(BEAT_FILE))
     except OSError:
         return None
 
@@ -218,40 +222,67 @@ def confirm_down_via_lib(state: str) -> bool:
     page. We shell into the sibling lib so the damping is the EXACT same code the
     rest of the haus uses (no re-implementation). If the lib is missing we fall
     back to confirming in-process with one extra read."""
-    probe = (
-        f'{sys.executable} {os.path.abspath(__file__)} --check '
-        f'| grep -q \'"state": "{state}"\''
-    )
     if os.path.exists(ALERT_CONFIRM):
-        cmd = f'source "{ALERT_CONFIRM}"; confirm_down \'{probe}\''
+        script = (
+            'lib="$1"; export _SENTINEL_PY="$2" _SENTINEL_SCRIPT="$3" _SENTINEL_WANT="$4"; '
+            'source "$lib" && '
+            'probe_cmd() { "$_SENTINEL_PY" "$_SENTINEL_SCRIPT" --check | grep -qF "$_SENTINEL_WANT"; }; '
+            'export -f probe_cmd && '
+            'confirm_down probe_cmd'
+        )
         try:
             rc = subprocess.run(
-                ["bash", "-c", cmd], capture_output=True, text=True, timeout=30
+                [
+                    "bash",
+                    "-c",
+                    script,
+                    "_",
+                    ALERT_CONFIRM,
+                    sys.executable,
+                    os.path.abspath(__file__),
+                    f'"state": "{state}"',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
             ).returncode
         except Exception:
             return False
         return rc == 0  # 0 == CONFIRMED (both reads agreed it's bad)
-    # fallback: one extra in-process read
+    # fallback: one extra in-process read with full gland + beat context
     time.sleep(3)
     panel, age = read_panel()
-    again, _ = diagnose(panel, age)
+    loaded, last_exit = gland_status()
+    beat_age = read_beat_age()
+    again, _ = diagnose(panel, age, loaded, last_exit, beat_age)
     return again == state
 
 
 def cooldown_ok_via_lib(key: str) -> bool:
     """Anti-storm cooldown through alert-confirm.sh's alert_cooldown_ok."""
     if os.path.exists(ALERT_CONFIRM):
-        cmd = f'source "{ALERT_CONFIRM}"; alert_cooldown_ok "{key}" {ALERT_COOLDOWN}'
+        script = 'source "$1" && alert_cooldown_ok "$2" "$3"'
         try:
             rc = subprocess.run(
-                ["bash", "-c", cmd], capture_output=True, text=True, timeout=10
+                [
+                    "bash",
+                    "-c",
+                    script,
+                    "_",
+                    ALERT_CONFIRM,
+                    key,
+                    str(ALERT_COOLDOWN),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
             ).returncode
         except Exception:
             return False
         return rc == 0
     # fallback cooldown via local state file
     prev = load_state()
-    return (NOW - int(prev.get("last_alert", 0) or 0)) > ALERT_COOLDOWN
+    return (_now() - int(prev.get("last_alert", 0) or 0)) > ALERT_COOLDOWN
 
 
 def force_flow_notify(severity: str, title: str, message: str) -> None:
@@ -358,7 +389,7 @@ def main() -> None:
     loaded, last_exit = gland_status()
     beat_age = read_beat_age()
     state, detail = diagnose(panel, age, loaded, last_exit, beat_age)
-    verdict = {"ts": NOW, "state": state, "detail": detail, "age": age}
+    verdict = {"ts": _now(), "state": state, "detail": detail, "age": age}
 
     if "--check" in args:
         print(json.dumps(verdict))
@@ -376,7 +407,7 @@ def main() -> None:
                 f"{detail}  [observe-only; investigate: cat {PANEL_FILE}; "
                 f"check haus.sanctum.endocrine-gland launchd job]",
             )
-            write_state({"last_alert": NOW, "last_state": state, "detail": detail})
+            write_state({"last_alert": _now(), "last_state": state, "detail": detail})
     print(json.dumps(verdict))
 
 

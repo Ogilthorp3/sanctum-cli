@@ -15,6 +15,7 @@ CSRF token, and surfaces:
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import secrets
@@ -372,7 +373,7 @@ def render_dashboard_html(*, csrf_token: str) -> str:
 const CSRF = {json.dumps(csrf_token)};
 async function refresh() {{
   try {{
-    const r = await fetch('/api/snapshot');
+    const r = await fetch('/api/snapshot', {{ headers: {{'X-Sanctum-UI-Token': CSRF}} }});
     const d = await r.json();
     document.getElementById('hw-pill').textContent =
       `v${{d.cli_version}} · ${{d.rust_release}} · ${{d.chip}} · ${{d.ram_gb}} GB`;
@@ -489,11 +490,61 @@ def create_ui_server(*, port: int = DEFAULT_UI_PORT) -> tuple[ThreadingHTTPServe
             raw = (json.dumps(payload) + "\n").encode("utf-8")
             self._send_bytes(status, "application/json; charset=utf-8", raw)
 
+        def _bound_port(self) -> int:
+            return int(server.server_address[1])
+
+        def _host_allowed(self) -> bool:
+            p = self._bound_port()
+            host = (self.headers.get("Host") or "").strip().lower()
+            return host in {f"127.0.0.1:{p}", f"localhost:{p}", f"[::1]:{p}"}
+
+        def _sec_fetch_allowed(self) -> bool:
+            sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if not sfs:
+                return True
+            return sfs in {"same-origin", "none"}
+
+        def _origin_allowed(self) -> bool:
+            origin = (self.headers.get("Origin") or "").strip().lower()
+            if not origin:
+                return True
+            p = self._bound_port()
+            return origin in {
+                f"http://127.0.0.1:{p}",
+                f"http://localhost:{p}",
+                f"http://[::1]:{p}",
+            }
+
+        def _csrf_valid(self) -> bool:
+            got = self.headers.get("X-Sanctum-UI-Token") or ""
+            return bool(got) and hmac.compare_digest(
+                got.encode("utf-8"), csrf_token.encode("utf-8")
+            )
+
+        def _check_api_guards(self) -> bool:
+            if not self._sec_fetch_allowed():
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "cross_site_forbidden"})
+                return False
+            if not self._origin_allowed():
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "invalid_origin"})
+                return False
+            return True
+
         def do_GET(self) -> None:
+            if not self._host_allowed():
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "invalid_host"})
+                return
             if self.path in ("/", "/index.html"):
                 self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", html_bytes)
                 return
+            if (
+                self.path == "/api" or self.path.startswith("/api/")
+            ) and not self._check_api_guards():
+                return
             if self.path == "/api/snapshot":
+                if not self._csrf_valid():
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "invalid_csrf"})
+                    return
                 self._send_json(HTTPStatus.OK, collect_ui_snapshot())
                 return
             if self.path == "/api/seal.svg":
@@ -514,7 +565,7 @@ def create_ui_server(*, port: int = DEFAULT_UI_PORT) -> tuple[ThreadingHTTPServe
                 self._send_bytes(HTTPStatus.OK, "image/svg+xml; charset=utf-8", svg_bytes)
                 return
             if self.path == "/api/bug-report":
-                if self.headers.get("X-Sanctum-UI-Token") != csrf_token:
+                if not self._csrf_valid():
                     self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "invalid_csrf"})
                     return
                 rep = bug_report_cmd.collect_redacted_report(run_self_test=False)
@@ -526,16 +577,25 @@ def create_ui_server(*, port: int = DEFAULT_UI_PORT) -> tuple[ThreadingHTTPServe
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
 
         def do_POST(self) -> None:
+            if not self._host_allowed():
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "invalid_host"})
+                return
+            if (
+                self.path == "/api" or self.path.startswith("/api/")
+            ) and not self._check_api_guards():
+                return
             if self.path != "/api/chat":
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
                 return
-            if self.headers.get("X-Sanctum-UI-Token") != csrf_token:
+            if not self._csrf_valid():
                 self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "invalid_csrf"})
                 return
             try:
-                length = min(65536, int(self.headers.get("Content-Length") or "0"))
+                length = max(0, min(65536, int(self.headers.get("Content-Length") or "0")))
                 raw = self.rfile.read(length)
                 data = json.loads(raw.decode("utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("JSON body must be an object")
                 model = str(data.get("model") or "council-mlx")
                 prompt = str(data.get("prompt") or "")
             except Exception:

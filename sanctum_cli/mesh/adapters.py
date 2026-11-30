@@ -149,6 +149,81 @@ class Ed25519Signer:
 
 _SLH_COMPOSITE_PREFIX = "ed25519+slh-dsa-sha2-128s"
 _SLH_DSA_ALG = "SLH-DSA-SHA2-128s"
+_COMPOSITE_SIGNING_DOMAIN = b"SANCTUM-COMPOSITE-ED25519-SLHDSA-SHA2-128S-V1\x00"
+_BASE_MODEL_SEG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SAFE_PATH_SEG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _composite_payload(ed_pub_bytes: bytes, slh_pub_bytes: bytes, message: bytes) -> bytes:
+    """Domain-separated, public-key-bound payload signed by BOTH composite halves."""
+    return _COMPOSITE_SIGNING_DOMAIN + ed_pub_bytes + slh_pub_bytes + message
+
+
+def _approved_model_roots() -> list[Path]:
+    home = Path.home()
+    roots = [
+        home / ".sanctum" / "models",
+        home / ".omlx" / "models",
+        home / "models" / "mlx",
+    ]
+    extra = os.environ.get("SANCTUM_APPROVED_MODEL_ROOTS", "")
+    for raw in extra.split(os.pathsep):
+        cleaned = raw.strip()
+        if cleaned:
+            roots.append(Path(cleaned).expanduser())
+    resolved: list[Path] = []
+    for root in roots:
+        try:
+            resolved.append(root.resolve())
+        except OSError:
+            continue
+    return resolved
+
+
+def _validate_base_model(base_model: str) -> str:
+    """Validate ``base_model`` from an untrusted manifest against flag/path injection."""
+    if (
+        not isinstance(base_model, str)
+        or not base_model
+        or base_model != base_model.strip()
+        or base_model.startswith(("-", "."))
+        or base_model.endswith("/")
+        or ".." in base_model
+        or "\\" in base_model
+        or any(ch in base_model for ch in ("\x00", "\r", "\n"))
+    ):
+        raise LocalError(
+            f"invalid base_model {base_model!r}",
+            fix="use a safe model name or HuggingFace 'org/model' repo id without '..' or leading '-'",
+        )
+    if base_model.startswith(("/", "~/")):
+        expanded = Path(base_model).expanduser()
+        if any(not _SAFE_PATH_SEG_RE.fullmatch(part) for part in expanded.parts if part != "/"):
+            raise LocalError(
+                f"invalid base_model path {base_model!r}",
+                fix="local model path segments must match [A-Za-z0-9._-]+",
+            )
+        try:
+            resolved_path = expanded.resolve()
+        except OSError as exc:
+            raise LocalError(
+                f"invalid base_model path {base_model!r}: {exc}",
+                fix="ensure local model directory exists under an approved model root",
+            ) from exc
+        if not any(resolved_path.is_relative_to(root) and resolved_path != root for root in _approved_model_roots()):
+            raise LocalError(
+                f"base_model path {base_model!r} is outside approved model roots",
+                fix="place local models under ~/.sanctum/models or ~/.omlx/models",
+            )
+        return str(resolved_path)
+
+    segments = base_model.split("/")
+    if len(segments) > 2 or not all(_BASE_MODEL_SEG_RE.fullmatch(seg) for seg in segments):
+        raise LocalError(
+            f"invalid base_model {base_model!r}",
+            fix="use a safe model name or HuggingFace 'org/model' repo id matching [A-Za-z0-9._/-]+",
+        )
+    return base_model
 
 
 def _find_pq_openssl() -> str | None:
@@ -184,20 +259,18 @@ def slh_dsa_available() -> bool:
     return _find_pq_openssl() is not None
 
 
-def _write_mode_0600(path: Path, data: bytes) -> None:
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
-
-
 class CompositeSlhDsaEd25519Signer:
     """Hash-based post-quantum composite :class:`~sanctum_cli.mesh.identity.Signer`.
 
     Combines **Ed25519** (ECC) + **NIST FIPS 205 ``SLH-DSA-SHA2-128s``** (stateless
     hash-based signatures backed solely by SHA-256). Both signatures are produced
-    on :meth:`sign` and BOTH must verify strictly on :meth:`verify` — surviving
+    over :func:`_composite_payload` (binding both public keys + message) on
+    :meth:`sign`, and BOTH must verify strictly on :meth:`verify` — surviving
     S1 (RSA), S2 (ECC), S3 (Lattices), AND S4 (simultaneous collapse of RSA, ECC,
-    and Lattices).
+    and Lattices) while defeating key-substitution / half-stripping attacks.
+
+    Private key DER bytes never touch the filesystem during :meth:`generate` or
+    :meth:`sign` (piped strictly in-memory via stdout / ``os.pipe()``).
 
     Encoding (opaque strings across the ``Signer`` seam, zero key logging):
     ``"ed25519+slh-dsa-sha2-128s:<ed25519_hex>:<slh_dsa_hex>"``.
@@ -220,103 +293,133 @@ class CompositeSlhDsaEd25519Signer:
         return found
 
     def generate(self) -> tuple[str, str]:
-        """Generate a composite ``(public_key, private_key)`` pair (Ed25519 + SLH-DSA-SHA2-128s)."""
+        """Generate a composite ``(public_key, private_key)`` pair in memory (zero disk writes)."""
         openssl = self._resolve_openssl()
         ed_pub, ed_priv = self._ed.generate()
-        with tempfile.TemporaryDirectory(prefix="sanctum-slh-") as td:
-            td_path = Path(td)
-            priv_der = td_path / "slh.priv.der"
-            pub_der = td_path / "slh.pub.der"
-            try:
-                subprocess.run(
-                    [
-                        openssl,
-                        "genpkey",
-                        "-algorithm",
-                        _SLH_DSA_ALG,
-                        "-outform",
-                        "DER",
-                        "-out",
-                        str(priv_der),
-                    ],
-                    capture_output=True,
-                    check=True,
-                    timeout=30,
-                )
-                priv_der.chmod(0o600)
-                subprocess.run(
-                    [
-                        openssl,
-                        "pkey",
-                        "-inform",
-                        "DER",
-                        "-in",
-                        str(priv_der),
-                        "-pubout",
-                        "-outform",
-                        "DER",
-                        "-out",
-                        str(pub_der),
-                    ],
-                    capture_output=True,
-                    check=True,
-                    timeout=30,
-                )
-                slh_priv_hex = priv_der.read_bytes().hex()
-                slh_pub_hex = pub_der.read_bytes().hex()
-            except (OSError, subprocess.SubprocessError) as exc:
-                msg = f"FIPS 205 {_SLH_DSA_ALG} key generation failed"
-                raise LocalError(
-                    msg, fix="verify `openssl genpkey -algorithm SLH-DSA-SHA2-128s`"
-                ) from exc
+        try:
+            priv_proc = subprocess.run(
+                [
+                    openssl,
+                    "genpkey",
+                    "-algorithm",
+                    _SLH_DSA_ALG,
+                    "-outform",
+                    "DER",
+                ],
+                capture_output=True,
+                check=True,
+                timeout=30,
+            )
+            priv_bytes = priv_proc.stdout
+            pub_proc = subprocess.run(
+                [
+                    openssl,
+                    "pkey",
+                    "-inform",
+                    "DER",
+                    "-pubout",
+                    "-outform",
+                    "DER",
+                ],
+                input=priv_bytes,
+                capture_output=True,
+                check=True,
+                timeout=30,
+            )
+            slh_priv_hex = priv_bytes.hex()
+            slh_pub_hex = pub_proc.stdout.hex()
+        except (OSError, subprocess.SubprocessError) as exc:
+            msg = f"FIPS 205 {_SLH_DSA_ALG} key generation failed"
+            raise LocalError(
+                msg, fix="verify `openssl genpkey -algorithm SLH-DSA-SHA2-128s`"
+            ) from exc
         return (
             f"{_SLH_COMPOSITE_PREFIX}:{ed_pub}:{slh_pub_hex}",
             f"{_SLH_COMPOSITE_PREFIX}:{ed_priv}:{slh_priv_hex}",
         )
 
     def sign(self, private_key: str, message: bytes) -> str:
-        """Sign ``message`` with BOTH Ed25519 and FIPS 205 ``SLH-DSA-SHA2-128s``."""
+        """Sign key-bound ``message`` with BOTH Ed25519 and FIPS 205 ``SLH-DSA-SHA2-128s``."""
         parts = private_key.split(":")
         if len(parts) != 3 or parts[0] != _SLH_COMPOSITE_PREFIX:
             raise ValueError("invalid composite SLH-DSA private key encoding")
         _, ed_priv, slh_priv_hex = parts
+        ed_priv_bytes = bytes.fromhex(ed_priv)
+        if len(ed_priv_bytes) != 32:
+            raise ValueError("invalid Ed25519 private key length in composite key")
+        slh_priv_bytes = bytes.fromhex(slh_priv_hex)
+        if not slh_priv_bytes:
+            raise ValueError("empty SLH-DSA private key in composite key")
+
+        ed_key = ed25519.Ed25519PrivateKey.from_private_bytes(ed_priv_bytes)
+        ed_pub_bytes = ed_key.public_key().public_bytes(
+            encoding=Encoding.Raw,
+            format=PublicFormat.Raw,
+        )
         openssl = self._resolve_openssl()
-        ed_sig = self._ed.sign(ed_priv, message)
-        with tempfile.TemporaryDirectory(prefix="sanctum-slh-") as td:
-            td_path = Path(td)
-            priv_der = td_path / "slh.priv.der"
-            msg_file = td_path / "msg.bin"
-            sig_file = td_path / "msg.sig"
-            _write_mode_0600(priv_der, bytes.fromhex(slh_priv_hex))
-            msg_file.write_bytes(message)
-            try:
-                subprocess.run(
-                    [
-                        openssl,
-                        "pkeyutl",
-                        "-sign",
-                        "-keyform",
-                        "DER",
-                        "-inkey",
-                        str(priv_der),
-                        "-rawin",
-                        "-in",
-                        str(msg_file),
-                        "-out",
-                        str(sig_file),
-                    ],
-                    capture_output=True,
-                    check=True,
-                    timeout=30,
-                )
-                slh_sig_hex = sig_file.read_bytes().hex()
-            except (OSError, subprocess.SubprocessError) as exc:
-                msg = f"FIPS 205 {_SLH_DSA_ALG} signing failed"
-                raise LocalError(msg, fix="verify OpenSSL FIPS 205 provider health") from exc
+        try:
+            pub_proc = subprocess.run(
+                [
+                    openssl,
+                    "pkey",
+                    "-inform",
+                    "DER",
+                    "-pubout",
+                    "-outform",
+                    "DER",
+                ],
+                input=slh_priv_bytes,
+                capture_output=True,
+                check=True,
+                timeout=30,
+            )
+            slh_pub_bytes = pub_proc.stdout
+            if not slh_pub_bytes:
+                raise LocalError(f"FIPS 205 {_SLH_DSA_ALG} public key derivation returned empty output")
+            bound = _composite_payload(ed_pub_bytes, slh_pub_bytes, message)
+            ed_sig = ed_key.sign(bound).hex()
+
+            with tempfile.TemporaryFile() as msg_fh:
+                msg_fh.write(bound)
+                msg_fh.flush()
+                msg_fh.seek(0)
+                msg_fd = msg_fh.fileno()
+                rfd, wfd = os.pipe()
+                try:
+                    os.write(wfd, slh_priv_bytes)
+                finally:
+                    os.close(wfd)
+                try:
+                    sign_proc = subprocess.run(
+                        [
+                            openssl,
+                            "pkeyutl",
+                            "-sign",
+                            "-keyform",
+                            "DER",
+                            "-inkey",
+                            f"/dev/fd/{rfd}",
+                            "-rawin",
+                            "-in",
+                            f"/dev/fd/{msg_fd}",
+                        ],
+                        capture_output=True,
+                        check=True,
+                        timeout=30,
+                        pass_fds=(rfd, msg_fd),
+                    )
+                finally:
+                    os.close(rfd)
+            slh_sig_hex = sign_proc.stdout.hex()
+        except LocalError:
+            raise
+        except (OSError, subprocess.SubprocessError) as exc:
+            msg = f"FIPS 205 {_SLH_DSA_ALG} signing failed"
+            raise LocalError(msg, fix="verify OpenSSL FIPS 205 provider health") from exc
         return f"{_SLH_COMPOSITE_PREFIX}:{ed_sig}:{slh_sig_hex}"
 
     def verify(self, public_key: str, message: bytes, signature: str) -> bool:
-        """Strictly verify BOTH Ed25519 and FIPS 205 ``SLH-DSA-SHA2-128s`` signatures."""
+        """Strictly verify BOTH Ed25519 and FIPS 205 ``SLH-DSA-SHA2-128s`` over key-bound payload."""
         pub_parts = public_key.split(":")
         sig_parts = signature.split(":")
         if (
@@ -329,27 +432,39 @@ class CompositeSlhDsaEd25519Signer:
         _, ed_pub, slh_pub_hex = pub_parts
         _, ed_sig, slh_sig_hex = sig_parts
 
-        # 1. Classical Ed25519 half must verify strictly.
-        if not self._ed.verify(ed_pub, message, ed_sig):
-            return False
-
-        # 2. Hash-based FIPS 205 SLH-DSA-SHA2-128s half must verify strictly.
         try:
-            openssl = self._resolve_openssl()
+            ed_pub_bytes = bytes.fromhex(ed_pub)
             slh_pub_bytes = bytes.fromhex(slh_pub_hex)
             slh_sig_bytes = bytes.fromhex(slh_sig_hex)
+            if len(ed_pub_bytes) != 32 or not slh_pub_bytes or not slh_sig_bytes:
+                return False
+            openssl = self._resolve_openssl()
         except (LocalError, ValueError):
             return False
 
-        with tempfile.TemporaryDirectory(prefix="sanctum-slh-") as td:
-            td_path = Path(td)
-            pub_der = td_path / "slh.pub.der"
-            msg_file = td_path / "msg.bin"
-            sig_file = td_path / "msg.sig"
-            pub_der.write_bytes(slh_pub_bytes)
-            msg_file.write_bytes(message)
-            sig_file.write_bytes(slh_sig_bytes)
-            try:
+        bound = _composite_payload(ed_pub_bytes, slh_pub_bytes, message)
+
+        # 1. Classical Ed25519 half must verify strictly over the bound payload.
+        if not self._ed.verify(ed_pub, bound, ed_sig):
+            return False
+
+        # 2. Hash-based FIPS 205 SLH-DSA-SHA2-128s half must verify strictly over the bound payload.
+        try:
+            with (
+                tempfile.TemporaryFile() as pub_fh,
+                tempfile.TemporaryFile() as msg_fh,
+                tempfile.TemporaryFile() as sig_fh,
+            ):
+                pub_fh.write(slh_pub_bytes)
+                pub_fh.flush()
+                pub_fh.seek(0)
+                msg_fh.write(bound)
+                msg_fh.flush()
+                msg_fh.seek(0)
+                sig_fh.write(slh_sig_bytes)
+                sig_fh.flush()
+                sig_fh.seek(0)
+                pub_fd, msg_fd, sig_fd = pub_fh.fileno(), msg_fh.fileno(), sig_fh.fileno()
                 proc = subprocess.run(
                     [
                         openssl,
@@ -359,20 +474,21 @@ class CompositeSlhDsaEd25519Signer:
                         "-keyform",
                         "DER",
                         "-inkey",
-                        str(pub_der),
+                        f"/dev/fd/{pub_fd}",
                         "-rawin",
                         "-in",
-                        str(msg_file),
+                        f"/dev/fd/{msg_fd}",
                         "-sigfile",
-                        str(sig_file),
+                        f"/dev/fd/{sig_fd}",
                     ],
                     capture_output=True,
                     timeout=30,
                     check=False,
+                    pass_fds=(pub_fd, msg_fd, sig_fd),
                 )
-            except (OSError, subprocess.SubprocessError):
-                return False
-            return proc.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return proc.returncode == 0
 
 
 def _is_composite_material(value: str) -> bool:
@@ -493,15 +609,15 @@ class BoundManifestVerifier:
         self._verify_fn = verify_fn
 
     def verify_hash(self, ref: ArtifactRef) -> bool:
-        """Return whether the local bytes reproduce ``ref.content_hash``."""
+        """Return whether the local bytes reproduce ``ref.content_hash`` and ``size_bytes``."""
         try:
-            return artifact.content_hash(self._store.path_for(ref)) == ref.content_hash
-        except FileNotFoundError:
-            # No local artifact -> a failed hash gate, never an exception.
-            return False
-        except LocalError:
-            # A malformed/hostile content hash (path_for rejected it) is a
-            # clean FAILED hash gate, never a crash out of adopt().
+            path = self._store.path_for(ref)
+            if artifact.content_hash(path) != ref.content_hash:
+                return False
+            return artifact._artifact_size(path) == ref.manifest.size_bytes
+        except (FileNotFoundError, LocalError, ValueError):
+            # Missing artifact, malformed content hash, or forbidden symlink ->
+            # clean FAILED hash gate, never an exception out of adopt().
             return False
 
     def verify_signature(self, ref: ArtifactRef) -> bool:
@@ -541,7 +657,8 @@ class AutoresearchEvalGate:
 
     def score(self, ref: ArtifactRef) -> float:
         """Return the candidate's aggregate eval score."""
-        scores = self._eval_runner(self._store.path_for(ref), ref.manifest.base_model)
+        safe_model = _validate_base_model(ref.manifest.base_model)
+        scores = self._eval_runner(self._store.path_for(ref), safe_model)
         if not scores:
             return 0.0
         if self._metric in scores:
@@ -582,14 +699,25 @@ def mlx_eval_runner(
     Live boundary — this reaches the real harness and is exercised only by the
     ``@pytest.mark.integration`` e2e drill, never by ``make check``.
     """
+    safe_model = _validate_base_model(base_model)
+    raw_adapter = str(adapter_path)
+    if (
+        not raw_adapter
+        or raw_adapter.startswith("-")
+        or any(ch in raw_adapter for ch in ("\x00", "\r", "\n"))
+    ):
+        raise LocalError(
+            f"invalid adapter path {raw_adapter!r}",
+            fix="adapter path must not start with '-' or contain control characters",
+        )
     harness = Path.home() / "Projects" / "mlx-finetune" / "scripts" / "evaluate.py"
     argv = [
         sys.executable,
         str(harness),
         "--adapter",
-        str(adapter_path),
+        raw_adapter,
         "--base-model",
-        base_model,
+        safe_model,
     ]
     if cases is not None:
         argv += ["--cases", ",".join(cases)]

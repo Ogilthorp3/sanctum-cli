@@ -430,20 +430,45 @@ def overlap_for(posture: NetPosture) -> bool:
     return bool(cidr) and lan_conflicts_with_bell_dmz(cidr)
 
 
-def heal_action_argv(action: HealAction, iface: str) -> list[str]:
+def resolve_service_for_iface(
+    ports_text: str, iface: str, *, default: str = "Wi-Fi"
+) -> str:
+    """Resolve the ``networksetup`` service name (Hardware Port) for ``iface``.
+
+    Parses ``networksetup -listallhardwareports`` and returns the ``Hardware Port``
+    whose ``Device`` matches ``iface``, falling back to ``default`` (``"Wi-Fi"``)
+    when ``iface`` is empty or not listed.
+    """
+    if not iface:
+        return default
+    port_name: str | None = None
+    for line in ports_text.splitlines():
+        s = line.strip()
+        if s.startswith("Hardware Port:"):
+            port_name = s.split(":", 1)[1].strip()
+        elif s.startswith("Device:") and port_name:
+            dev = s.split(":", 1)[1].strip()
+            if dev == iface:
+                return port_name
+    return default
+
+
+def heal_action_argv(
+    action: HealAction, iface: str, *, service: str = "Wi-Fi"
+) -> list[str]:
     """The concrete argv a ``safe`` :class:`HealAction` runs (empty for none/alert).
 
-    * ``flip_dhcp`` → ``networksetup -setdhcp "Wi-Fi"`` (Manual → DHCP, the
+    * ``flip_dhcp`` → ``networksetup -setdhcp <service>`` (Manual → DHCP, the
       DHCP-not-static heal).
     * ``dhcp_renew`` → ``ipconfig set <iface> DHCP`` (bounce the lease).
 
-    The port label is the stable macOS ``"Wi-Fi"`` service name for the flip;
-    ``dhcp_renew`` operates on the resolved BSD ``iface``. A non-mutating action
-    (``none`` / ``alert_only``) returns ``[]`` — the caller must never shell out
-    for it (fail-closed at the boundary too).
+    The port label defaults to ``"Wi-Fi"`` (or the resolved service name for
+    ``iface``); ``dhcp_renew`` operates on the resolved BSD ``iface``. A
+    non-mutating action (``none`` / ``alert_only``) returns ``[]`` — the caller
+    must never shell out for it (fail-closed at the boundary too).
     """
     if action.kind == "flip_dhcp":
-        return ["networksetup", "-setdhcp", "Wi-Fi"]
+        return ["networksetup", "-setdhcp", service]
     if action.kind == "dhcp_renew" and iface:
         return ["ipconfig", "set", iface, "DHCP"]
     return []

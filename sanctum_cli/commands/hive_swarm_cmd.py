@@ -208,7 +208,11 @@ def swarm_submit(
         console.print(f"[red]Rejected before upload:[/] {exc}")
         raise typer.Exit(code=int(ExitCode.USER_ERROR)) from exc
 
-    client = HttpSwarmClient(coordinator or _default_coordinator_url(), auth_token=token or None)
+    client = HttpSwarmClient(
+        coordinator or _default_coordinator_url(),
+        auth_token=token or None,
+        identity=identity,
+    )
     try:
         res = client.submit_project(project, packets)
     except LocalError as exc:
@@ -243,7 +247,11 @@ def swarm_work(
     chip = detect_chip()
     ram_gb = max_ram_gb if max_ram_gb > 0 else max(8, detect_ram_gb())
 
-    client = HttpSwarmClient(coordinator or _default_coordinator_url(), auth_token=token or None)
+    client = HttpSwarmClient(
+        coordinator or _default_coordinator_url(),
+        auth_token=token or None,
+        identity=identity,
+    )
     backend = LocalMlxInferenceBackend(endpoint=mlx_url)
     worker = SwarmWorker(identity, backend, max_ram_gb=ram_gb)
 
@@ -307,7 +315,10 @@ def swarm_status(
     token: Annotated[str, typer.Option("--token", envvar="SANCTUM_SWARM_TOKEN")] = "",
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
-    client = HttpSwarmClient(coordinator or _default_coordinator_url(), auth_token=token or None)
+    client = HttpSwarmClient(
+        coordinator or _default_coordinator_url(),
+        auth_token=token or None,
+    )
     try:
         st = client.status()
     except LocalError as exc:
@@ -346,7 +357,10 @@ def swarm_ledger(
     token: Annotated[str, typer.Option("--token", envvar="SANCTUM_SWARM_TOKEN")] = "",
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
-    client = HttpSwarmClient(coordinator or _default_coordinator_url(), auth_token=token or None)
+    client = HttpSwarmClient(
+        coordinator or _default_coordinator_url(),
+        auth_token=token or None,
+    )
     try:
         data = client.ledger()
     except LocalError as exc:

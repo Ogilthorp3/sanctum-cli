@@ -47,6 +47,7 @@ from sanctum_cli.hive.tb5_cluster import (
     save_cluster_state,
     stop_tb5_cluster,
     unpark_local_mlx_services,
+    validate_tb5_peer_host,
     wait_for_heavy_builds,
 )
 
@@ -58,6 +59,84 @@ tb5_app = typer.Typer(
 )
 
 
+def _sanctum_home() -> Path:
+    return Path(os.environ.get("SANCTUM_HOME", str(Path.home() / ".sanctum")))
+
+
+def _require_valid_peer(peer: str) -> str:
+    try:
+        return validate_tb5_peer_host(peer)
+    except ValueError as exc:
+        console.print(f"[red]Invalid --peer host:[/] {exc}")
+        raise typer.Exit(code=int(ExitCode.USER_ERROR)) from exc
+
+
+def _stage_local_runner(runner_src: str) -> Path:
+    """Atomically stage ``omlx_tb5_runner.py`` inside a ``0700`` operator-owned run dir."""
+    run_dir = _sanctum_home() / "run"
+    if run_dir.is_symlink():
+        msg = f"refusing symlinked TB5 run directory: {run_dir}"
+        raise RuntimeError(msg)
+    run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    run_dir.chmod(0o700)
+
+    local_runner = run_dir / "omlx_tb5_runner.py"
+    if local_runner.is_symlink():
+        msg = f"refusing symlinked TB5 runner target: {local_runner}"
+        raise RuntimeError(msg)
+
+    tmp_runner = run_dir / f".omlx_tb5_runner.{os.getpid()}.{time.time_ns()}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp_runner, flags, 0o600)
+    try:
+        data = runner_src.encode("utf-8")
+        view = memoryview(data)
+        written = 0
+        while written < len(view):
+            written += os.write(fd, view[written:])
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        tmp_runner.unlink(missing_ok=True)
+        raise
+    os.close(fd)
+    tmp_runner.replace(local_runner)
+    return local_runner
+
+
+def _stage_remote_runner(coord_target: str, runner_src: str) -> None:
+    """Atomically stage ``~/.sanctum/run/omlx_tb5_runner.py`` on ``coord_target`` (0700/0600)."""
+    clean_target = validate_tb5_peer_host(coord_target)
+    stage_script = (
+        'set -eu; umask 077; '
+        'd="$HOME/.sanctum/run"; '
+        '[ ! -L "$d" ] || exit 1; '
+        'mkdir -m 700 -p "$d"; chmod 700 "$d"; '
+        'f="$d/omlx_tb5_runner.py"; '
+        '[ ! -L "$f" ] || exit 1; '
+        't="$d/.omlx_tb5_runner.$$.tmp"; '
+        '[ ! -e "$t" ] && [ ! -L "$t" ] || exit 1; '
+        'cat > "$t"; chmod 600 "$t"; mv -f "$t" "$f"'
+    )
+    subprocess.run(
+        [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            "--",
+            clean_target,
+            stage_script,
+        ],
+        input=runner_src,
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=True,
+    )
+
+
 @tb5_app.command("status", help="Inspect live Thunderbolt 5 link, RDMA status, pooled VRAM, and model fit.")
 def tb5_status(
     peer: Annotated[str, typer.Option("--peer", help="SSH host alias of TB5 peer Mac.")] = DEFAULT_TB5_PEER_HOST,
@@ -65,6 +144,7 @@ def tb5_status(
     probe_tcp: Annotated[bool, typer.Option("--probe-tcp/--no-probe-tcp", help="Verify live TCP over TB5.")] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
+    peer = _require_valid_peer(peer)
     link, nodes = detect_local_tb5(peer_host=peer)
     plan_dict: dict[str, Any] | None = None
     if len(nodes) >= 2:
@@ -176,6 +256,7 @@ def tb5_bench(
     iters: Annotated[int, typer.Option("--iters", help="Latency iterations.")] = 30,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
+    peer = _require_valid_peer(peer)
     link, nodes = detect_local_tb5(peer_host=peer)
     if len(nodes) < 2:
         console.print(f"[red]Peer {peer!r} unreachable or missing TB5 link.[/]")
@@ -204,6 +285,7 @@ def tb5_bench(
 
 def _ensure_temp_omlx_settings(peer_host: str, tier: str) -> list[str]:
     """Write temporary ~/.omlx/settings.json only where none exists; return managed host keys."""
+    clean_peer = validate_tb5_peer_host(peer_host)
     managed: list[str] = []
     payload = json.dumps({"memory": {"memory_guard_tier": tier}}) + "\n"
     local_cfg = Path.home() / ".omlx" / "settings.json"
@@ -218,7 +300,8 @@ def _ensure_temp_omlx_settings(peer_host: str, tier: str) -> list[str]:
             "BatchMode=yes",
             "-o",
             "ConnectTimeout=5",
-            peer_host,
+            "--",
+            clean_peer,
             f'if [ ! -f "$HOME/.omlx/settings.json" ]; then mkdir -p "$HOME/.omlx" && printf %s {shlex.quote(payload)} > "$HOME/.omlx/settings.json" && echo CREATED; fi',
         ],
         capture_output=True,
@@ -272,6 +355,7 @@ def tb5_up(
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Print launch command and plan without starting.")] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
+    peer = _require_valid_peer(peer)
     resolved_model = model or (DEFAULT_OMLX_MODEL if engine == ClusterEngine.OMLX else None)
     if not resolved_model:
         console.print("[red]--model is required for --engine mlx-lm (or pass --engine omlx for default GLM-5.3-Flash).[/]")
@@ -486,10 +570,12 @@ def _run_omlx_up(
         memory_guard_tier=memory_guard_tier,
         local_node_ssh_from_coord=local_node.name,
     )
-    remote_runner = "/tmp/omlx_tb5_runner.py"
+    local_runner_path = _sanctum_home() / "run" / "omlx_tb5_runner.py"
+    remote_runner = "$HOME/.sanctum/run/omlx_tb5_runner.py"
     coord_py = py_map[coordinator.name]
+    coord_target = "127.0.0.1" if coordinator.is_local else validate_tb5_peer_host(coordinator.ssh_target)
     launch_cmd = (
-        [coord_py, "-u", str(Path.home() / ".sanctum" / "state" / "omlx_tb5_runner.py")]
+        [coord_py, "-u", str(local_runner_path)]
         if coordinator.is_local
         else [
             "ssh",
@@ -497,8 +583,9 @@ def _run_omlx_up(
             "BatchMode=yes",
             "-o",
             "ConnectTimeout=10",
-            coordinator.ssh_target,
-            f"{coord_py} -u {remote_runner}",
+            "--",
+            coord_target,
+            f'{shlex.quote(coord_py)} -u "{remote_runner}"',
         ]
     )
 
@@ -527,14 +614,9 @@ def _run_omlx_up(
             )
         return
 
-    state_dir = Path.home() / ".sanctum" / "state"
-    local_runner = state_dir / "omlx_tb5_runner.py"
-    local_runner.write_text(runner_src, encoding="utf-8")
+    _stage_local_runner(runner_src)
     if not coordinator.is_local:
-        subprocess.run(
-            ["scp", "-q", "-o", "BatchMode=yes", str(local_runner), f"{coordinator.ssh_target}:{remote_runner}"],
-            check=True,
-        )
+        _stage_remote_runner(coord_target, runner_src)
 
     if park_local_mlx:
         # Write pre-park lease BEFORE bootout so Castellan's 2s loop never races to resurrect Yoda.
@@ -596,7 +678,8 @@ def _run_omlx_up(
                 "ServerAliveInterval=15",
                 "-L",
                 f"127.0.0.1:{port}:127.0.0.1:{remote_port}",
-                coordinator.ssh_target,
+                "--",
+                coord_target,
             ]
             tunnel_proc = subprocess.Popen(
                 tunnel_cmd,

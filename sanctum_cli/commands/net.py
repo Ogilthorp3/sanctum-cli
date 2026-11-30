@@ -8,6 +8,7 @@ import socket
 import subprocess
 import time
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar
@@ -395,10 +396,33 @@ def net_speedtest(
 # impure boundary is a single injected CommandRunner (argv -> stdout) so the whole
 # flow is unit-testable without a live network / sudo (tests patch _build_heal_runner).
 
-# Lines from `networksetup -getinfo "Wi-Fi"` we snapshot for a manual revert.
+# Lines from `networksetup -getinfo <service>` we snapshot for revert.
 _GETINFO_IP_RE = re.compile(r"^IP address:\s*(\S+)", re.MULTILINE)
 _GETINFO_MASK_RE = re.compile(r"^Subnet mask:\s*(\S+)", re.MULTILINE)
 _GETINFO_ROUTER_RE = re.compile(r"^Router:\s*(\S+)", re.MULTILINE)
+_GETINFO_DHCP_RE = re.compile(r"^\s*(?:DHCP|BootP)\s+Configuration\b", re.MULTILINE | re.IGNORECASE)
+_GETINFO_MANUAL_RE = re.compile(r"^\s*Manual(?:\s+with\s+DHCP\s+Router)?\s+Configuration\b", re.MULTILINE | re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class _HealSnapshot:
+    """Revertible IPv4 configuration baseline for ``sanctum net heal --apply``."""
+
+    mode: str  # "dhcp" | "manual"
+    service: str
+    ip: str = ""
+    mask: str = ""
+    router: str = ""
+
+
+def _valid_getinfo_addr(match: re.Match[str] | None) -> str:
+    if match is None:
+        return ""
+    val = match.group(1).strip()
+    if not val or val.lower() in {"none", "(null)", "null"}:
+        return ""
+    return val
+
 
 # Bounded verify-back after a heal: poll the re-probe a few times for a lease +
 # reachable gateway before deciding it failed (a DHCP flip takes a moment). These
@@ -421,19 +445,43 @@ def _build_heal_runner() -> CommandRunner:
     return _real_run
 
 
-def _heal_snapshot(runner: CommandRunner) -> tuple[str, str, str] | None:
-    """Snapshot the current manual IPv4 config from ``networksetup -getinfo "Wi-Fi"``.
+def _heal_snapshot(
+    runner: CommandRunner,
+    *,
+    iface: str = "",
+    config_method: str = "",
+) -> _HealSnapshot | None:
+    """Snapshot the current IPv4 config (DHCP vs Manual) from ``networksetup -getinfo``.
 
-    Returns ``(ip, mask, router)`` when all three parse, else ``None`` (we refuse
-    to fire a heal we cannot cleanly revert — never-strand). This is the rollback
-    baseline the auto-revert restores if the heal does not come up healthy.
+    Resolves the ``networksetup`` service name for ``iface`` when available
+    (defaulting to ``"Wi-Fi"``). Detects whether the interface was on DHCP vs
+    Manual so reverting a failed heal on a DHCP interface restores DHCP
+    (``networksetup -setdhcp <service>``) rather than stranding the Mac on a
+    static ``-setmanual`` address. Returns ``None`` when ``-getinfo`` cannot be
+    parsed cleanly (never-strand: refuse to fire what we cannot undo).
     """
-    info = runner(["networksetup", "-getinfo", "Wi-Fi"])
-    ip = _GETINFO_IP_RE.search(info)
-    mask = _GETINFO_MASK_RE.search(info)
-    router = _GETINFO_ROUTER_RE.search(info)
+    ports_text = runner(["networksetup", "-listallhardwareports"])
+    service = heal.resolve_service_for_iface(ports_text, iface, default="Wi-Fi")
+    info = runner(["networksetup", "-getinfo", service])
+    if not info.strip():
+        return None
+
+    has_dhcp_hdr = _GETINFO_DHCP_RE.search(info) is not None
+    has_manual_hdr = _GETINFO_MANUAL_RE.search(info) is not None
+    ip = _valid_getinfo_addr(_GETINFO_IP_RE.search(info))
+    mask = _valid_getinfo_addr(_GETINFO_MASK_RE.search(info))
+    router = _valid_getinfo_addr(_GETINFO_ROUTER_RE.search(info))
+
+    if has_dhcp_hdr and not has_manual_hdr:
+        return _HealSnapshot(mode="dhcp", service=service, ip=ip, mask=mask, router=router)
+    if has_manual_hdr:
+        if ip and mask and router:
+            return _HealSnapshot(mode="manual", service=service, ip=ip, mask=mask, router=router)
+        return None
+    if config_method.upper() == "DHCP":
+        return _HealSnapshot(mode="dhcp", service=service, ip=ip, mask=mask, router=router)
     if ip and mask and router:
-        return (ip.group(1), mask.group(1), router.group(1))
+        return _HealSnapshot(mode="manual", service=service, ip=ip, mask=mask, router=router)
     return None
 
 
@@ -717,7 +765,11 @@ def net_heal(
 
     # Snapshot the current config so a failed heal can be cleanly reverted. No
     # revertable baseline → refuse (never-strand: don't fire what we can't undo).
-    snap = _heal_snapshot(runner)
+    snap = _heal_snapshot(
+        runner,
+        iface=posture.iface,
+        config_method=posture.config_method,
+    )
     if snap is None:
         console.print(
             "\n[yellow]stop + alert:[/] could not snapshot the current IPv4 config — "
@@ -726,7 +778,7 @@ def net_heal(
         _emit_heal_result("noop")
         return
 
-    argv = heal.heal_action_argv(plan.action, posture.iface)
+    argv = heal.heal_action_argv(plan.action, posture.iface, service=snap.service)
     if not argv:
         console.print("\n[yellow]stop + alert:[/] no runnable heal command.")
         _emit_heal_result("noop")
@@ -747,13 +799,20 @@ def net_heal(
         return
 
     # Heal did not come up healthy → revert to the snapshot and stop + alert.
-    ip, mask, router = snap
     console.print("[red]✗ not healed[/] — re-probe still unhealthy; reverting to the snapshot.")
-    runner(["networksetup", "-setmanual", "Wi-Fi", ip, mask, router])
-    console.print(
-        f"  [yellow]↩ reverted[/] Wi-Fi to manual {escape(ip)} / {escape(mask)} / "
-        f"{escape(router)} and stopped (stop + alert — no loop)."
-    )
+    if snap.mode == "dhcp":
+        runner(["networksetup", "-setdhcp", snap.service])
+        console.print(
+            f"  [yellow]↩ reverted[/] {escape(snap.service)} to DHCP "
+            "and stopped (stop + alert — no loop)."
+        )
+    else:
+        runner(["networksetup", "-setmanual", snap.service, snap.ip, snap.mask, snap.router])
+        console.print(
+            f"  [yellow]↩ reverted[/] {escape(snap.service)} to manual "
+            f"{escape(snap.ip)} / {escape(snap.mask)} / {escape(snap.router)} "
+            "and stopped (stop + alert — no loop)."
+        )
     # Machine-readable result: fired but stayed unhealthy → reverted. The daemon
     # wrapper's no-loop counter keys on this token (NOT the human prose), so it
     # accrues the MAX_HEAL_ATTEMPTS cap instead of resetting on the word "healed".

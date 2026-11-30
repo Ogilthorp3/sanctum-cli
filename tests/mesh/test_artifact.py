@@ -231,3 +231,74 @@ def test_verify_manifest_rejects_wrong_pubkey(tmp_path: Path) -> None:
     # A manifest claiming a different producer key must not verify.
     impostor = replace(manifest, producer_pubkey="fakepub:someone-else")
     assert verify_manifest(artifact, impostor, signer.verify) is False
+
+
+# ─── H-08: RFC 6962 domain separation, symlink rejection & size_bytes ────
+
+
+def test_content_hash_domain_separates_file_from_directory_merkle(tmp_path: Path) -> None:
+    from sanctum_cli.mesh.artifact import FILE_DIGEST_DOMAIN, _dir_digest
+
+    d = tmp_path / "dir_art"
+    d.mkdir()
+    (d / "a.bin").write_bytes(b"hello")
+    dir_hash = content_hash(d)
+
+    # Even if an attacker crafts a single file containing raw bytes or merkle framing,
+    # FILE_DIGEST_DOMAIN vs _DIR_DIGEST_DOMAIN makes a file/dir collision impossible.
+    f = tmp_path / "crafted.bin"
+    raw_merkle_attempt = b"sanctum-mesh-dir-v1\x00" + bytes.fromhex(_dir_digest(d))
+    f.write_bytes(raw_merkle_attempt)
+    assert content_hash(f) != dir_hash
+
+    plain = tmp_path / "plain.bin"
+    plain.write_bytes(b"weights")
+    expected_file = "sha256:" + hashlib.sha256(FILE_DIGEST_DOMAIN + b"weights").hexdigest()
+    assert content_hash(plain) == expected_file
+
+
+def test_content_hash_and_verify_manifest_reject_symlinks_and_size_mismatch(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    import pytest
+
+    target = tmp_path / "real.bin"
+    target.write_bytes(b"secret")
+
+    # 1. Root symlink rejected
+    root_link = tmp_path / "link.bin"
+    root_link.symlink_to(target)
+    with pytest.raises(ValueError, match="symlinks forbidden"):
+        content_hash(root_link)
+
+    # 2. Nested file symlink inside directory rejected
+    art_dir = tmp_path / "art"
+    art_dir.mkdir()
+    (art_dir / "ok.bin").write_bytes(b"ok")
+    (art_dir / "nested_link").symlink_to(target)
+    with pytest.raises(ValueError, match="symlinks forbidden"):
+        content_hash(art_dir)
+
+    # 3. Nested directory symlink rejected
+    ext_dir = tmp_path / "ext"
+    ext_dir.mkdir()
+    (ext_dir / "inside.bin").write_bytes(b"x")
+    art_dir2 = tmp_path / "art2"
+    art_dir2.mkdir()
+    (art_dir2 / "sub_link").symlink_to(ext_dir)
+    with pytest.raises(ValueError, match="symlinks forbidden"):
+        content_hash(art_dir2)
+
+    # 4. verify_manifest rejects size_bytes mismatch and symlinks
+    _signer, ident = _mint(tmp_path)
+    manifest = build_manifest(
+        target,
+        ident,  # type: ignore[arg-type]
+        base_model="qwen",
+        eval_scores={"tiered": 0.9},
+    )
+    wrong_size = replace(manifest, size_bytes=manifest.size_bytes + 10)
+    assert verify_manifest(target, wrong_size, _always_true) is False
+    assert verify_manifest(root_link, manifest, _always_true) is False

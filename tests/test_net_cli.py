@@ -354,6 +354,38 @@ def test_net_heal_apply_stays_broken_reverts_and_alerts() -> None:
     assert "revert" in lower and ("✗" in result.stdout or "not healed" in lower or "stop" in lower)
 
 
+def test_h15_net_heal_dhcp_revert_uses_setdhcp_not_setmanual() -> None:
+    """H-15 regression: when a DHCP interface fails to heal (e.g. GATEWAY_DEAD),
+    revert MUST restore DHCP (`networksetup -setdhcp <service>`) instead of stranding
+    the Mac on a permanent static `-setmanual` address."""
+    dhcp_dead_before = {
+        "listallhardwareports": "Hardware Port: Wi-Fi\nDevice: en1\nEthernet Address: 02:00:00:00:00:01",
+        "getsummary en1": "  LinkStatusActive : TRUE\n  ConfigMethod : DHCP\n",
+        "route -n get default": "gateway: 192.168.1.1\ninterface: en1",
+        "getifaddr en1": "192.168.1.42",
+        "getoption en1 subnet_mask": "255.255.255.0",
+        "ifconfig": "utun3: flags=...\n\tinet 100.64.0.18 --> 100.64.0.18",
+        "ping": "3 packets transmitted, 0 packets received, 100.0% packet loss",
+        "-getinfo": (
+            "DHCP Configuration\n"
+            "IP address: 192.168.1.42\n"
+            "Subnet mask: 255.255.255.0\n"
+            "Router: 192.168.1.1\n"
+        ),
+    }
+    fake = _HealFakeRunner(dhcp_dead_before, dhcp_dead_before)
+    with (
+        patch("sanctum_cli.commands.net._build_heal_runner", return_value=fake),
+        patch("sanctum_cli.commands.net.os.getuid", return_value=0),
+    ):
+        result = runner.invoke(app, ["net", "heal", "--apply"])
+    assert result.exit_code == 0, result.stdout
+    assert heal.HEAL_RESULT_REVERTED in result.stdout
+    assert ["ipconfig", "set", "en1", "DHCP"] in fake.calls
+    assert ["networksetup", "-setdhcp", "Wi-Fi"] in fake.calls
+    assert not any("-setmanual" in " ".join(c) for c in fake.calls)
+
+
 def test_net_heal_apply_risky_alert_only_no_mutation() -> None:
     """A risky DOUBLE_NAT_OVERLAP node under `--apply` alerts + issues NO mutation
     (stays out of the NAT domain)."""

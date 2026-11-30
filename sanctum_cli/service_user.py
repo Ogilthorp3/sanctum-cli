@@ -525,11 +525,24 @@ def _acl_operator_tree(op_home: Path) -> None:
         if p.is_dir() and not p.is_symlink():
             _run(["chgrp", "-R", SERVICE_USERNAME, str(p)], check=False)
             _run(["chmod", "-R", "g+rX", str(p)], check=False)
-    for sub in ("state", "logs", "memory", "force-flow", "metrics"):
+    for sub in ("logs", "memory", "force-flow", "metrics"):
         p = sanctum / sub
         if p.is_dir() and not p.is_symlink():
             _run(["chgrp", "-R", SERVICE_USERNAME, str(p)], check=False)
             _run(["chmod", "-R", "g+rwX", str(p)], check=False)
+
+    # Keep top-level ~/.sanctum/state non-group-writable (0750) so the service
+    # principal cannot create/replace operator state files or tamper with
+    # state/endocrine/; grant group write ONLY on dedicated service subdirs.
+    state_dir = sanctum / "state"
+    if state_dir.is_dir() and not state_dir.is_symlink():
+        _run(["chgrp", SERVICE_USERNAME, str(state_dir)], check=False)
+        _run(["chmod", "0750", str(state_dir)], check=False)
+        for svc_sub in ("proxyd", "service"):
+            svc_dir = state_dir / svc_sub
+            if svc_dir.is_dir() and not svc_dir.is_symlink():
+                _run(["chgrp", "-R", SERVICE_USERNAME, str(svc_dir)], check=False)
+                _run(["chmod", "-R", "g+rwX", str(svc_dir)], check=False)
 
     # Non-recursive allowlist for non-CA-key TLS certs
     certs = sanctum / "certs"

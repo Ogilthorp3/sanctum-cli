@@ -355,13 +355,14 @@ def check_hash_pq_readiness() -> CryptoCheck:
     )
 
 
-def check_mesh_signature_posture() -> CryptoCheck:
-    """Report whether new mesh signatures are the SLH-DSA composite.
+def check_mesh_signature_posture(sanctum_dir: Path | None = None) -> CryptoCheck:
+    """Report whether new and persisted mesh signatures use the SLH-DSA composite.
 
     Separate from S1-S4. S3 stays an OpenSSL-availability score. This check
     FAILs closed when FIPS 205 ``SLH-DSA-SHA2-128s`` is missing, when the mesh
     builder is not the dispatching signer, or when a legacy Ed25519 signature
-    no longer verifies.
+    no longer verifies. If a persisted mesh identity on disk still uses legacy
+    unprefixed Ed25519 rather than ``ed25519+slh-dsa-sha2-128s:…``, reports ``WARN``.
     """
     from sanctum_cli.commands.mesh import _build_identity_store
     from sanctum_cli.mesh.adapters import (
@@ -400,6 +401,30 @@ def check_mesh_signature_posture() -> CryptoCheck:
             summary="OpenSSL SLH-DSA-SHA2-128s unavailable; new mesh identities fail closed",
             detail="install OpenSSL 3.5+ or 4.x with FIPS 205 SLH-DSA-SHA2-128s",
         )
+    if sanctum_dir is not None:
+        id_file = sanctum_dir / "mesh" / "identity" / "identity.json"
+        if id_file.is_file():
+            try:
+                raw_id = json.loads(id_file.read_text(encoding="utf-8"))
+                persisted_pub = str(raw_id.get("pubkey") or "").strip() if isinstance(raw_id, dict) else ""
+            except (OSError, json.JSONDecodeError):
+                persisted_pub = ""
+            if not persisted_pub:
+                return CryptoCheck(
+                    id="mesh_slh_default",
+                    category="Signatures",
+                    status="FAIL",
+                    summary="Persisted mesh identity.json is unreadable or missing pubkey",
+                    detail=str(id_file),
+                )
+            if not persisted_pub.startswith("ed25519+slh-dsa-sha2-128s:"):
+                return CryptoCheck(
+                    id="mesh_slh_default",
+                    category="Signatures",
+                    status="WARN",
+                    summary="Persisted mesh identity uses legacy Ed25519 rather than Ed25519+SLH-DSA",
+                    detail=f"rotate {id_file} to Ed25519+SLH-DSA-SHA2-128s",
+                )
     return CryptoCheck(
         id="mesh_slh_default",
         category="Signatures",
@@ -493,7 +518,7 @@ def run_crypto_audit(
         check_ssh_pq_posture(home),
         check_hash_pq_readiness(),
         check_vault_disk_and_s4(sdir),
-        check_mesh_signature_posture(),
+        check_mesh_signature_posture(sdir),
     ]
     by_id = {c.id: c for c in checks}
 

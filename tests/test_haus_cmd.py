@@ -227,6 +227,11 @@ def test_portable_configs_and_launchagents_ram_tiers(tmp_path: Path) -> None:
     assert "haus.sanctum.memory-vault" in specs_64
     assert "haus.sanctum.pressure-valve" in specs_64
     assert "haus.sanctum.endocrine-gland" in specs_64
+    assert specs_64["haus.sanctum.endocrine-gland"]["ProgramArguments"] == [
+        "/opt/homebrew/bin/sanctum",
+        "endocrine",
+        "tick",
+    ]
     assert "haus.sanctum.r2d2" in specs_64
     assert "--adapter-path" in specs_64["haus.sanctum.mlx"]["ProgramArguments"]
     assert "26000" in specs_64["haus.sanctum.mlx"]["ProgramArguments"]
@@ -360,3 +365,94 @@ def test_first_breath_greeting_happy_and_warming_up(tmp_path: Path) -> None:
         transport=httpx.MockTransport(empty_handler),
     )
     assert empty == {"ok": False, "reason": "empty_reply"}
+
+
+def test_c03_rust_suite_fails_closed_on_bad_sha256_and_untrusted_url(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SANCTUM_HIVE_PULSE_URL", "https://hive.sanctum.run")
+    tar_bytes, valid_sha = _make_rust_tar_bytes()
+    bin_dir = tmp_path / "bin"
+
+    transport = httpx.MockTransport(lambda _r: httpx.Response(200, content=tar_bytes))
+
+    # 1. Empty or malformed SHA-256 MUST fail closed before extracting anything
+    for bad_sha in ("", "   ", "abc123", "z" * 64):
+        with pytest.raises(ValueError, match="SHA-256"):
+            haus_cmd.download_and_install_rust_suite(
+                "https://github.com/Ogilthorp3/homebrew-sanctum/releases/download/v1/rust.tar.gz",
+                bad_sha,
+                bin_dir,
+                transport=transport,
+            )
+    assert not bin_dir.exists() or list(bin_dir.iterdir()) == []
+
+    # 2. Non-HTTPS or non-allowlisted release URL MUST fail closed
+    with pytest.raises(ValueError, match="HTTPS"):
+        haus_cmd.download_and_install_rust_suite(
+            "http://github.com/Ogilthorp3/homebrew-sanctum/releases/download/v1/rust.tar.gz",
+            valid_sha,
+            bin_dir,
+            transport=transport,
+        )
+    with pytest.raises(ValueError, match="untrusted"):
+        haus_cmd.download_and_install_rust_suite(
+            "https://evil.attacker.example/rust.tar.gz",
+            valid_sha,
+            bin_dir,
+        )
+
+    # 3. Compromised latest.json (empty sha or untrusted host) falls back safely to pinned DEFAULT_*
+    bad_latest = httpx.MockTransport(
+        lambda _r: httpx.Response(
+            200,
+            json={
+                "rust_tag": "rust-evil",
+                "rust_url": "https://evil.attacker.example/rust.tar.gz",
+                "rust_sha256": "",
+            },
+        )
+    )
+    rel = haus_cmd.fetch_latest_rust_release(transport=bad_latest)
+    assert rel["rust_url"] == haus_cmd.DEFAULT_RUST_URL
+    assert rel["rust_sha256"] == haus_cmd.DEFAULT_RUST_SHA256
+
+
+def test_c03_ensure_local_tokens_uses_security_stdin_not_argv_secret(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen_calls: list[tuple[list[str], str | None]] = []
+
+    def fake_run(
+        cmd: list[str], *, input: str | None = None, **_kw: object
+    ) -> subprocess.CompletedProcess[str]:
+        seen_calls.append((list(cmd), input))
+        rc = 44 if "find-generic-password" in cmd else 0
+        return subprocess.CompletedProcess(cmd, rc, "", "")
+
+    monkeypatch.setattr(haus_cmd.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(haus_cmd.shutil, "which", lambda _n: "/usr/bin/security")
+    monkeypatch.setattr(haus_cmd.subprocess, "run", fake_run)
+
+    secrets_dir = tmp_path / "secrets"
+    haus_cmd.ensure_local_tokens(secrets_dir, sync_keychain=True)
+    api_token = (secrets_dir / "proxyd-api-key").read_text(encoding="utf-8").strip()
+    assert len(api_token) == 64
+
+    assert len(seen_calls) == 2
+    find_argv, _ = seen_calls[0]
+    assert find_argv[:2] == ["security", "find-generic-password"]
+    assert api_token not in " ".join(find_argv)
+
+    argv, stdin_text = seen_calls[1]
+    assert argv == ["security", "-i"]
+    assert "-w" not in argv
+    assert api_token not in " ".join(argv)
+    assert stdin_text is not None and f"-X {api_token.encode().hex()}" in stdin_text
+
+
+def test_h15_endocrine_tick_subcommand_matches_launchagent_spec() -> None:
+    res = runner.invoke(app, ["endocrine", "tick", "--help"])
+    assert res.exit_code == 0, res.output
+    res_bad = runner.invoke(app, ["endocrine", "beat"])
+    assert res_bad.exit_code != 0

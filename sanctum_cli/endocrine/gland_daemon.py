@@ -106,10 +106,10 @@ def read_alert_rate_1h(*, timeout: float = 2.0) -> int | None:
                 dt = _dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
             except ValueError:
                 continue
-            # force_flow writes naive local timestamps; treat tz-naive as UTC so
-            # the window math is comparable (a small skew only widens the window).
+            # force_flow writes naive local timestamps; convert tz-naive from
+            # system local timezone to UTC so the 1h window matches `now`.
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=_dt.UTC)
+                dt = dt.astimezone(_dt.UTC)
             if 0 <= (now - dt).total_seconds() <= 3600:
                 total += 1
     return total

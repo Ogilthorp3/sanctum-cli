@@ -59,20 +59,21 @@ def _manifest(
     signature: str = "sig:XYZ",
     base_model: str = "qwen3.6-35b-a3b-4bit",
     eval_scores: dict[str, float] | None = None,
+    size_bytes: int = 1024,
 ) -> ChampionManifest:
     return ChampionManifest(
         content_hash=content_hash,
         kind=ArtifactKind.LORA_ADAPTER,
         base_model=base_model,
         eval_scores=eval_scores if eval_scores is not None else {"tiered": 0.9},
-        size_bytes=1024,
+        size_bytes=size_bytes,
         producer_pubkey=producer,
         signature=signature,
     )
 
 
-def _ref(*, content_hash: str = _SHA, **kw: str) -> ArtifactRef:
-    manifest = _manifest(content_hash=content_hash, **kw)
+def _ref(*, content_hash: str = _SHA, size_bytes: int = 1024, **kw: str) -> ArtifactRef:
+    manifest = _manifest(content_hash=content_hash, size_bytes=size_bytes, **kw)
     return ArtifactRef(content_hash=content_hash, seeders=["100.64.0.7"], manifest=manifest)
 
 
@@ -235,11 +236,38 @@ def test_path_for_raises_on_wrong_length_hex(tmp_path: Path) -> None:
 
 def test_verify_hash_true_when_bytes_reproduce_id(tmp_path: Path) -> None:
     data = b"champion adapter weights"
-    digest = hashlib.sha256(data).hexdigest()
-    (tmp_path / digest).write_bytes(data)
-    ref = _ref(content_hash="sha256:" + digest)
+    probe_file = tmp_path / "probe.bin"
+    probe_file.write_bytes(data)
+    full_hash = artifact.content_hash(probe_file)
+    digest = full_hash.removeprefix("sha256:")
+    probe_file.rename(tmp_path / digest)
+    ref = _ref(content_hash=full_hash, size_bytes=len(data))
     verifier = BoundManifestVerifier(LocalArtifactStore(tmp_path), RecordingVerifyFn(True))
     assert verifier.verify_hash(ref) is True
+
+
+def test_verify_hash_false_when_size_bytes_mismatch(tmp_path: Path) -> None:
+    data = b"champion adapter weights"
+    probe_file = tmp_path / "probe.bin"
+    probe_file.write_bytes(data)
+    full_hash = artifact.content_hash(probe_file)
+    digest = full_hash.removeprefix("sha256:")
+    probe_file.rename(tmp_path / digest)
+    ref = _ref(content_hash=full_hash, size_bytes=len(data) + 1)
+    verifier = BoundManifestVerifier(LocalArtifactStore(tmp_path), RecordingVerifyFn(True))
+    assert verifier.verify_hash(ref) is False
+
+
+def test_verify_hash_false_when_artifact_contains_symlink(tmp_path: Path) -> None:
+    hex_id = "cc" * 32
+    art_dir = tmp_path / hex_id
+    art_dir.mkdir()
+    outside = tmp_path / "secret.txt"
+    outside.write_bytes(b"secret")
+    (art_dir / "escape").symlink_to(outside)
+    ref = _ref(content_hash="sha256:" + hex_id, size_bytes=6)
+    verifier = BoundManifestVerifier(LocalArtifactStore(tmp_path), RecordingVerifyFn(True))
+    assert verifier.verify_hash(ref) is False
 
 
 def test_verify_hash_false_when_bytes_differ(tmp_path: Path) -> None:
@@ -427,6 +455,63 @@ def test_mlx_eval_runner_builds_argv_and_parses(monkeypatch: pytest.MonkeyPatch,
     assert out == {"tiered": 0.897}
     assert str(tmp_path / "adapter") in captured["argv"]
     assert "qwen-base" in captured["argv"]
+
+
+@pytest.mark.parametrize(
+    "bad_base_model",
+    [
+        "",
+        "   ",
+        "-oProxyCommand=id",
+        "--help",
+        "mlx-community/-evil",
+        "mlx-community/../evil",
+        "../outside-model",
+        "/etc/passwd",
+        "/tmp/untrusted-model",
+        "./relative/model",
+        "org/repo/extra-segment",
+        "model\x00null",
+        "model\nnewline",
+        "model\rcr",
+        "model;rm -rf /",
+    ],
+)
+def test_c02_base_model_validation_rejects_hostile_values_before_subprocess(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_base_model: str
+) -> None:
+    called = False
+
+    def fake_run(*_a: object, **_kw: object) -> subprocess.CompletedProcess[str]:
+        nonlocal called
+        called = True
+        raise AssertionError("subprocess must not run on invalid base_model")
+
+    monkeypatch.setattr(adapters.subprocess, "run", fake_run)
+    with pytest.raises(LocalError, match="base_model"):
+        adapters.mlx_eval_runner(tmp_path / "adapter", bad_base_model)
+    assert called is False
+
+    eval_runner = FakeEvalRunner({"tiered": 0.95})
+    gate = AutoresearchEvalGate(LocalArtifactStore(tmp_path), eval_runner)
+    with pytest.raises(LocalError, match="base_model"):
+        gate.score(_ref(base_model=bad_base_model))
+    assert eval_runner.calls == []
+
+
+def test_c02_base_model_allows_safe_hf_repo_and_approved_model_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    approved_root = tmp_path / "approved-models"
+    local_model = approved_root / "Qwen3.8-27B-4bit"
+    local_model.mkdir(parents=True)
+    monkeypatch.setenv("SANCTUM_APPROVED_MODEL_ROOTS", str(approved_root))
+
+    eval_runner = FakeEvalRunner({"tiered": 0.92})
+    gate = AutoresearchEvalGate(LocalArtifactStore(tmp_path), eval_runner)
+    assert gate.score(_ref(base_model="mlx-community/Qwen3.8-27B-4bit")) == 0.92
+    assert gate.score(_ref(base_model=str(local_model))) == 0.92
+    assert len(eval_runner.calls) == 2
 
 
 def test_mlx_eval_runner_passes_cases(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

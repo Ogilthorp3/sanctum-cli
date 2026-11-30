@@ -28,7 +28,7 @@ from urllib.parse import urlparse
 import httpx
 
 from sanctum_cli.errors import LocalError, NetworkError, SanctumError, UserError
-from sanctum_cli.mesh.artifact import content_hash
+from sanctum_cli.mesh.artifact import FILE_DIGEST_DOMAIN, content_hash
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -95,9 +95,9 @@ def signing_message(parcel: FileParcel) -> bytes:
 
 def build_file_parcel(path: Path, identity: SigningIdentity) -> FileParcel:
     """Hash and sign ``path``. The stored name is the file's own basename."""
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         raise UserError(
-            f"not a file: {path}",
+            f"not a regular file: {path}",
             fix="pass the package file, for example sanctum-studio.zip",
         )
     filename = safe_filename(path.name)
@@ -345,7 +345,7 @@ def receive_parcel(
 
 def _fetch(http: httpx.Client, url: str, parcel: FileParcel, destination: Path) -> Path:
     partial = destination.with_suffix(destination.suffix + ".partial")
-    digest = hashlib.sha256()
+    digest = hashlib.sha256(FILE_DIGEST_DOMAIN)
     written = 0
     try:
         with http.stream("GET", url) as response:

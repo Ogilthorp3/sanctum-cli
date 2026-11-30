@@ -25,6 +25,7 @@ from sanctum_cli.hive.tb5_cluster import (
 )
 
 if TYPE_CHECKING:
+    import subprocess as sp
     from pathlib import Path
 
 
@@ -317,3 +318,99 @@ def test_save_cluster_state_enforces_0600_for_castellan_lease(
     mode = stat.S_IMODE(p.stat().st_mode)
     assert mode == 0o600
     assert (mode & 0o022) == 0
+
+
+@pytest.mark.parametrize(
+    "bad_peer",
+    [
+        "",
+        "   ",
+        "-oProxyCommand=id",
+        "--option",
+        "user@-evil",
+        "host;id",
+        "host name",
+        "host\nnewline",
+        "a@b@c",
+        "host..bad",
+    ],
+)
+def test_h13_tb5_rejects_hostile_peer_host_before_ssh(
+    monkeypatch: pytest.MonkeyPatch, bad_peer: str
+) -> None:
+    from sanctum_cli.hive.tb5_cluster import (
+        detect_local_tb5,
+        probe_tb5_tcp,
+        resolve_omlx_python,
+        validate_tb5_peer_host,
+    )
+
+    with pytest.raises(ValueError, match="invalid TB5 SSH target"):
+        validate_tb5_peer_host(bad_peer)
+
+    called = False
+
+    def boom(*_a: object, **_kw: object) -> sp.CompletedProcess[str]:
+        nonlocal called
+        called = True
+        raise AssertionError("subprocess must never run for invalid peer_host")
+
+    monkeypatch.setattr("sanctum_cli.hive.tb5_cluster.subprocess.run", boom)
+    with pytest.raises(ValueError, match="invalid TB5 SSH target"):
+        detect_local_tb5(peer_host=bad_peer)
+    with pytest.raises(ValueError, match="invalid TB5 SSH target"):
+        probe_tb5_tcp(bad_peer, "10.0.5.2")
+    if bad_peer:
+        with pytest.raises(ValueError, match="invalid TB5 SSH target"):
+            resolve_omlx_python(bad_peer)
+    assert called is False
+
+    runner = CliRunner()
+    res = runner.invoke(cli_app, ["hive", "tb5", "status", f"--peer={bad_peer}"])
+    assert res.exit_code != 0
+
+
+def test_h13_omlx_staging_uses_0700_sanctum_run_never_tmp_and_ssh_double_dash(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import stat
+    import subprocess as sp
+
+    from sanctum_cli.commands import hive_tb5_cmd
+
+    monkeypatch.setenv("SANCTUM_HOME", str(tmp_path / ".sanctum"))
+    local_runner = hive_tb5_cmd._stage_local_runner("#!/usr/bin/env python3\nprint('ok')\n")
+    assert local_runner == tmp_path / ".sanctum" / "run" / "omlx_tb5_runner.py"
+    assert "/tmp/" not in str(local_runner)
+    assert stat.S_IMODE(local_runner.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(local_runner.stat().st_mode) == 0o600
+
+    # Refuses symlinked runner target
+    evil_target = tmp_path / "victim.py"
+    evil_target.write_text("keep", encoding="utf-8")
+    local_runner.unlink()
+    local_runner.symlink_to(evil_target)
+    with pytest.raises(RuntimeError, match="symlink"):
+        hive_tb5_cmd._stage_local_runner("overwrite")
+    assert evil_target.read_text(encoding="utf-8") == "keep"
+
+    # Remote staging uses ssh `-- <host>` into $HOME/.sanctum/run (0700/0600), NEVER /tmp
+    captured: list[tuple[list[str], str | None]] = []
+
+    def fake_run(
+        cmd: list[str], *, input: str | None = None, **_kw: object
+    ) -> sp.CompletedProcess[str]:
+        captured.append((list(cmd), input))
+        return sp.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(hive_tb5_cmd.subprocess, "run", fake_run)
+    hive_tb5_cmd._stage_remote_runner("operator@peer-mac", "print('runner')\n")
+    assert len(captured) == 1
+    ssh_cmd, stdin_src = captured[0]
+    assert ssh_cmd[0] == "ssh"
+    assert "--" in ssh_cmd
+    dash_idx = ssh_cmd.index("--")
+    assert ssh_cmd[dash_idx + 1] == "operator@peer-mac"
+    assert "$HOME/.sanctum/run" in ssh_cmd[dash_idx + 2]
+    assert "/tmp" not in ssh_cmd[dash_idx + 2]
+    assert stdin_src == "print('runner')\n"

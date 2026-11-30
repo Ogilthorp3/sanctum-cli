@@ -19,6 +19,7 @@ import json
 import os
 import platform
 import plistlib
+import re
 import secrets
 import shutil
 import socket
@@ -27,6 +28,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -68,6 +70,37 @@ DEFAULT_RUST_URL = (
     "rust-v1.0.4/sanctum-rust-suite-arm64.tar.gz"
 )
 DEFAULT_RUST_SHA256 = "be281c45a02810b3ffa07052fe8e90f3e542941e9a811b8693b6b3acea1740a8"
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+ALLOWED_RELEASE_HOSTS: frozenset[str] = frozenset(
+    {
+        "sanctum.run",
+        "hive.sanctum.run",
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    }
+)
+
+
+def _is_valid_sha256(digest: str | None) -> bool:
+    return bool(digest and _SHA256_RE.fullmatch(digest.strip()))
+
+
+def _is_allowed_release_url(
+    url: str,
+    *,
+    extra_hosts: frozenset[str] = frozenset(),
+    allow_custom_transport: bool = False,
+) -> bool:
+    parsed = urllib.parse.urlparse(url.strip())
+    if parsed.scheme != "https" or parsed.username or parsed.password:
+        return False
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return False
+    if allow_custom_transport:
+        return True
+    return host in (ALLOWED_RELEASE_HOSTS | extra_hosts)
 
 CATHEDRAL_PREWARM_TXT = (
     "<|im_start|>system\n"
@@ -152,17 +185,27 @@ def fetch_latest_rust_release(
         "rust_sha256": DEFAULT_RUST_SHA256,
     }
     endpoint = hive_pulse._endpoint()
+    extra_hosts: frozenset[str] = frozenset()
+    if transport is not None:
+        ep_parsed = urllib.parse.urlparse(endpoint)
+        if ep_parsed.scheme == "https" and ep_parsed.hostname:
+            extra_hosts = frozenset({ep_parsed.hostname.lower()})
     try:
         with httpx.Client(timeout=5.0, transport=transport) as client:
             r = client.get(f"{endpoint}/latest.json")
             if r.status_code == 200:
                 data = r.json()
                 if isinstance(data, dict) and data.get("rust_tag") and data.get("rust_url"):
-                    return {
-                        "rust_tag": str(data["rust_tag"]).strip(),
-                        "rust_url": str(data["rust_url"]).strip(),
-                        "rust_sha256": str(data.get("rust_sha256") or "").strip(),
-                    }
+                    cand_url = str(data["rust_url"]).strip()
+                    cand_sha = str(data.get("rust_sha256") or "").strip()
+                    if _is_valid_sha256(cand_sha) and _is_allowed_release_url(
+                        cand_url, extra_hosts=extra_hosts
+                    ):
+                        return {
+                            "rust_tag": str(data["rust_tag"]).strip(),
+                            "rust_url": cand_url,
+                            "rust_sha256": cand_sha,
+                        }
     except Exception:
         pass
     return fallback
@@ -230,12 +273,22 @@ def download_and_install_rust_suite(
     transport: httpx.BaseTransport | None = None,
 ) -> tuple[str, list[str]]:
     """Download, SHA-256 verify, and atomically install the Rust suite into ``bin_dir``."""
+    clean_sha = (expected_sha256 or "").strip()
+    if not _is_valid_sha256(clean_sha):
+        msg = "expected_sha256 must be a valid 64-character hex SHA-256 digest"
+        raise ValueError(msg)
+    if not _is_allowed_release_url(url, allow_custom_transport=transport is not None):
+        msg = f"refusing untrusted or non-HTTPS Rust suite release URL: {url}"
+        raise ValueError(msg)
     with tempfile.TemporaryDirectory(prefix="sanctum-rust-") as td:
         tar_path = Path(td) / "sanctum-rust-suite-arm64.tar.gz"
         with (
             httpx.Client(timeout=600.0, follow_redirects=True, transport=transport) as client,
             client.stream("GET", url) as resp,
         ):
+            if transport is None and not _is_allowed_release_url(str(resp.url)):
+                msg = f"refusing redirect to untrusted Rust suite release host: {resp.url}"
+                raise ValueError(msg)
             resp.raise_for_status()
             total_len = int(resp.headers.get("content-length") or "0") or None
             with _make_download_progress() as progress, tar_path.open("wb") as out_fh:
@@ -245,10 +298,10 @@ def download_and_install_rust_suite(
                     progress.update(task_id, advance=len(chunk))
 
         actual_sha = _sha256_file(tar_path)
-        if expected_sha256 and actual_sha.lower() != expected_sha256.lower():
+        if actual_sha.lower() != clean_sha.lower():
             msg = (
                 f"SHA-256 mismatch for Rust suite: "
-                f"expected {expected_sha256[:16]}…, got {actual_sha[:16]}…"
+                f"expected {clean_sha[:16]}…, got {actual_sha[:16]}…"
             )
             raise ValueError(msg)
 
@@ -435,19 +488,17 @@ def ensure_local_tokens(secrets_dir: Path, *, sync_keychain: bool = False) -> No
         if probe.returncode != 0 and key_path.is_file():
             token = key_path.read_text(encoding="utf-8").strip()
             if token:
+                hex_val = token.encode("utf-8").hex()
+                cmd_line = (
+                    f'add-generic-password -a "sanctum" -s "sanctum-proxy-client" '
+                    f"-X {hex_val} -U\n"
+                )
                 subprocess.run(
-                    [
-                        "security",
-                        "add-generic-password",
-                        "-U",
-                        "-a",
-                        "sanctum",
-                        "-s",
-                        "sanctum-proxy-client",
-                        "-w",
-                        token,
-                    ],
+                    ["security", "-i"],
+                    input=cmd_line,
                     capture_output=True,
+                    text=True,
+                    timeout=5,
                     check=False,
                 )
 
@@ -1016,7 +1067,7 @@ def build_launchagent_specs(
     specs.append(
         _plist(
             "haus.sanctum.endocrine-gland",
-            [resolved_cli, "endocrine", "beat"],
+            [resolved_cli, "endocrine", "tick"],
             log_name="endocrine-gland.log",
             start_interval=300,
         )

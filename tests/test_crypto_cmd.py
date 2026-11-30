@@ -98,3 +98,40 @@ def test_crypto_audit_cli_json_and_strict_exit(tmp_path: Path) -> None:
     data_bad = json.loads(res_strict.output)
     assert data_bad["overall"] == "FAIL"
     assert data_bad["scenarios"]["S1_RSA_broken"] == "FAIL"
+
+
+def test_check_mesh_signature_posture_flags_legacy_ed25519_identity(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """H-07 regression: legacy unprefixed Ed25519 mesh identity.json reports WARN, composite PASS."""
+    monkeypatch.setattr("sanctum_cli.mesh.adapters.slh_dsa_available", lambda: True)
+    sdir = tmp_path / ".sanctum"
+    id_path = sdir / "mesh" / "identity" / "identity.json"
+    id_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # 1. Legacy unprefixed Ed25519 key -> WARN
+    id_path.write_text(
+        json.dumps({"pubkey": "ab" * 32, "label": "legacy", "created": "2026-01-01T00:00:00Z"}),
+        encoding="utf-8",
+    )
+    chk_legacy = crypto_cmd.check_mesh_signature_posture(sdir)
+    assert chk_legacy.status == "WARN"
+    assert "legacy" in chk_legacy.summary.lower()
+
+    # 2. Composite SLH-DSA+Ed25519 key -> PASS
+    id_path.write_text(
+        json.dumps(
+            {
+                "pubkey": "ed25519+slh-dsa-sha2-128s:" + ("aa" * 32) + ":" + ("bb" * 50),
+                "label": "pq",
+                "created": "2026-11-30T00:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+    chk_pq = crypto_cmd.check_mesh_signature_posture(sdir)
+    assert chk_pq.status == "PASS"
+
+    # 3. Malformed / empty pubkey -> FAIL
+    id_path.write_text(json.dumps({"pubkey": ""}), encoding="utf-8")
+    assert crypto_cmd.check_mesh_signature_posture(sdir).status == "FAIL"

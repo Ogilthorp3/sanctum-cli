@@ -1372,3 +1372,129 @@ def test_serve_refuses_non_loopback_without_auth_token(monkeypatch: pytest.Monke
     monkeypatch.delenv("SANCTUM_MESH_TRACKER_TOKEN", raising=False)
     with pytest.raises(LocalError, match="non-loopback"):
         serve(host="0.0.0.0", port=8765)
+
+
+def test_h14_tracker_enforces_bearer_on_all_eight_routes() -> None:
+    signer, public, private = _mint()
+    reg = _seeded_registry(signer, public, private, signal_invite=_INVITE)
+    handlers = TrackerHandlers(reg, auth_token="all-routes-secret")
+    manifest = _self_signed_manifest(signer, public, private, content_hash="sha256:all8")
+    ts = datetime.now(UTC).isoformat()
+    comm_sig = _sign_challenge(signer, private, public, ts)
+    pulse_data = {
+        "node_id": "n1",
+        "country": "CA",
+        "chip": "Apple M4",
+        "memory_gb": 32,
+        "os_version": "macOS 15.0",
+        "offline_ratio": 0.9,
+        "eval_baseline": 0.88,
+        "champions_seeded": 1,
+        "champions_adopted": 0,
+        "timestamp": "2026-09-15T00:00:00Z",
+    }
+
+    calls: list[tuple[Any, _StubRequest]] = [
+        (handlers.register, _StubRequest(json_body=_signed_register_body(signer, public, private, "100.64.0.1"))),
+        (handlers.peers, _StubRequest()),
+        (handlers.catalog, _StubRequest()),
+        (handlers.announce, _StubRequest(json_body=_signed_announce_body(signer, public, private, manifest, "100.64.0.1"))),
+        (handlers.find, _StubRequest(query={"hash": "sha256:comm"})),
+        (handlers.community, _StubRequest(json_body={"pubkey": public, "ts": ts, "signature": comm_sig})),
+        (handlers.pulse, _StubRequest(json_body=pulse_data)),
+        (handlers.analytics, _StubRequest()),
+    ]
+    for fn, req in calls:
+        r_missing = asyncio.run(fn(req))
+        assert r_missing.status == 401
+        req_wrong = _StubRequest(
+            json_body=req._json_body,
+            query=req.query,
+            headers={"Authorization": "Bearer wrong-token"},
+        )
+        r_wrong = asyncio.run(fn(req_wrong))
+        assert r_wrong.status == 401
+
+    good_hdr = {"Authorization": "Bearer all-routes-secret"}
+    for fn, req in calls:
+        req_ok = _StubRequest(
+            json_body=req._json_body,
+            query=req.query,
+            headers=good_hdr,
+        )
+        r_ok = asyncio.run(fn(req_ok))
+        assert r_ok.status == 200
+
+
+def test_h14_tracker_community_replay_invalid_json_nonce_order_and_max_size() -> None:
+    app = build_tracker_app()
+    assert app._client_max_size == 1_048_576
+
+    signer_a, pub_a, priv_a = _mint()
+    signer_b, pub_b, priv_b = _mint()
+    reg = _seeded_registry(signer_a, pub_a, priv_a, signal_invite=_INVITE)
+    handlers = TrackerHandlers(reg)
+
+    # 1. Invalid / non-dict JSON on /community -> 400 (never 500)
+    class _BadJsonRequest(_StubRequest):
+        async def json(self) -> dict[str, Any]:
+            raise ValueError("malformed json")
+
+    assert asyncio.run(handlers.community(_BadJsonRequest())).status == 400  # type: ignore[arg-type]
+    assert asyncio.run(handlers.community(_StubRequest(json_body=["not", "dict"]))).status == 400  # type: ignore[arg-type]
+
+    # 2. /community replay protection -> first call 200, replay 403 {"reason": "replayed"}
+    ts = datetime.now(UTC).isoformat()
+    sig = _sign_challenge(signer_a, priv_a, pub_a, ts)
+    comm_req = _StubRequest(json_body={"pubkey": pub_a, "ts": ts, "signature": sig})
+    r1 = asyncio.run(handlers.community(comm_req))  # type: ignore[arg-type]
+    assert r1.status == 200
+    r2 = asyncio.run(handlers.community(comm_req))  # type: ignore[arg-type]
+    assert r2.status == 403
+    assert _body(r2)["reason"] == "replayed"
+
+    # 3. register & announce only record nonces AFTER ownership/manifest checks succeed
+    assert (
+        asyncio.run(
+            handlers.register(
+                _StubRequest(json_body=_signed_register_body(signer_a, pub_a, priv_a, "100.64.0.42"))  # type: ignore[arg-type]
+            )
+        ).status
+        == 200
+    )
+    hijack_body = _signed_register_body(signer_b, pub_b, priv_b, "100.64.0.42")
+    r_hijack = asyncio.run(handlers.register(_StubRequest(json_body=hijack_body)))  # type: ignore[arg-type]
+    assert r_hijack.status == 403
+    assert _body(r_hijack)["reason"] == "addr_owned"
+    # Rejected hijack did not pollute _seen_nonces
+    assert (pub_b, hijack_body["ts"], hijack_body["signature"]) not in handlers._seen_nonces
+
+    forged_m = _manifest("sha256:badm", producer_pubkey=pub_a)
+    forged_ann = _signed_announce_body(signer_a, pub_a, priv_a, forged_m, "100.64.0.42")
+    r_badm = asyncio.run(handlers.announce(_StubRequest(json_body=forged_ann)))  # type: ignore[arg-type]
+    assert r_badm.status == 403
+    assert _body(r_badm)["reason"] == "bad_manifest_signature"
+    assert (pub_a, forged_ann["ts"], forged_ann["signature"]) not in handlers._seen_nonces
+
+    # 4. Control characters (\n, \r, \x00) rejected in signing messages and handlers
+    for ch in ("\n", "\r", "\x00"):
+        with pytest.raises(ValueError, match="signing message"):
+            _register_signing_message(pub_a, f"lbl{ch}evil", "t", "100.64.0.1", ts)
+        with pytest.raises(ValueError, match="signing message"):
+            _announce_signing_message(pub_a, "sha256:abc", f"100.64.0.1{ch}x", ts)
+    r_ctrl = asyncio.run(
+        handlers.register(
+            _StubRequest(
+                json_body={
+                    "pubkey": pub_a,
+                    "label": "bad\nlabel",
+                    "created": "t",
+                    "addr": "100.64.0.99",
+                    "ts": ts,
+                    "signature": "aa",
+                }
+            )  # type: ignore[arg-type]
+        )
+    )
+    assert r_ctrl.status == 400
+    assert _body(r_ctrl)["reason"] == "invalid_fields"

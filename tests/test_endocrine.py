@@ -989,6 +989,70 @@ class TestEndocrineSentinelBeatStamp:
         state, _ = mod.diagnose(storm, 9000, True, 0, beat_age=30)
         assert state == "HORMONE_STORM"
 
+    def test_h15_sentinel_dynamic_now_and_safe_confirm_down(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        import json as _json
+        import os as _os
+
+        mod = self._sentinel()
+        panel_path = tmp_path / "panel.json"
+        panel_path.write_text(
+            _json.dumps(
+                {
+                    "dopamine": 0.3,
+                    "cortisol": 0.2,
+                    "noradrenaline": 0.1,
+                    "oxytocin": 0.5,
+                    "melatonin": 0.2,
+                    "serotonin": 0.6,
+                }
+            ),
+            encoding="utf-8",
+        )
+        beat_path = tmp_path / "beat-seen"
+        beat_path.write_text("1\n", encoding="utf-8")
+        future_mtime = int(mod.time.time()) + 5
+        _os.utime(panel_path, (future_mtime, future_mtime))
+        _os.utime(beat_path, (future_mtime, future_mtime))
+
+        monkeypatch.setattr(mod, "PANEL_FILE", str(panel_path))
+        monkeypatch.setattr(mod, "BEAT_FILE", str(beat_path))
+        # Advance clock beyond future_mtime -> dynamic _now() yields non-negative age!
+        monkeypatch.setattr(mod.time, "time", lambda: float(future_mtime + 12))
+        _, p_age = mod.read_panel()
+        b_age = mod.read_beat_age()
+        assert p_age == 12
+        assert b_age == 12
+
+        # Fallback confirm_down_via_lib passes gland_loaded/last_exit/beat_age to diagnose:
+        # absent panel + loaded clean gland -> GLAND_STARTING (NOT GLAND_DOWN!)
+        panel_path.unlink()
+        monkeypatch.setattr(mod, "ALERT_CONFIRM", str(tmp_path / "missing-lib.sh"))
+        monkeypatch.setattr(mod.time, "sleep", lambda _s: None)
+        monkeypatch.setattr(mod, "gland_status", lambda: (True, 0))
+        assert mod.confirm_down_via_lib("GLAND_DOWN") is False
+
+        # Real alert-confirm.sh path works with paths containing spaces/single quotes
+        quote_dir = tmp_path / "dir with 'quote'"
+        quote_dir.mkdir()
+        lib_file = quote_dir / "alert-confirm.sh"
+        lib_file.write_text(
+            'confirm_down() { eval "$1" && eval "$1"; }\n'
+            'alert_cooldown_ok() { [ "$1" = "endocrine-gland_down" ] && [ "$2" = "1800" ]; }\n',
+            encoding="utf-8",
+        )
+        fake_check = quote_dir / "sentinel_check.py"
+        fake_check.write_text(
+            '#!/usr/bin/env python3\nimport json\nprint(json.dumps({"state": "GLAND_DOWN"}))\n',
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(mod, "ALERT_CONFIRM", str(lib_file))
+        monkeypatch.setattr(mod, "__file__", str(fake_check))
+        assert mod.confirm_down_via_lib("GLAND_DOWN") is True
+        assert mod.confirm_down_via_lib("HORMONE_STORM") is False
+        assert mod.cooldown_ok_via_lib("endocrine-gland_down") is True
+
 
 class TestAlertRateReadsRealForceFlowHistory:
     """Contracts-at-the-Boundary §2/§3: drive read_alert_rate_1h against a REAL
@@ -1032,8 +1096,8 @@ class TestAlertRateReadsRealForceFlowHistory:
 
         from sanctum_cli.endocrine import bloodstream, gland_daemon
 
-        now = _dt.datetime.now(_dt.UTC)
-        # ISO strings shaped like the live /history rows (naive, microseconds).
+        now = _dt.datetime.now()
+        # ISO strings shaped like the live /history rows (naive local time, microseconds).
         fresh = (now - _dt.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%S.%f")
         stale = (now - _dt.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S.%f")
         rows = {

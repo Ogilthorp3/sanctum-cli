@@ -4,17 +4,18 @@
 becomes the local champion after it clears five gates, run in a fixed order and
 short-circuited on the **first** failure::
 
-    hash -> signature -> eval -> sandbox -> promote
+    hash -> signature -> sandbox -> eval -> promote
 
 * **hash** — the downloaded bytes reproduce the manifest's content hash (catches
   a tampered or truncated artifact);
 * **signature** — the manifest is signed by its claimed producer (catches forged
   metadata / a stolen id);
-* **eval** — the champion :func:`beats_baseline` on the local eval harness (a
-  peer's champion that regresses ours is not worth adopting);
 * **sandbox** — loading + probing the adapter in an air-gapped VM shows it is
   well-behaved and attempts **no egress** (catches an exfiltrating or malicious
-  adapter, and flags its producer);
+  adapter before untrusted weights ever touch the unsandboxed local host, and
+  flags its producer);
+* **eval** — the champion :func:`beats_baseline` on the local eval harness (a
+  peer's champion that regresses ours is not worth adopting);
 * **promote** — only now is ``promote`` invoked to swap in the new champion.
 
 The single invariant: **the local champion is authoritative and is never
@@ -127,13 +128,14 @@ def adopt(
     promote: Callable[[ArtifactRef], None],
     baseline: float,
 ) -> Verdict:
-    """Run the hash -> signature -> eval -> sandbox -> promote pipeline.
+    """Run the hash -> signature -> sandbox -> eval -> promote pipeline.
 
     Executes the gates in order, returning a :class:`~sanctum_cli.mesh.types.Verdict`
     the moment one fails (later gates never run) and calling ``promote`` exactly
-    once only if all four earlier gates pass. On any failure ``promoted`` is
-    ``False`` and ``promote`` is never called — the local champion stays
-    authoritative.
+    once only if all four earlier gates pass. Untrusted peer artifacts run inside
+    the air-gapped VM sandbox BEFORE the local eval harness is ever invoked. On
+    any failure ``promoted`` is ``False`` and ``promote`` is never called — the
+    local champion stays authoritative.
     """
     # Stage 1 — content hash: the bytes must reproduce the advertised id.
     if not verify_manifest.verify_hash(ref):
@@ -151,16 +153,8 @@ def adopt(
             stage="signature",
         )
 
-    # Stage 3 — eval gate: a peer's champion must not regress ours.
-    score = eval_gate.score(ref)
-    if not beats_baseline(score, baseline):
-        return Verdict(
-            promoted=False,
-            reason=f"eval regression: score {score:.4f} < baseline {baseline:.4f}",
-            stage="eval",
-        )
-
-    # Stage 4 — air-gapped sandbox: it must complete AND attempt no egress.
+    # Stage 3 — air-gapped sandbox: untrusted peer artifacts MUST pass network
+    # isolation in the VM before ever loading on the unsandboxed local host.
     result = sandbox.probe(ref)
     if result.egress_attempted:
         detail = f"; {result.notes}" if result.notes else ""
@@ -175,6 +169,15 @@ def adopt(
             promoted=False,
             reason=f"sandbox probe failed: {result.notes or 'no details'}",
             stage="sandbox",
+        )
+
+    # Stage 4 — eval gate: a peer's champion must not regress ours.
+    score = eval_gate.score(ref)
+    if not beats_baseline(score, baseline):
+        return Verdict(
+            promoted=False,
+            reason=f"eval regression: score {score:.4f} < baseline {baseline:.4f}",
+            stage="eval",
         )
 
     # Stage 5 — promote: every gate passed; swap in the new champion once.

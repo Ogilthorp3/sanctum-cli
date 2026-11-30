@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 __all__ = [
+    "FILE_DIGEST_DOMAIN",
     "SigningIdentity",
     "VerifyFn",
     "build_manifest",
@@ -44,6 +45,8 @@ __all__ = [
 ]
 
 _HASH_PREFIX = "sha256:"
+FILE_DIGEST_DOMAIN = b"sanctum-mesh-file-v1\x00"
+_DIR_DIGEST_DOMAIN = b"sanctum-mesh-dir-v1\x00"
 _CHUNK = 1 << 16  # 64 KiB streaming reads — champions are tens of MB.
 
 
@@ -81,12 +84,15 @@ class VerifyFn(Protocol):
 def content_hash(path: Path) -> str:
     """Return the stable, order-independent ``"sha256:…"`` id for ``path``.
 
-    A single file hashes its bytes. A directory hashes a sorted-file merkle:
-    each contained file contributes ``(relative-posix-path, sha256(bytes))``, the
-    entries are sorted by path, and the digest folds them in that fixed order —
-    so two directories with the same files hash identically regardless of
-    creation order, while a renamed or byte-changed file changes the id.
+    A single file hashes its bytes under RFC 6962-style file domain separation.
+    A directory hashes a domain-separated sorted-file merkle: each contained file
+    contributes length-prefixed ``relative-posix-path`` + ``_file_digest(bytes)``,
+    sorted by path so filesystem walk order never leaks in. Symlinks (at ``path``
+    or anywhere beneath a directory) are strictly forbidden.
     """
+    if path.is_symlink():
+        msg = f"symlinks forbidden in mesh artifacts: {path}"
+        raise ValueError(msg)
     if path.is_file():
         return _HASH_PREFIX + _file_digest(path)
     if path.is_dir():
@@ -139,7 +145,12 @@ def verify_manifest(
        under ``manifest.producer_pubkey`` — rejects tampered metadata, a forged
        signature, or a mismatched producer key.
     """
-    if content_hash(artifact_path) != manifest.content_hash:
+    try:
+        if content_hash(artifact_path) != manifest.content_hash:
+            return False
+        if _artifact_size(artifact_path) != manifest.size_bytes:
+            return False
+    except ValueError:
         return False
     return verify_fn(manifest.producer_pubkey, _signing_message(manifest), manifest.signature)
 
@@ -170,8 +181,11 @@ def _canonical_bytes(manifest: ChampionManifest) -> bytes:
 
 
 def _file_digest(path: Path) -> str:
-    """Streamed SHA-256 hex of a file's bytes (no prefix)."""
-    hasher = hashlib.sha256()
+    """Domain-separated streamed SHA-256 hex of a file's bytes (no prefix)."""
+    if path.is_symlink():
+        msg = f"symlinks forbidden in mesh artifacts: {path}"
+        raise ValueError(msg)
+    hasher = hashlib.sha256(FILE_DIGEST_DOMAIN)
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(_CHUNK), b""):
             hasher.update(chunk)
@@ -179,21 +193,40 @@ def _file_digest(path: Path) -> str:
 
 
 def _dir_digest(root: Path) -> str:
-    """Sorted-file merkle SHA-256 hex over every file under ``root`` (no prefix)."""
-    entries = sorted(
-        (p.relative_to(root).as_posix(), _file_digest(p)) for p in root.rglob("*") if p.is_file()
-    )
-    hasher = hashlib.sha256()
+    """Domain-separated sorted-file merkle SHA-256 hex over every file under ``root``."""
+    if root.is_symlink():
+        msg = f"symlinks forbidden in mesh artifacts: {root}"
+        raise ValueError(msg)
+    raw_entries: list[tuple[str, str]] = []
+    for p in root.rglob("*"):
+        if p.is_symlink():
+            msg = f"symlinks forbidden in mesh artifacts: {p}"
+            raise ValueError(msg)
+        if p.is_file():
+            raw_entries.append((p.relative_to(root).as_posix(), _file_digest(p)))
+    entries = sorted(raw_entries)
+    hasher = hashlib.sha256(_DIR_DIGEST_DOMAIN)
     for rel, digest in entries:
-        hasher.update(rel.encode("utf-8"))
-        hasher.update(b"\0")
-        hasher.update(digest.encode("ascii"))
-        hasher.update(b"\n")
+        rel_bytes = rel.encode("utf-8")
+        hasher.update(len(rel_bytes).to_bytes(4, "big"))
+        hasher.update(rel_bytes)
+        hasher.update(b"\x00")
+        hasher.update(bytes.fromhex(digest))
     return hasher.hexdigest()
 
 
 def _artifact_size(path: Path) -> int:
-    """Total on-disk byte count: a file's size, or the sum over a directory."""
+    """Total on-disk byte count: a file's size, or the sum over a directory (no symlinks)."""
+    if path.is_symlink():
+        msg = f"symlinks forbidden in mesh artifacts: {path}"
+        raise ValueError(msg)
     if path.is_file():
         return path.stat().st_size
-    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+    total = 0
+    for p in path.rglob("*"):
+        if p.is_symlink():
+            msg = f"symlinks forbidden in mesh artifacts: {p}"
+            raise ValueError(msg)
+        if p.is_file():
+            total += p.stat().st_size
+    return total

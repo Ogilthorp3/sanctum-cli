@@ -276,3 +276,51 @@ def test_bug_report_prints_untruncated_feedback_url(monkeypatch: pytest.MonkeyPa
     assert "beta_feedback.yml" in res.output
 
 
+def test_c03_dragon_bundle_fails_closed_on_bad_sha256_and_untrusted_url(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SANCTUM_HIVE_PULSE_URL", "https://hive.sanctum.run")
+    zip_bytes, valid_sha = _make_dragon_zip_bytes("dragon-2")
+    d_dir = tmp_path / "dragon"
+    transport = httpx.MockTransport(lambda _r: httpx.Response(200, content=zip_bytes))
+
+    for bad_sha in ("", "   ", "deadbeef", "g" * 64):
+        with pytest.raises(ValueError, match="SHA-256"):
+            dragon_cmd._download_and_verify_bundle(
+                dragon_cmd.DEFAULT_DRAGON_URL,
+                bad_sha,
+                d_dir,
+                transport=transport,
+            )
+    assert not d_dir.exists()
+
+    with pytest.raises(ValueError, match="HTTPS"):
+        dragon_cmd._download_and_verify_bundle(
+            "http://github.com/Ogilthorp3/homebrew-sanctum/releases/download/dragon-2/x.zip",
+            valid_sha,
+            d_dir,
+            transport=transport,
+        )
+    with pytest.raises(ValueError, match="untrusted"):
+        dragon_cmd._download_and_verify_bundle(
+            "https://evil.attacker.example/dragon.zip",
+            valid_sha,
+            d_dir,
+        )
+
+    # Compromised latest.json falls back to pinned DEFAULT_DRAGON_*
+    bad_latest = httpx.MockTransport(
+        lambda _r: httpx.Response(
+            200,
+            json={
+                "dragon_tag": "dragon-evil",
+                "dragon_url": "https://evil.attacker.example/dragon.zip",
+                "dragon_sha256": "",
+            },
+        )
+    )
+    rel = dragon_cmd.fetch_latest_dragon_release(transport=bad_latest)
+    assert rel["dragon_url"] == dragon_cmd.DEFAULT_DRAGON_URL
+    assert rel["dragon_sha256"] == dragon_cmd.DEFAULT_DRAGON_SHA256
+
+

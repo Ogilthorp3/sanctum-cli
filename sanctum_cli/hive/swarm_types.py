@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -128,9 +129,39 @@ _ALLOWED_PAYLOAD_KEYS: dict[TaskKind, frozenset[str]] = {
 
 def canonical_json_bytes(obj: Any) -> bytes:
     """Serialize any JSON-native value into deterministic UTF-8 canonical bytes."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode(
-        "utf-8"
-    )
+    return json.dumps(
+        obj,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    ).encode("utf-8")
+
+
+def _finite_float(value: Any, field_name: str, *, non_negative: bool = False) -> float:
+    """Parse ``value`` as a finite ``float`` (rejecting ``bool``, ``NaN``, and ``±Inf``)."""
+    if isinstance(value, bool):
+        msg = f"{field_name} must be numeric, not bool"
+        raise ValueError(msg)
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        msg = f"{field_name} must be finite (got {value!r})"
+        raise ValueError(msg)
+    if non_negative and parsed < 0.0:
+        msg = f"{field_name} must be >= 0 (got {parsed})"
+        raise ValueError(msg)
+    return parsed
+
+
+def _strict_int(value: Any, field_name: str) -> int:
+    """Parse ``value`` as an ``int`` (rejecting ``bool`` and non-finite floats)."""
+    if isinstance(value, bool):
+        msg = f"{field_name} must be an integer, not bool"
+        raise ValueError(msg)
+    if isinstance(value, float) and not math.isfinite(value):
+        msg = f"{field_name} must be finite"
+        raise ValueError(msg)
+    return int(value)
 
 
 def sha256_canonical(obj: Any) -> str:
@@ -162,7 +193,11 @@ def _walk_check_safe(value: Any, *, depth: int = 0) -> None:
             raise ValueError(msg)
         for item in value:
             _walk_check_safe(item, depth=depth + 1)
-    elif value is None or isinstance(value, (bool, int, float)):
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            msg = "non-finite float forbidden in swarm payload"
+            raise ValueError(msg)
+    elif value is None or isinstance(value, (bool, int)):
         return
     else:
         msg = f"unsupported payload value type {type(value).__name__}"
@@ -217,6 +252,9 @@ class WorkerNode:
     last_seen_epoch: float
     psk_fingerprint: str = ""
 
+    def __post_init__(self) -> None:
+        _finite_float(self.last_seen_epoch, "last_seen_epoch", non_negative=True)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "node_id": self.node_id,
@@ -236,10 +274,12 @@ class WorkerNode:
             node_id=str(data["node_id"]),
             pubkey=str(data["pubkey"]),
             chip=str(data.get("chip", "Apple Silicon")),
-            memory_gb=int(data.get("memory_gb", 0)),
+            memory_gb=_strict_int(data.get("memory_gb", 0), "memory_gb"),
             trust_zone=TrustZone(str(data.get("trust_zone", TrustZone.OPEN_HIVE.value))),
             supported_kinds=tuple(TaskKind(str(k)) for k in raw_kinds),
-            last_seen_epoch=float(data.get("last_seen_epoch", 0.0)),
+            last_seen_epoch=_finite_float(
+                data.get("last_seen_epoch", 0.0), "last_seen_epoch", non_negative=True
+            ),
             psk_fingerprint=str(data.get("psk_fingerprint", "")),
         )
 
@@ -368,6 +408,12 @@ class WorkResult:
     submitted_at: str
     signature: str
 
+    def __post_init__(self) -> None:
+        _finite_float(self.gpu_seconds, "gpu_seconds", non_negative=True)
+        _finite_float(self.tokens_per_sec, "tokens_per_sec", non_negative=True)
+        if self.eval_score is not None:
+            _finite_float(self.eval_score, "eval_score")
+
     def signable_dict(self) -> dict[str, Any]:
         return {
             "result_id": self.result_id,
@@ -393,16 +439,24 @@ class WorkResult:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> WorkResult:
         raw_score = data.get("eval_score")
+        raw_out = data["output"]
+        if not isinstance(raw_out, Mapping):
+            msg = "output must be a JSON object"
+            raise ValueError(msg)
         return cls(
             result_id=str(data["result_id"]),
             packet_id=str(data["packet_id"]),
             project_id=str(data["project_id"]),
             worker_pubkey=str(data["worker_pubkey"]),
             output_hash=str(data["output_hash"]),
-            output=dict(data["output"]),
-            gpu_seconds=float(data.get("gpu_seconds", 0.0)),
-            tokens_per_sec=float(data.get("tokens_per_sec", 0.0)),
-            eval_score=float(raw_score) if raw_score is not None else None,
+            output=dict(raw_out),
+            gpu_seconds=_finite_float(
+                data.get("gpu_seconds", 0.0), "gpu_seconds", non_negative=True
+            ),
+            tokens_per_sec=_finite_float(
+                data.get("tokens_per_sec", 0.0), "tokens_per_sec", non_negative=True
+            ),
+            eval_score=_finite_float(raw_score, "eval_score") if raw_score is not None else None,
             submitted_at=str(data["submitted_at"]),
             signature=str(data["signature"]),
         )
@@ -426,6 +480,12 @@ class DiLoCoDelta:
     gpu_seconds: float
     submitted_at: str
     signature: str
+
+    def __post_init__(self) -> None:
+        _finite_float(self.eval_loss_before, "eval_loss_before")
+        _finite_float(self.eval_loss_after, "eval_loss_after")
+        _finite_float(self.delta_l2_norm, "delta_l2_norm")
+        _finite_float(self.gpu_seconds, "gpu_seconds", non_negative=True)
 
     def signable_dict(self) -> dict[str, Any]:
         return {
@@ -451,17 +511,19 @@ class DiLoCoDelta:
     def from_dict(cls, data: Mapping[str, Any]) -> DiLoCoDelta:
         return cls(
             project_id=str(data["project_id"]),
-            round_num=int(data["round_num"]),
+            round_num=_strict_int(data["round_num"], "round_num"),
             worker_pubkey=str(data["worker_pubkey"]),
             base_hash=str(data["base_hash"]),
             delta_hash=str(data["delta_hash"]),
-            local_steps=int(data["local_steps"]),
-            num_samples=int(data["num_samples"]),
-            eval_loss_before=float(data["eval_loss_before"]),
-            eval_loss_after=float(data["eval_loss_after"]),
-            delta_l2_norm=float(data["delta_l2_norm"]),
-            size_bytes=int(data["size_bytes"]),
-            gpu_seconds=float(data.get("gpu_seconds", 0.0)),
+            local_steps=_strict_int(data["local_steps"], "local_steps"),
+            num_samples=_strict_int(data["num_samples"], "num_samples"),
+            eval_loss_before=_finite_float(data["eval_loss_before"], "eval_loss_before"),
+            eval_loss_after=_finite_float(data["eval_loss_after"], "eval_loss_after"),
+            delta_l2_norm=_finite_float(data["delta_l2_norm"], "delta_l2_norm"),
+            size_bytes=_strict_int(data["size_bytes"], "size_bytes"),
+            gpu_seconds=_finite_float(
+                data.get("gpu_seconds", 0.0), "gpu_seconds", non_negative=True
+            ),
             submitted_at=str(data["submitted_at"]),
             signature=str(data["signature"]),
         )

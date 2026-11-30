@@ -90,20 +90,29 @@ _MAX_SEEN_NONCES = 10_000
 _COMMUNITY_SKEW_SECONDS = 120.0
 # The typed 403 refusals the client will accept back on the wire; anything else
 # in a 403 body is a misbehaving tracker (honest-verify raise).
-_COMMUNITY_REFUSALS = frozenset({"bad_signature", "stale", "not_a_contributor"})
+_COMMUNITY_REFUSALS = frozenset({"bad_signature", "stale", "not_a_contributor", "replayed"})
 # 403 must pass through _send (a legitimate refusal body), unlike a 5xx (raise).
 _COMMUNITY_ALLOW_STATUS = frozenset({int(httpx.codes.FORBIDDEN)})
+_MAX_TRACKER_BODY_BYTES = 1_048_576
+
+
+def _reject_control_chars(*fields: str) -> None:
+    for value in fields:
+        if any(ch in value for ch in ("\n", "\r", "\x00")):
+            raise ValueError("signing message fields must not contain newline or NUL characters")
 
 
 def _register_signing_message(
     pubkey: str, label: str, created: str, addr: str, ts: str
 ) -> bytes:
     """Canonical bytes signed by a node for ``POST /register``."""
+    _reject_control_chars(pubkey, label, created, addr, ts)
     return f"sanctum-mesh-register\n{pubkey}\n{label}\n{created}\n{addr}\n{ts}".encode()
 
 
 def _announce_signing_message(pubkey: str, content_hash: str, addr: str, ts: str) -> bytes:
     """Canonical bytes signed by a node for ``POST /announce``."""
+    _reject_control_chars(pubkey, content_hash, addr, ts)
     return f"sanctum-mesh-announce\n{pubkey}\n{content_hash}\n{addr}\n{ts}".encode()
 
 
@@ -452,11 +461,16 @@ class HttpTrackerTransport:
         """
         signer = self._signing_identity(expected_pubkey=identity.pubkey)
         ts = datetime.now(UTC).isoformat()
-        sig = signer.sign(
-            _register_signing_message(
+        try:
+            msg = _register_signing_message(
                 identity.pubkey, identity.label, identity.created, addr, ts
             )
-        )
+        except ValueError as exc:
+            raise LocalError(
+                f"invalid mesh registration field: {exc}",
+                fix="remove control or newline characters from identity/address fields",
+            ) from exc
+        sig = signer.sign(msg)
         data = self._json(
             self._send(
                 "POST",
@@ -505,7 +519,14 @@ class HttpTrackerTransport:
         """Advertise that ``addr`` seeds ``manifest`` (raises on any non-2xx)."""
         signer = self._signing_identity()
         ts = datetime.now(UTC).isoformat()
-        sig = signer.sign(_announce_signing_message(signer.pubkey, manifest.content_hash, addr, ts))
+        try:
+            msg = _announce_signing_message(signer.pubkey, manifest.content_hash, addr, ts)
+        except ValueError as exc:
+            raise LocalError(
+                f"invalid mesh announce field: {exc}",
+                fix="remove control or newline characters from manifest/address fields",
+            ) from exc
+        sig = signer.sign(msg)
         self._send(
             "POST",
             "/announce",
@@ -801,26 +822,33 @@ class TrackerHandlers:
             return _json_response({"ok": False, "reason": "unauthorized"}, status=401)
 
         now = datetime.now(UTC)
+        try:
+            msg = _register_signing_message(pubkey, label, created, addr, ts)
+        except ValueError:
+            return _json_response({"ok": False, "reason": "invalid_fields"}, status=400)
         if _challenge_is_stale(ts, now):
             return _json_response({"ok": False, "reason": "stale"}, status=403)
         if self._is_replayed(pubkey, ts, signature, now):
             return _json_response({"ok": False, "reason": "replayed"}, status=403)
-        msg = _register_signing_message(pubkey, label, created, addr, ts)
         if not self.registry.verify_signature(pubkey, msg, signature):
             return _json_response({"ok": False, "reason": "bad_signature"}, status=403)
-        self._record_nonce(pubkey, ts, signature, now)
 
         ok = self.registry.register(pubkey, label, created, addr)
         if not ok:
             return _json_response({"ok": False, "reason": "addr_owned"}, status=403)
+        self._record_nonce(pubkey, ts, signature, now)
         return _json_response({"ok": True})
 
-    async def peers(self, _request: web.Request) -> web.Response:
+    async def peers(self, request: web.Request) -> web.Response:
         """``GET /peers`` → ``{"peers": [...]}``."""
+        if (unauth := self._require_bearer(request)) is not None:
+            return unauth
         return _json_response({"peers": self.registry.list_peers()})
 
-    async def catalog(self, _request: web.Request) -> web.Response:
+    async def catalog(self, request: web.Request) -> web.Response:
         """``GET /catalog`` → ``{"champions": [manifest_dict, ...]}``."""
+        if (unauth := self._require_bearer(request)) is not None:
+            return unauth
         return _json_response(
             {"champions": [m.to_dict() for m in self.registry.list_catalog()]}
         )
@@ -860,14 +888,16 @@ class TrackerHandlers:
             return _json_response({"ok": False, "reason": "invalid_manifest"}, status=400)
 
         now = datetime.now(UTC)
+        try:
+            msg = _announce_signing_message(pubkey, manifest.content_hash, addr, ts)
+        except ValueError:
+            return _json_response({"ok": False, "reason": "invalid_fields"}, status=400)
         if _challenge_is_stale(ts, now):
             return _json_response({"ok": False, "reason": "stale"}, status=403)
         if self._is_replayed(pubkey, ts, signature, now):
             return _json_response({"ok": False, "reason": "replayed"}, status=403)
-        msg = _announce_signing_message(pubkey, manifest.content_hash, addr, ts)
         if not self.registry.verify_signature(pubkey, msg, signature):
             return _json_response({"ok": False, "reason": "bad_signature"}, status=403)
-        self._record_nonce(pubkey, ts, signature, now)
 
         owner = self.registry.identity_for_addr(addr)
         if owner is not None and owner.pubkey != pubkey:
@@ -878,11 +908,14 @@ class TrackerHandlers:
         if existing_manifest is not None and existing_manifest != manifest:
             return _json_response({"ok": False, "reason": "catalog_conflict"}, status=409)
 
+        self._record_nonce(pubkey, ts, signature, now)
         self.registry.announce(manifest, addr)
         return _json_response({"ok": True})
 
     async def find(self, request: web.Request) -> web.Response:
         """``GET /find?hash=…`` → the hit body, or ``404`` on a genuine miss."""
+        if (unauth := self._require_bearer(request)) is not None:
+            return unauth
         content_hash = request.query.get("hash", "")
         ref = self.registry.find(content_hash)
         if ref is None:
@@ -903,16 +936,39 @@ class TrackerHandlers:
         The signed challenge is a credential, so it arrives in the POST BODY, never
         a URL query (access logs / referrers must not capture it). Maps the
         registry's :class:`CommunityOutcome`: ``ok`` → ``200 {"invite": …}``;
-        ``bad_signature`` / ``stale`` / ``not_a_contributor`` →
+        ``bad_signature`` / ``stale`` / ``replayed`` / ``not_a_contributor`` →
         ``403 {"reason": …}``; ``not_configured`` →
         ``404 {"reason": "not_configured"}``.
         """
-        body = await request.json()
-        outcome = self.registry.community(
-            str(body.get("pubkey", "")),
-            str(body.get("ts", "")),
-            str(body.get("signature", "")),
-        )
+        if (unauth := self._require_bearer(request)) is not None:
+            return unauth
+        try:
+            body = await request.json()
+        except (ValueError, TypeError):
+            return _json_response({"ok": False, "reason": "invalid_json"}, status=400)
+        if not isinstance(body, dict):
+            return _json_response({"ok": False, "reason": "invalid_json"}, status=400)
+
+        pubkey = body.get("pubkey", "")
+        ts = body.get("ts", "")
+        signature = body.get("signature", "")
+        if (
+            not isinstance(pubkey, str)
+            or not isinstance(ts, str)
+            or not isinstance(signature, str)
+        ):
+            return _json_response({"ok": False, "reason": "invalid_json"}, status=400)
+        try:
+            _reject_control_chars(pubkey, ts, signature)
+        except ValueError:
+            return _json_response({"ok": False, "reason": "invalid_fields"}, status=400)
+
+        now = datetime.now(UTC)
+        if self._is_replayed(pubkey, ts, signature, now):
+            return _json_response({"reason": "replayed"}, status=403)
+        outcome = self.registry.community(pubkey, ts, signature, now=now)
+        if outcome.reason not in ("bad_signature", "stale"):
+            self._record_nonce(pubkey, ts, signature, now)
         if outcome.reason == "ok":
             return _json_response({"invite": outcome.invite})
         if outcome.reason == "not_configured":
@@ -931,8 +987,10 @@ class TrackerHandlers:
         ok = self.registry.record_pulse(metrics)
         return _json_response({"ok": ok})
 
-    async def analytics(self, _request: web.Request) -> web.Response:
+    async def analytics(self, request: web.Request) -> web.Response:
         """``GET /analytics`` → aggregated :class:`MeshAnalyticsSummary`."""
+        if (unauth := self._require_bearer(request)) is not None:
+            return unauth
         summary = self.registry.analytics_summary()
         return _json_response(summary.to_dict())
 
@@ -957,7 +1015,10 @@ def build_tracker_app(
         registry if registry is not None else TrackerRegistry(),
         auth_token=resolved_token,
     )
-    app = cast("web.Application", web_mod.Application())
+    app = cast(
+        "web.Application",
+        web_mod.Application(client_max_size=_MAX_TRACKER_BODY_BYTES),
+    )
     app.router.add_post("/register", handlers.register)
     app.router.add_get("/peers", handlers.peers)
     app.router.add_get("/catalog", handlers.catalog)

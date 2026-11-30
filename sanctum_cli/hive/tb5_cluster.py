@@ -67,6 +67,7 @@ __all__ = [
     "stop_tb5_cluster",
     "tb5_state_path",
     "unpark_local_mlx_services",
+    "validate_tb5_peer_host",
     "wait_for_heavy_builds",
 ]
 
@@ -77,6 +78,28 @@ DEFAULT_CLUSTER_PORT = 1340
 DEFAULT_OMLX_MODEL = "~/.omlx/models/GLM-5.3-Flash-oQ3e-mtp"
 _DEFAULT_USABLE_FRACTION = 0.80
 _OS_RESERVE_GB = 4
+_SAFE_SSH_TARGET_RE = re.compile(r"^[A-Za-z0-9._@-]+$")
+
+
+def validate_tb5_peer_host(host: str) -> str:
+    """Validate an SSH host/user@host target against option- and shell-injection."""
+    cleaned = host.strip() if isinstance(host, str) else ""
+    if (
+        not cleaned
+        or cleaned != host
+        or cleaned.startswith("-")
+        or ".." in cleaned
+        or cleaned.count("@") > 1
+        or not _SAFE_SSH_TARGET_RE.fullmatch(cleaned)
+    ):
+        msg = f"invalid TB5 SSH target: {host!r}"
+        raise ValueError(msg)
+    if "@" in cleaned:
+        user_part, host_part = cleaned.split("@", 1)
+        if not user_part or not host_part or host_part.startswith("-"):
+            msg = f"invalid TB5 SSH target: {host!r}"
+            raise ValueError(msg)
+    return cleaned
 _LOCAL_MLX_LABELS: tuple[str, ...] = (
     "haus.sanctum.mlx",
     "haus.sanctum.mlx-coder",
@@ -356,7 +379,7 @@ def build_mlx_hostfile(nodes: Sequence[ClusterNode]) -> list[dict[str, Any]]:
     ordered = sorted(nodes, key=lambda n: (0 if n.is_local else 1, n.name))
     return [
         {
-            "ssh": "127.0.0.1" if n.is_local else n.ssh_target,
+            "ssh": "127.0.0.1" if n.is_local else validate_tb5_peer_host(n.ssh_target),
             "ips": [n.tb5_ip],
         }
         for n in ordered
@@ -378,14 +401,15 @@ def pick_omlx_coordinator(nodes: Sequence[ClusterNode]) -> tuple[ClusterNode, li
 
 def resolve_omlx_python(peer_host: str | None = None) -> str:
     """Resolve the Homebrew oMLX virtualenv Python executable locally or on ``peer_host``."""
+    clean_peer = validate_tb5_peer_host(peer_host) if peer_host else None
     probe = (
         'for p in /opt/homebrew/Cellar/omlx/*/libexec/bin/python3.*; do '
         '[ -x "$p" ] && echo "$p"; done | sort -V | tail -n 1'
     )
     try:
-        if peer_host:
+        if clean_peer:
             res = subprocess.run(
-                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", peer_host, probe],
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", clean_peer, probe],
                 capture_output=True,
                 text=True,
                 timeout=8,
@@ -436,9 +460,9 @@ def build_omlx_runner_script(
         if node.name == coordinator.name:
             ssh_target = "127.0.0.1"
         elif node.is_local:
-            ssh_target = local_node_ssh_from_coord or node.name
+            ssh_target = validate_tb5_peer_host(local_node_ssh_from_coord or node.name)
         else:
-            ssh_target = node.ssh_target
+            ssh_target = validate_tb5_peer_host(node.ssh_target)
         host_specs.append(
             {
                 "node_id": node.name,
@@ -494,7 +518,7 @@ shard_plan = plan_unequal_pipeline(
 plan = shard_plan.to_dict()
 exec_dict = execution_profile("interactive", auto_tune=False, sampling_rank_only=True).to_dict()
 # Hard-cap prompt cache RAM + disable 20 GiB SSD cache to prevent unbounded 13+ GiB KV hoarding
-# across long 500-prompt batch distillation runs (observed 9.0 GiB mbp + 4.0 GiB manoir -> Metal timeout).
+# across long 500-prompt batch distillation runs (observed 9.0 GiB peer + 4.0 GiB hub -> Metal timeout).
 exec_dict["prompt_cache_size"] = 1
 exec_dict["prompt_cache_bytes"] = 256 * 1024 * 1024
 exec_dict["prompt_cache_ssd"] = False
@@ -604,6 +628,7 @@ def detect_local_tb5(
     default_peer_ip: str = DEFAULT_TB5_PEER_IP,
 ) -> tuple[Tb5LinkStatus, list[ClusterNode]]:
     """Probe local ``bridge0`` TB5 IP, link speed (Gb/s), RDMA, and remote peer specs."""
+    peer_host = validate_tb5_peer_host(peer_host)
     local_ip = default_local_ip
     bridge_up = False
     peer_mac_visible = False
@@ -653,7 +678,7 @@ def detect_local_tb5(
             '"$(ifconfig bridge0 2>/dev/null | awk \'/inet /{print $2; exit}\')"'
         )
         res = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", peer_host, probe_cmd],
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", peer_host, probe_cmd],
             capture_output=True,
             text=True,
             timeout=8,
@@ -758,6 +783,7 @@ def probe_tb5_tcp(
     Tests both ``local -> peer`` and ``peer -> local`` using each Mac's ``mlx-lm`` Python binary
     so asymmetric macOS Application Firewall blocks are detected with exact per-host fixes.
     """
+    peer_host = validate_tb5_peer_host(peer_host)
     peer_py = _peer_mlx_python_expr()
     remote_bind = (
         f"import socket; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); "
@@ -766,7 +792,7 @@ def probe_tb5_tcp(
     )
     remote_cmd = f'PY="{peer_py}"; [ -x "$PY" ] || PY="$(which python3)"; "$PY" -c {json.dumps(remote_bind)}'
     srv = subprocess.Popen(
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", peer_host, remote_cmd],
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", peer_host, remote_cmd],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
@@ -818,6 +844,7 @@ def probe_tb5_tcp(
                 "BatchMode=yes",
                 "-o",
                 "ConnectTimeout=5",
+                "--",
                 peer_host,
                 f"python3 -c {shlex.quote(client_code)}",
             ],
@@ -1068,7 +1095,7 @@ def run_live_tb5_bench(
         return {"ok": False, "error": f"mlx.launch not found at {launch_bin}"}
 
     hostfile = build_mlx_hostfile(nodes)
-    peer_hosts = [n.ssh_target for n in nodes if not n.is_local]
+    peer_hosts = [validate_tb5_peer_host(n.ssh_target) for n in nodes if not n.is_local]
 
     bench_code = f"""
 import json, platform, time
@@ -1121,14 +1148,15 @@ if rank == 0:
         hf_path.write_text(json.dumps(hostfile, indent=2), encoding="utf-8")
         script_path.write_text(bench_code, encoding="utf-8")
 
+        quoted_td = shlex.quote(td)
         for peer in peer_hosts:
             subprocess.run(
-                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", peer, f"mkdir -p {td}"],
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", peer, f"mkdir -m 700 -p {quoted_td}"],
                 check=True,
                 capture_output=True,
             )
             subprocess.run(
-                ["scp", "-q", "-o", "BatchMode=yes", str(script_path), f"{peer}:{script_path}"],
+                ["scp", "-q", "-o", "BatchMode=yes", "--", str(script_path), f"{peer}:{script_path}"],
                 check=True,
                 capture_output=True,
             )
@@ -1163,7 +1191,7 @@ if rank == 0:
         finally:
             for peer in peer_hosts:
                 subprocess.run(
-                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", peer, f"rm -rf {td}"],
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", peer, f"rm -rf {quoted_td}"],
                     capture_output=True,
                     check=False,
                 )
@@ -1178,6 +1206,7 @@ def _restore_omlx_settings(peer_host: str | None, state: dict[str, Any]) -> None
         local_cfg = Path.home() / ".omlx" / "settings.json"
         local_cfg.unlink(missing_ok=True)
     if peer_host and "peer" in managed:
+        clean_peer = validate_tb5_peer_host(peer_host)
         subprocess.run(
             [
                 "ssh",
@@ -1185,7 +1214,8 @@ def _restore_omlx_settings(peer_host: str | None, state: dict[str, Any]) -> None
                 "BatchMode=yes",
                 "-o",
                 "ConnectTimeout=5",
-                peer_host,
+                "--",
+                clean_peer,
                 'rm -f "$HOME/.omlx/settings.json"',
             ],
             capture_output=True,
@@ -1214,7 +1244,7 @@ def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
             except OSError:
                 pass
 
-    peer_host = str(state.get("peer_host") or DEFAULT_TB5_PEER_HOST)
+    peer_host = validate_tb5_peer_host(str(state.get("peer_host") or DEFAULT_TB5_PEER_HOST))
     port = int(state.get("port") or DEFAULT_CLUSTER_PORT)
 
     if engine == ClusterEngine.OMLX.value:
@@ -1228,6 +1258,7 @@ def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
                 "BatchMode=yes",
                 "-o",
                 "ConnectTimeout=5",
+                "--",
                 peer_host,
                 "pkill -f 'omlx_tb5_runner\\.py' || true; pkill -f 'omlx\\.cluster\\.inference_worker' || true",
             ],
@@ -1248,6 +1279,7 @@ def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
                 "BatchMode=yes",
                 "-o",
                 "ConnectTimeout=5",
+                "--",
                 peer_host,
                 f"pkill -f 'mlx_lm\\.server.*--port {port}' || true",
             ],
