@@ -81,6 +81,7 @@ _LOCAL_MLX_LABELS: tuple[str, ...] = (
     "haus.sanctum.mlx",
     "haus.sanctum.mlx-coder",
     "haus.sanctum.tts",
+    "haus.sanctum.laya",
 )
 # Prevent self-hosted GitHub Actions Rust/Metal builds (~6-8 GiB air-lld spikes)
 # from ambushing the hub mid-session; discovered dynamically and woken on `tb5 down`.
@@ -421,9 +422,9 @@ def build_omlx_runner_script(
     node_specs: list[dict[str, Any]] = []
     host_specs: list[dict[str, Any]] = []
     for rank, node in enumerate(ordered_nodes):
-        # 128 GB + 64 GB desktop split: 119 GB (0.93) / 46 GB (0.72) -> peer [12..45) (~108 GiB) + hub [0..12) (~34.7 GiB).
-        # Keeping 64 GB desktop Rank-1 under ~38 GiB avoids daytime preflight admission failures when VM + desktop apps sit ~24 GiB.
-        cap_gb = max(16, int(node.memory_gb * (0.93 if node.memory_gb >= 96 else 0.72)))
+        # Verified 23.9 tok/s zero-swap split on 128 GB + 64 GB: 119 GB (0.93) / 51 GB (0.80) -> peer [14..45) (102 GiB) + hub [0..14) (40.5 GiB).
+        # Shifting even 1 layer onto 128 GB peer ([13..45) = 112 GiB) trips Metal paging and collapses decode from 23.9 to 1.1 tok/s.
+        cap_gb = max(16, int(node.memory_gb * (0.93 if node.memory_gb >= 96 else 0.80)))
         node_specs.append(
             {
                 "node_id": node.name,
@@ -492,9 +493,15 @@ shard_plan = plan_unequal_pipeline(
 )
 plan = shard_plan.to_dict()
 exec_dict = execution_profile("interactive", auto_tune=False, sampling_rank_only=True).to_dict()
-exec_dict["prompt_cache_size"] = 2
+# Hard-cap prompt cache RAM + disable 20 GiB SSD cache to prevent unbounded 13+ GiB KV hoarding
+# across long 500-prompt batch distillation runs (observed 9.0 GiB mbp + 4.0 GiB manoir -> Metal timeout).
+exec_dict["prompt_cache_size"] = 1
+exec_dict["prompt_cache_bytes"] = 256 * 1024 * 1024
+exec_dict["prompt_cache_ssd"] = False
 exec_dict["prefill_step_size"] = 512
-exec_dict["decode_concurrency"] = 2
+exec_dict["decode_concurrency"] = 1
+exec_dict["prompt_concurrency"] = 1
+exec_dict["pipeline_microbatch_size"] = 1
 if CFG["mtp"]:
     exec_dict["mtp"] = True
     exec_dict["mtp_depth"] = int(CFG["mtp_depth"])
