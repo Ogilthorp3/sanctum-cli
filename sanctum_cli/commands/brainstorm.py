@@ -180,7 +180,7 @@ _FAMILY_PATTERNS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("gemini", "council-spacial", "council-secure"), "gemini"),
     (("codestral", "council-code", "council-devstral", "devstral", "mistral", "glimmer"), "codestral"),
     (("council-finance", "grok-best", "grok-oauth", "grok"), "grok"),
-    (("council-mlx", "council-local-think", "mlx", "qwen"), "qwen"),
+    (("council-mlx", "council-local-think", "mlx", "qwen", "arete"), "qwen"),
 )
 
 

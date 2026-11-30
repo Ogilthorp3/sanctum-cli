@@ -7,9 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.12] - 2026-11-30
+
+### Added
+
+- **Dragon-3 on `NousResearch/Arete-27B` (`dragon-3`, `arete-dragon3-e01c1e96e728`)**:
+  - Upgraded the default 32 GB+ local Apple Silicon Dragon to `Duckets/Arete-27B-MLX-4bit` + sovereign champion LoRA `arete-dragon3-e01c1e96e728` (sweeping Dragon-2 `57–22`, `p = 0.0001` across all 6 Jedi Trials categories, `+2.33` voice quality, `3.5×` lower propaganda rate, and `77.1%` acting / `100%` counterfactual on 21k-token multi-session HD-dev).
+  - Bundled calibrated thinking-OFF Heretic refusal-direction bank (`refusal_dirs_arete27b_v1.safetensors`) alongside legacy `refusal_dirs_38_v2.safetensors`; `sanctum haus install` and `sanctum haus update` stage both into `~/.sanctum/ablation/` and prefer Arete-27B when present.
+  - Added `"arete"` cathedral model recognition in `sanctum brainstorm` provenance while preserving `"heretic"` classification for `Arete-27B-4bit-champion-ablated`.
+- **Developer-ID Signed & Apple-Notarized Rust Engine Suite (`rust-v1.0.5`, Apple Notary `Accepted`)**:
+  - Rebuilt all 32 static Apple Silicon `sanctum-rs` binaries + `mlx.metallib` + Arete-27B & Qwen3.8 ablation banks from `sanctum-rs@2fb9205`: Carbon `C-01` ANE prefill fix, `H-10..H-12` & `M-18` daemon hardening, `RUSTSEC-2026-0620` dependency fix, `sanctum-agy-proxy` tool bridge, and `castellan` Thunderbolt 5 park lease support.
+
+### Security
+
+- **Carbon Security Remediation (`C-02..C-04`, `H-07..H-08`, `H-13..H-15`)**:
+  - Hardened champion mesh adoption, Merkle root verification, and mandatory post-quantum signing (`Ed25519 + FIPS 205 SLH-DSA-SHA2-128s`).
+  - Strict 64-hex SHA-256 and HTTPS host allowlist enforcement on Dragon and Rust suite downloads (`hive.sanctum.run` / GitHub Releases) with fail-closed fallback to pinned release digests.
+  - Hardened macOS Keychain secret writes (`security -i` stdin instead of argv), swarm coordinator auth, tracker/UI bounds, and `endocrine tick` LaunchAgent subcommand alignment.
+
 ### Changed
 
 - New mesh identities sign with Ed25519 plus FIPS 205 `SLH-DSA-SHA2-128s`. Existing Ed25519 manifests still verify, and a composite signature cannot drop to Ed25519 alone. `sanctum crypto audit` prints `lattice hybrids + hash-based signatures + symmetric S4` and fails that mesh check when SLH-DSA is unavailable. Key exchange stays `X25519MLKEM768`. The S4 PSK armor stays.
+
+### Fixed
+
+- **Thunderbolt 5 Cluster Mode (`sanctum hive tb5`)**: capped `oMLX` prompt cache (`256 MiB`, SSD cache off) and drained `laya` cleanly during TB5 cluster activation.
+- **Beta Feedback template**: made `what-broke` optional in `.github/ISSUE_TEMPLATE/beta_feedback.yml` so one-click "Say Hi" submissions are never blocked.
 
 ## [1.0.11] - 2026-11-29
 

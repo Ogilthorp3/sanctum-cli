@@ -1165,6 +1165,11 @@ _LEGACY_VERDICTS: list[tuple[tuple[Any, ...], tuple[str, str | None]]] = [
      ("diverted", "proxyd served z-ai/glm-5.3 (hosted), not a grok model")),
     (("council-finance", "grok", "grok", "mystery-model", {}), ("unrecognized", None)),
     (("council-mlx", "qwen", "cathedral", "Qwen3.8-27B-4bit", {}), ("match", None)),
+    (("council-mlx", "qwen", "cathedral", "Arete-27B-4bit", {}), ("match", None)),
+    (("council-heretic", "heretic", "cathedral", "Arete-27B-4bit-champion-ablated", _UNHEALTHY_H),
+     ("match", None)),
+    (("council-finance", "grok", "grok", "Arete-27B-4bit", {}),
+     ("diverted", "proxyd served Arete-27B-4bit (qwen), not a grok model")),
 ]
 
 

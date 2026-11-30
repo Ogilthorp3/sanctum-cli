@@ -1,7 +1,7 @@
 """``sanctum dragon`` — install, run, chat with, and update the local Sanctum Dragon.
 
 Downloads the signed, Jedi-Trials-verified Dragon champion release (default:
-``dragon-2`` — ``qwen-haus-dragon-193d2d7407ec`` on ``Qwen3.8-27B-4bit`` for
+``dragon-3`` — ``arete-dragon3-e01c1e96e728`` on ``Duckets/Arete-27B-MLX-4bit`` for
 32 GB+ Macs, or ``Qwen3.5-9B-4bit`` for 16 GB Macs), verifies SHA-256 before
 extracting, creates an isolated ``uv`` venv with the latest tested ``mlx-lm``,
 and exposes an OpenAI-compatible loopback API (``127.0.0.1:8787/v1``) for
@@ -44,16 +44,16 @@ app = typer.Typer(
 )
 
 ENV_DRAGON_DIR = "SANCTUM_DRAGON_DIR"
-DEFAULT_DRAGON_TAG = "dragon-2"
-DEFAULT_DRAGON_ADAPTER = "qwen-haus-dragon-193d2d7407ec"
+DEFAULT_DRAGON_TAG = "dragon-3"
+DEFAULT_DRAGON_ADAPTER = "arete-dragon3-e01c1e96e728"
 DEFAULT_DRAGON_URL = (
     "https://github.com/Ogilthorp3/homebrew-sanctum/releases/download/"
-    "dragon-2/sanctum-dragon-guest.zip"
+    "dragon-3/sanctum-dragon-guest.zip"
 )
-DEFAULT_DRAGON_SHA256 = "1defbb9c13269bc6bfa40e83cae38e92716dc915a46ac385a1e2c3a61f52bf61"
+DEFAULT_DRAGON_SHA256 = "6830c387450f4c49d2a85fb6dac85334b81742cb18c92d9e980d7cf0c98ea109"
 DEFAULT_MLX_LM_VERSION = "0.32.2"
 DEFAULT_DRAGON_PORT = 8787
-MODEL_27B = "mlx-community/Qwen3.8-27B-4bit"
+MODEL_27B = "Duckets/Arete-27B-MLX-4bit"
 MODEL_9B = "mlx-community/Qwen3.5-9B-4bit"
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 ALLOWED_RELEASE_HOSTS: frozenset[str] = frozenset(

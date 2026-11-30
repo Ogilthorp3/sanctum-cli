@@ -64,12 +64,12 @@ app = typer.Typer(
 )
 
 ENV_RUST_STATE = "SANCTUM_RUST_STATE"
-DEFAULT_RUST_TAG = "rust-v1.0.4"
+DEFAULT_RUST_TAG = "rust-v1.0.5"
 DEFAULT_RUST_URL = (
     "https://github.com/Ogilthorp3/homebrew-sanctum/releases/download/"
-    "rust-v1.0.4/sanctum-rust-suite-arm64.tar.gz"
+    "rust-v1.0.5/sanctum-rust-suite-arm64.tar.gz"
 )
-DEFAULT_RUST_SHA256 = "be281c45a02810b3ffa07052fe8e90f3e542941e9a811b8693b6b3acea1740a8"
+DEFAULT_RUST_SHA256 = "9e2e1ae5c2a5e2134ee452949db9df345b01df41a396f944e1397612658cb27b"
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 ALLOWED_RELEASE_HOSTS: frozenset[str] = frozenset(
     {
@@ -564,14 +564,21 @@ def ensure_hub_support_files(root: Path) -> tuple[Path, Path | None]:
         prewarm_path.write_text(CATHEDRAL_PREWARM_TXT, encoding="utf-8")
 
     # 3. Stage ablation vectors for :6669 heretic/ablation seat if shipped in bin/
-    ablation_src = root / "bin" / "refusal_dirs_38_v2.safetensors"
-    ablation_dst = root / "ablation" / "refusal_dirs_38_v2.safetensors"
-    ablation_path: Path | None = ablation_dst if ablation_dst.is_file() else None
-    if ablation_src.is_file():
-        ablation_dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ablation_src, ablation_dst)
-        ablation_dst.chmod(0o644)
-        ablation_path = ablation_dst
+    # Prefer Arete-27B calibrated bank (dragon-3) when present; stage legacy Qwen3.8 bank too.
+    ablation_candidates = (
+        "refusal_dirs_arete27b_v1.safetensors",
+        "refusal_dirs_38_v2.safetensors",
+    )
+    ablation_path: Path | None = None
+    for bank_name in ablation_candidates:
+        src = root / "bin" / bank_name
+        dst = root / "ablation" / bank_name
+        if src.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            dst.chmod(0o644)
+        if ablation_path is None and dst.is_file():
+            ablation_path = dst
 
     # 4. Node identity (.node_id) & boot-ready state
     node_id_path = root / ".node_id"
@@ -1429,10 +1436,18 @@ def update_rust_suite_if_needed(
         return True, f"would upgrade {cur_tag} -> {latest['rust_tag']}"
 
     try:
-        bin_dir = sanctum_root() / "bin"
+        root = sanctum_root()
+        bin_dir = root / "bin"
         actual_sha, binaries = download_and_install_rust_suite(
             latest["rust_url"], latest["rust_sha256"], bin_dir, transport=transport
         )
+        for bank_name in ("refusal_dirs_arete27b_v1.safetensors", "refusal_dirs_38_v2.safetensors"):
+            src = bin_dir / bank_name
+            if src.is_file():
+                dst = root / "ablation" / bank_name
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                dst.chmod(0o644)
         st.update(
             {
                 "release_tag": latest["rust_tag"],

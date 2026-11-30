@@ -456,3 +456,17 @@ def test_h15_endocrine_tick_subcommand_matches_launchagent_spec() -> None:
     assert res.exit_code == 0, res.output
     res_bad = runner.invoke(app, ["endocrine", "beat"])
     assert res_bad.exit_code != 0
+
+
+def test_ensure_hub_support_files_prefers_arete27b_ablation_bank(tmp_path: Path) -> None:
+    root = tmp_path / ".sanctum"
+    bin_dir = root / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "refusal_dirs_38_v2.safetensors").write_bytes(b"QWEN38")
+    (bin_dir / "refusal_dirs_arete27b_v1.safetensors").write_bytes(b"ARETE27B")
+
+    prewarm_path, ablation_path = haus_cmd.ensure_hub_support_files(root)
+    assert prewarm_path.is_file()
+    assert ablation_path == root / "ablation" / "refusal_dirs_arete27b_v1.safetensors"
+    assert ablation_path.read_bytes() == b"ARETE27B"
+    assert (root / "ablation" / "refusal_dirs_38_v2.safetensors").read_bytes() == b"QWEN38"
