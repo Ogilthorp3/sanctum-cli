@@ -42,7 +42,7 @@ import httpx
 
 from sanctum_cli.errors import LocalError
 from sanctum_cli.mesh import artifact
-from sanctum_cli.mesh.adapters import Ed25519Signer
+from sanctum_cli.mesh.adapters import default_mesh_signer
 from sanctum_cli.mesh.types import (
     ArtifactRef,
     ChampionManifest,
@@ -187,10 +187,10 @@ class TrackerRegistry:
         # findable (the tracker stays a dumb discovery pointer) but never earns
         # the contributor bit.
         self._seeded_pubkeys: set[str] = set()
-        # The single Ed25519 verify seam BOTH announce-credit and the community
-        # gate prove ownership with — injectable so the whole gate is unit-tested
-        # with a fake / real signer, and so a PQ signer drops in behind one shape.
-        self._verify: VerifyFn = verify if verify is not None else Ed25519Signer().verify
+        # Announce-credit and the community gate share one verify seam.
+        # The default accepts legacy Ed25519 and requires both halves of a
+        # composite SLH-DSA signature. Tests inject a fake.
+        self._verify: VerifyFn = verify if verify is not None else default_mesh_signer().verify
         # Anonymized node macro metrics for privacy-preserving mesh analytics
         self._node_metrics: dict[str, NodeMacroMetrics] = {}
         # ``signal_invite`` is operator config (the Signal group link). ``None`` OR
@@ -505,9 +505,7 @@ class HttpTrackerTransport:
         """Advertise that ``addr`` seeds ``manifest`` (raises on any non-2xx)."""
         signer = self._signing_identity()
         ts = datetime.now(UTC).isoformat()
-        sig = signer.sign(
-            _announce_signing_message(signer.pubkey, manifest.content_hash, addr, ts)
-        )
+        sig = signer.sign(_announce_signing_message(signer.pubkey, manifest.content_hash, addr, ts))
         self._send(
             "POST",
             "/announce",

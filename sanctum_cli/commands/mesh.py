@@ -21,7 +21,8 @@ Every external dependency is an injected seam behind a module-level builder
 (:func:`_build_command_runner` / :func:`_build_identity_store` /
 :func:`_build_directory` / :func:`_build_adopt_seams`), so the whole CLI is
 unit-tested with fakes and touches no live tailnet / tracker / VM. The real
-Ed25519 (interim ML-DSA) signer, HTTP tracker, autoresearch eval-gate, and
+composite SLH-DSA signer (legacy Ed25519 still verifies), HTTP tracker,
+autoresearch eval-gate, and
 VM-air-gap sandbox adapters are wired into those builders here (Task 8); the
 pure orchestration and honest-verify proven with fakes stay unchanged behind
 them.
@@ -53,9 +54,9 @@ from sanctum_cli.errors import ConfigError, ExitCode, LocalError, SanctumError, 
 from sanctum_cli.mesh.adapters import (
     AutoresearchEvalGate,
     BoundManifestVerifier,
-    Ed25519Signer,
     LocalArtifactStore,
     VmAirgapSandbox,
+    default_mesh_signer,
     make_promote,
     mlx_eval_runner,
     vm_airgap_runner,
@@ -306,10 +307,14 @@ def guard_tribe_join(tags: list[str]) -> None:
 def fingerprint(pubkey: str) -> str:
     """A short, stable, quotable id for a mesh public key.
 
-    ``mldsa:<first-16-hex-of-sha256(pubkey)>`` — deterministic and safe to print
-    (a digest of the public key, never the key material itself).
+    Composite SLH-DSA keys are labeled ``slh-dsa:``. Keys minted before that
+    default keep the historical ``mldsa:`` label. Both are the first 16 hex
+    chars of SHA-256 over the public key string, never the key itself.
     """
-    return "mldsa:" + hashlib.sha256(pubkey.encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha256(pubkey.encode("utf-8")).hexdigest()[:16]
+    if pubkey.startswith("ed25519+slh-dsa-sha2-128s:"):
+        return "slh-dsa:" + digest
+    return "mldsa:" + digest
 
 
 # ─── reports (structured, honest outcomes) ───────────────────────────────
@@ -620,13 +625,14 @@ def _build_command_runner() -> CommandRunner:
 
 
 def _build_identity_store() -> MeshIdentityStore:
-    """The mesh identity store, bound to the real Ed25519 (interim ML-DSA) signer.
+    """The mesh identity store.
 
-    The signing target is ML-DSA-65 (post-quantum); :class:`Ed25519Signer` is the
-    interim real-crypto signer behind the same seam. The identity dir defaults to
-    the store's own ``~/.sanctum/mesh/identity`` unless ``mesh.identity_dir`` is set.
+    New identities use :func:`default_mesh_signer` and require OpenSSL FIPS 205
+    ``SLH-DSA-SHA2-128s``. Minting fails closed when that algorithm is absent.
+    A key already on disk keeps the algorithm encoded in that key. The identity dir
+    defaults to ``~/.sanctum/mesh/identity`` unless ``mesh.identity_dir`` is set.
     """
-    return MeshIdentityStore(Ed25519Signer(), path=_resolve_identity_dir())
+    return MeshIdentityStore(default_mesh_signer(), path=_resolve_identity_dir())
 
 
 def _resolve_tracker_token() -> str | None:
@@ -693,7 +699,7 @@ def _build_adopt_seams() -> AdoptSeams:
     eval gate, sandbox, and promote all agree on where the champion's bytes live.
     """
     store = LocalArtifactStore(_resolve_artifact_dir())
-    verifier = BoundManifestVerifier(store, Ed25519Signer().verify)
+    verifier = BoundManifestVerifier(store, default_mesh_signer().verify)
     eval_gate = AutoresearchEvalGate(store, mlx_eval_runner)
     sandbox = VmAirgapSandbox(store, _build_vm_runner())
     promote = make_promote(store, record=_record_champion)
@@ -1191,7 +1197,7 @@ def receive_command(
 ) -> None:
     """Save a signed parcel into ~/.sanctum/mesh/inbox. Never runs it."""
     try:
-        saved = receive_parcel(ticket, _default_inbox(), Ed25519Signer().verify)
+        saved = receive_parcel(ticket, _default_inbox(), default_mesh_signer().verify)
     except SanctumError as exc:
         _report(exc)
         raise typer.Exit(code=int(exc.exit_code)) from exc

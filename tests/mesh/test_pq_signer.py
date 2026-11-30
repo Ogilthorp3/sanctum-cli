@@ -4,10 +4,46 @@ from __future__ import annotations
 
 import pytest
 
-from sanctum_cli.mesh.adapters import CompositeSlhDsaEd25519Signer, slh_dsa_available
+from sanctum_cli.commands.mesh import fingerprint
+from sanctum_cli.errors import LocalError
+from sanctum_cli.mesh.adapters import (
+    CompositeSlhDsaEd25519Signer,
+    DispatchingMeshSigner,
+    Ed25519Signer,
+    slh_dsa_available,
+)
 
 
-@pytest.mark.skipif(not slh_dsa_available(), reason="OpenSSL FIPS 205 SLH-DSA-SHA2-128s unavailable")
+def test_fingerprint_names_composite_keys_and_keeps_the_legacy_label() -> None:
+    legacy = fingerprint("ab" * 32)
+    assert legacy.startswith("mldsa:")
+    assert "ab" * 32 not in legacy
+    composite = fingerprint("ed25519+slh-dsa-sha2-128s:aa:bb")
+    assert composite.startswith("slh-dsa:")
+    assert composite != legacy
+
+
+def test_dispatching_signer_refuses_to_mint_without_slh(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sanctum_cli.mesh.adapters.slh_dsa_available", lambda: False)
+    with pytest.raises(LocalError):
+        DispatchingMeshSigner().generate()
+
+
+def test_dispatching_signer_verifies_legacy_ed25519_and_rejects_a_mix() -> None:
+    ed = Ed25519Signer()
+    pub, priv = ed.generate()
+    message = b"legacy-manifest"
+    signature = ed.sign(priv, message)
+    gate = DispatchingMeshSigner()
+    assert gate.verify(pub, message, signature) is True
+    assert gate.verify(pub, message + b"!", signature) is False
+    assert gate.verify("ed25519+slh-dsa-sha2-128s:aa:bb", message, signature) is False
+    assert gate.verify(pub, message, "ed25519+slh-dsa-sha2-128s:aa:bb") is False
+
+
+@pytest.mark.skipif(
+    not slh_dsa_available(), reason="OpenSSL FIPS 205 SLH-DSA-SHA2-128s unavailable"
+)
 def test_composite_slh_dsa_ed25519_roundtrip_and_tamper_rejection() -> None:
     signer = CompositeSlhDsaEd25519Signer()
     pub, priv = signer.generate()
@@ -36,3 +72,10 @@ def test_composite_slh_dsa_ed25519_roundtrip_and_tamper_rejection() -> None:
 
     # Malformed prefix / non-composite signature fails closed.
     assert signer.verify(pub, msg, "ed25519:deadbeef") is False
+
+    gate = DispatchingMeshSigner()
+    assert gate.verify(pub, msg, sig) is True
+    # A composite key cannot be downgraded to an Ed25519-only signature.
+    assert gate.sign(priv, msg).startswith("ed25519+slh-dsa-sha2-128s:")
+    minted_pub, _minted_priv = gate.generate()
+    assert minted_pub.startswith("ed25519+slh-dsa-sha2-128s:")

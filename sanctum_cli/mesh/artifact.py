@@ -17,8 +17,8 @@ A champion is a directory (a LoRA adapter — ``adapters.safetensors`` +
 
 The signing/verifying crypto is an injected seam (the ``Signer`` /
 ``LoadedIdentity`` from :mod:`sanctum_cli.mesh.identity`); this module is pure
-and unit-tested with a deterministic fake. The real ML-DSA signer lives in
-``sanctum_cli.mesh.adapters``.
+and unit-tested with a deterministic fake. Production mesh signatures use
+:class:`~sanctum_cli.mesh.adapters.DispatchingMeshSigner`.
 """
 
 from __future__ import annotations
@@ -181,9 +181,7 @@ def _file_digest(path: Path) -> str:
 def _dir_digest(root: Path) -> str:
     """Sorted-file merkle SHA-256 hex over every file under ``root`` (no prefix)."""
     entries = sorted(
-        (p.relative_to(root).as_posix(), _file_digest(p))
-        for p in root.rglob("*")
-        if p.is_file()
+        (p.relative_to(root).as_posix(), _file_digest(p)) for p in root.rglob("*") if p.is_file()
     )
     hasher = hashlib.sha256()
     for rel, digest in entries:

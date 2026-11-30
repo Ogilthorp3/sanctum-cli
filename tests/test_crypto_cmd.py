@@ -69,7 +69,16 @@ def test_crypto_audit_cli_json_and_strict_exit(tmp_path: Path) -> None:
     assert res.exit_code == 0, res.output
     data = json.loads(res.output)
     assert data["scenarios"]["S1_RSA_broken"] == "PASS"
-    assert len(data["checks"]) == 5
+    assert data["posture"] == "lattice hybrids + hash-based signatures + symmetric S4"
+    assert set(data["scenarios"]) == {
+        "S1_RSA_broken",
+        "S2_ECC_broken",
+        "S3_Lattice_broken",
+        "S4_Crypto_Apocalypse",
+    }
+    assert len(data["checks"]) == 6
+    mesh = next(c for c in data["checks"] if c["id"] == "mesh_slh_default")
+    assert mesh["status"] in {"PASS", "FAIL"}
 
     # Active RSA cert triggers non-zero exit under --strict.
     _write_rsa_cert(sdir / "certs" / "bad-rsa.crt")

@@ -6,7 +6,8 @@ fakes. This module is the other side of those seams — the production
 implementations that touch real crypto, the content store, the eval harness,
 and the air-gapped sandbox VM:
 
-* :class:`Ed25519Signer` — the crypto :class:`~sanctum_cli.mesh.identity.Signer`;
+* :class:`Ed25519Signer` — legacy Ed25519 signatures;
+* :class:`DispatchingMeshSigner` — new keys are the SLH-DSA composite, old Ed25519 keys still verify;
 * :class:`LocalArtifactStore` — resolves an :class:`~sanctum_cli.mesh.types.ArtifactRef`
   to the local bytes to hash / eval / sandbox / promote;
 * :class:`BoundManifestVerifier` — the hash + signature
@@ -17,10 +18,10 @@ and the air-gapped sandbox VM:
   probes the adapter under network isolation;
 * :func:`make_promote` — builds the ``promote`` seam ``adopt`` calls on success.
 
-**Post-quantum note.** The Layer-1 signing target is ML-DSA-65 (post-quantum).
-:class:`Ed25519Signer` is the *interim* real-crypto signer; ML-DSA-65 drops in
-behind the same :class:`~sanctum_cli.mesh.identity.Signer` seam the moment
-``liboqs-python`` (or another ML-DSA binding) is pinned — no caller changes.
+**Post-quantum note.** New mesh keys are :class:`CompositeSlhDsaEd25519Signer`
+(Ed25519 + NIST FIPS 205 ``SLH-DSA-SHA2-128s``) via :class:`DispatchingMeshSigner`.
+Keys already minted as raw Ed25519 still sign and verify. TLS and SSH
+authentication are outside this module and stay on their lattice hybrids.
 
 **Never log key material.** Private keys and signatures are handled as opaque
 hex strings and are never written to logs, reprs, or error messages.
@@ -67,12 +68,14 @@ __all__ = [
     "AutoresearchEvalGate",
     "BoundManifestVerifier",
     "CompositeSlhDsaEd25519Signer",
+    "DispatchingMeshSigner",
     "Ed25519Signer",
     "EvalRunner",
     "LocalArtifactStore",
     "SandboxProbe",
     "VmAirgapSandbox",
     "VmRunner",
+    "default_mesh_signer",
     "make_promote",
     "mlx_eval_runner",
     "slh_dsa_available",
@@ -99,9 +102,9 @@ class Ed25519Signer:
     signature, all hex-encoded. :meth:`verify` returns ``False`` on an invalid
     signature or malformed input (bad hex, wrong-length key) — it never raises.
 
-    Layer-1's signing target is ML-DSA-65 (post-quantum); this signer is the
-    stand-in until an ML-DSA binding is pinned, at which point the PQ signer
-    drops in behind this same seam with no caller changes.
+    New mesh identities use :class:`DispatchingMeshSigner`, which mints the
+    SLH-DSA composite when OpenSSL has FIPS 205. This class remains the
+    verifier and signer for keys that were minted as raw Ed25519 hex.
 
     The signer is stateless and holds no key material — private keys live only
     for the duration of a :meth:`sign` call and are never logged.
@@ -115,10 +118,14 @@ class Ed25519Signer:
             format=PrivateFormat.Raw,
             encryption_algorithm=NoEncryption(),
         ).hex()
-        public_hex = private.public_key().public_bytes(
-            encoding=Encoding.Raw,
-            format=PublicFormat.Raw,
-        ).hex()
+        public_hex = (
+            private.public_key()
+            .public_bytes(
+                encoding=Encoding.Raw,
+                format=PublicFormat.Raw,
+            )
+            .hex()
+        )
         return (public_hex, private_hex)
 
     def sign(self, private_key: str, message: bytes) -> str:
@@ -206,7 +213,9 @@ class CompositeSlhDsaEd25519Signer:
         found = _find_pq_openssl()
         if not found:
             msg = f"OpenSSL with {_SLH_DSA_ALG} (FIPS 205) support is required"
-            raise LocalError(msg, fix="install OpenSSL 3.5+ / 4.x via Homebrew (`brew install openssl`)")
+            raise LocalError(
+                msg, fix="install OpenSSL 3.5+ / 4.x via Homebrew (`brew install openssl`)"
+            )
         self._openssl = found
         return found
 
@@ -257,7 +266,9 @@ class CompositeSlhDsaEd25519Signer:
                 slh_pub_hex = pub_der.read_bytes().hex()
             except (OSError, subprocess.SubprocessError) as exc:
                 msg = f"FIPS 205 {_SLH_DSA_ALG} key generation failed"
-                raise LocalError(msg, fix="verify `openssl genpkey -algorithm SLH-DSA-SHA2-128s`") from exc
+                raise LocalError(
+                    msg, fix="verify `openssl genpkey -algorithm SLH-DSA-SHA2-128s`"
+                ) from exc
         return (
             f"{_SLH_COMPOSITE_PREFIX}:{ed_pub}:{slh_pub_hex}",
             f"{_SLH_COMPOSITE_PREFIX}:{ed_priv}:{slh_priv_hex}",
@@ -362,6 +373,54 @@ class CompositeSlhDsaEd25519Signer:
             except (OSError, subprocess.SubprocessError):
                 return False
             return proc.returncode == 0
+
+
+def _is_composite_material(value: str) -> bool:
+    """True when ``value`` is a composite public key, private key, or signature."""
+    return value.startswith(_SLH_COMPOSITE_PREFIX + ":")
+
+
+class DispatchingMeshSigner:
+    """Mesh signer: composite for new keys, Ed25519 for keys already minted.
+
+    :meth:`generate` returns an Ed25519 + ``SLH-DSA-SHA2-128s`` pair. It raises
+    when this host's OpenSSL cannot mint FIPS 205 keys. It does not fall back
+    to a raw Ed25519 identity.
+    :meth:`sign` and :meth:`verify` follow the key's own encoding. A composite
+    signature verifies only when both halves verify. A legacy Ed25519 signature
+    verifies under :class:`Ed25519Signer`. Mixing the two encodings fails closed.
+    """
+
+    def generate(self) -> tuple[str, str]:
+        """Mint a composite keypair. Fail closed when SLH-DSA is absent."""
+        if not slh_dsa_available():
+            msg = "OpenSSL with SLH-DSA-SHA2-128s (FIPS 205) is required to mint a mesh identity"
+            raise LocalError(
+                msg,
+                fix="install OpenSSL 3.5+ or 4.x with FIPS 205 SLH-DSA-SHA2-128s",
+            )
+        return CompositeSlhDsaEd25519Signer().generate()
+
+    def sign(self, private_key: str, message: bytes) -> str:
+        """Sign with the algorithm encoded in ``private_key``."""
+        if _is_composite_material(private_key):
+            return CompositeSlhDsaEd25519Signer().sign(private_key, message)
+        return Ed25519Signer().sign(private_key, message)
+
+    def verify(self, public_key: str, message: bytes, signature: str) -> bool:
+        """Verify a composite signature strictly, or a legacy Ed25519 signature."""
+        composite_pub = _is_composite_material(public_key)
+        composite_sig = _is_composite_material(signature)
+        if composite_pub or composite_sig:
+            if not (composite_pub and composite_sig):
+                return False
+            return CompositeSlhDsaEd25519Signer().verify(public_key, message, signature)
+        return Ed25519Signer().verify(public_key, message, signature)
+
+
+def default_mesh_signer() -> DispatchingMeshSigner:
+    """The signer new mesh identities and manifest checks use."""
+    return DispatchingMeshSigner()
 
 
 # ─── content store ───────────────────────────────────────────────────────
@@ -583,7 +642,11 @@ def _validate_ssh_host(host: str) -> tuple[str, str]:
 
     Returns ``(ssh_host, rsync_host)`` where IPv6 literals are bracketed for ``rsync``.
     """
-    if not isinstance(host, str) or not host or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in host):
+    if (
+        not isinstance(host, str)
+        or not host
+        or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in host)
+    ):
         raise LocalError(
             f"invalid sandbox host {host!r}",
             fix="set mesh.sandbox_host to a valid hostname or IP address",
@@ -603,7 +666,12 @@ def _validate_ssh_host(host: str) -> tuple[str, str]:
     else:
         user, bare = "", host
 
-    if not bare or bare.startswith("-") or ".." in bare or any(ch in bare for ch in (":", "/", "\\")):
+    if (
+        not bare
+        or bare.startswith("-")
+        or ".." in bare
+        or any(ch in bare for ch in (":", "/", "\\"))
+    ):
         # Allow pure IPv6 literals via ipaddress below (which contain ':')
         try:
             addr = ipaddress.ip_address(bare)

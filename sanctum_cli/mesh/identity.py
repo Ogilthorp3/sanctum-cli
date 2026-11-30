@@ -4,9 +4,9 @@ Each haus mints a signing keypair when it joins the mesh; it signs every
 champion it seeds, and peers verify those signatures before adopting anything.
 
 The cryptographic primitive is an injected :class:`Signer` seam so the pure
-store logic is unit-tested with a deterministic fake. The real ML-DSA-65 signer
-lives in ``sanctum_cli.mesh.adapters`` and is integration-tested against the
-sanctum PKI.
+store logic is unit-tested with a deterministic fake. The production signer is
+:class:`~sanctum_cli.mesh.adapters.DispatchingMeshSigner`: new keys are the
+Ed25519 + SLH-DSA composite, and keys already on disk keep their own algorithm.
 
 Seam convention: keys and signatures are opaque *strings* (transport- and
 persistence-friendly, matching :class:`~sanctum_cli.mesh.types.MeshIdentity`);
@@ -123,6 +123,11 @@ class MeshIdentityStore:
     def identity_file(self) -> Path:
         """Path to the persisted keypair file."""
         return self._dir / _IDENTITY_FILE
+
+    @property
+    def signer(self) -> Signer:
+        """The signer bound to this store. It does not expose key material."""
+        return self._signer
 
     def ensure(self, label: str) -> LoadedIdentity:
         """Return the mesh identity, minting + persisting it if absent."""

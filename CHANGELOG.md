@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- New mesh identities sign with Ed25519 plus FIPS 205 `SLH-DSA-SHA2-128s`. Existing Ed25519 manifests still verify, and a composite signature cannot drop to Ed25519 alone. `sanctum crypto audit` prints `lattice hybrids + hash-based signatures + symmetric S4` and fails that mesh check when SLH-DSA is unavailable. Key exchange stays `X25519MLKEM768`. The S4 PSK armor stays.
+
 ## [1.0.11] - 2026-11-29
 
 ### Added

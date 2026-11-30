@@ -46,6 +46,7 @@ _SKIP_CERT_DIRS = {"retired", "staging-pqc"}
 _MAX_LEAF_WARN_DAYS = 398
 _MAX_LEAF_FAIL_DAYS = 1100
 _PQ_KEX_RE = re.compile(r"(X25519MLKEM768|MLKEM\d+|sntrup761x25519)", re.IGNORECASE)
+POSTURE = "lattice hybrids + hash-based signatures + symmetric S4"
 
 
 @dataclass(frozen=True)
@@ -256,9 +257,17 @@ def check_ssh_pq_posture(home_dir: Path) -> CryptoCheck:
     ssh_version = "unknown"
     if ssh_bin:
         try:
-            ver = subprocess.run([ssh_bin, "-V"], capture_output=True, text=True, timeout=3, check=False)
-            ssh_version = (ver.stderr or ver.stdout).strip().splitlines()[0] if (ver.stderr or ver.stdout) else "unknown"
-            ks = subprocess.run([ssh_bin, "-Q", "key-sig"], capture_output=True, text=True, timeout=3, check=False)
+            ver = subprocess.run(
+                [ssh_bin, "-V"], capture_output=True, text=True, timeout=3, check=False
+            )
+            ssh_version = (
+                (ver.stderr or ver.stdout).strip().splitlines()[0]
+                if (ver.stderr or ver.stdout)
+                else "unknown"
+            )
+            ks = subprocess.run(
+                [ssh_bin, "-Q", "key-sig"], capture_output=True, text=True, timeout=3, check=False
+            )
             has_mldsa_client = "ssh-mldsa44-ed25519" in ks.stdout
         except (OSError, subprocess.SubprocessError):
             pass
@@ -346,6 +355,60 @@ def check_hash_pq_readiness() -> CryptoCheck:
     )
 
 
+def check_mesh_signature_posture() -> CryptoCheck:
+    """Report whether new mesh signatures are the SLH-DSA composite.
+
+    Separate from S1-S4. S3 stays an OpenSSL-availability score. This check
+    FAILs closed when FIPS 205 ``SLH-DSA-SHA2-128s`` is missing, when the mesh
+    builder is not the dispatching signer, or when a legacy Ed25519 signature
+    no longer verifies.
+    """
+    from sanctum_cli.commands.mesh import _build_identity_store
+    from sanctum_cli.mesh.adapters import (
+        DispatchingMeshSigner,
+        Ed25519Signer,
+        slh_dsa_available,
+    )
+
+    ed = Ed25519Signer()
+    pub, priv = ed.generate()
+    message = b"sanctum-legacy-ed25519-mesh-verify"
+    signature = ed.sign(priv, message)
+    legacy_ok = DispatchingMeshSigner().verify(pub, message, signature)
+    if not legacy_ok:
+        return CryptoCheck(
+            id="mesh_slh_default",
+            category="Signatures",
+            status="FAIL",
+            summary="Legacy Ed25519 mesh verify failed",
+            detail="existing Ed25519 manifests must still verify",
+        )
+    builder = _build_identity_store()
+    if not isinstance(builder.signer, DispatchingMeshSigner):
+        return CryptoCheck(
+            id="mesh_slh_default",
+            category="Signatures",
+            status="FAIL",
+            summary="Mesh identity store is not the dispatching SLH-DSA signer",
+            detail=POSTURE,
+        )
+    if not slh_dsa_available():
+        return CryptoCheck(
+            id="mesh_slh_default",
+            category="Signatures",
+            status="FAIL",
+            summary="OpenSSL SLH-DSA-SHA2-128s unavailable; new mesh identities fail closed",
+            detail="install OpenSSL 3.5+ or 4.x with FIPS 205 SLH-DSA-SHA2-128s",
+        )
+    return CryptoCheck(
+        id="mesh_slh_default",
+        category="Signatures",
+        status="PASS",
+        summary="New mesh signatures default to Ed25519+SLH-DSA; legacy Ed25519 still verifies",
+        detail=POSTURE,
+    )
+
+
 def check_vault_disk_and_s4(sanctum_dir: Path) -> CryptoCheck:
     """Verify disk encryption (FileVault), Vault Armor, and S4 PSK terminator capability."""
     notes: list[str] = []
@@ -430,6 +493,7 @@ def run_crypto_audit(
         check_ssh_pq_posture(home),
         check_hash_pq_readiness(),
         check_vault_disk_and_s4(sdir),
+        check_mesh_signature_posture(),
     ]
     by_id = {c.id: c for c in checks}
 
@@ -447,11 +511,14 @@ def run_crypto_audit(
         else "WARN"
     )
 
-    overall = "FAIL" if any(c.status == "FAIL" for c in checks) else (
-        "WARN" if any(c.status == "WARN" for c in checks) else "PASS"
+    overall = (
+        "FAIL"
+        if any(c.status == "FAIL" for c in checks)
+        else ("WARN" if any(c.status == "WARN" for c in checks) else "PASS")
     )
     return {
         "overall": overall,
+        "posture": POSTURE,
         "scenarios": {
             "S1_RSA_broken": s1_rsa,
             "S2_ECC_broken": s2_ecc,
@@ -500,6 +567,7 @@ def crypto_audit_command(
 
         sc = report["scenarios"]
         lines = [
+            f"  Posture:                    [bold]{report['posture']}[/]",
             f"  S1 (RSA broken):            [bold]{sc['S1_RSA_broken']}[/]",
             f"  S2 (ECC broken):            [bold]{sc['S2_ECC_broken']}[/]",
             f"  S3 (Lattices broken):       [bold]{sc['S3_Lattice_broken']}[/]",
