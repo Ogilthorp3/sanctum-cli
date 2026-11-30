@@ -15,7 +15,7 @@ body:
     attributes:
       label: sanctum-cli version
       description: Run `sanctum --version`. Leave empty if you didn't get that far.
-      placeholder: "1.0.0"
+      placeholder: "1.0.11"
     validations:
       required: false
 
@@ -55,10 +55,10 @@ body:
   - type: textarea
     id: what-broke
     attributes:
-      label: What broke, or what confused you?
-      description: The step, what you expected, and what happened instead.
+      label: What broke, or what confused you? (optional if just saying hi!)
+      description: The step, what you expected, and what happened instead — or leave blank if everything worked.
     validations:
-      required: true
+      required: false
 
   - type: textarea
     id: what-worked
