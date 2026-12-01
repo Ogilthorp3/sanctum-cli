@@ -66,6 +66,7 @@ from sanctum_cli.commands import (
 )
 from sanctum_cli.commands.crypto_cmd import crypto_app
 from sanctum_cli.commands.link import link_app
+from sanctum_cli.commands.linkedin_cmd import linkedin_app
 from sanctum_cli.commands.mesh import mesh_app
 from sanctum_cli.commands.module import module_app
 from sanctum_cli.commands.net import net_app
@@ -86,6 +87,7 @@ app = typer.Typer(
 config_app = typer.Typer(help="Configuration commands.")
 app.add_typer(config_app, name="config")
 app.add_typer(crypto_app, name="crypto")
+app.add_typer(linkedin_app, name="linkedin")
 
 
 @config_app.command(

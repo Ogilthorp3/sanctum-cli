@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.13] - 2026-11-30
+
+### Added
+
+- **Zero-Dependency LinkedIn Contacts-to-Excel Exporter (`sanctum linkedin export`)**:
+  - Added `sanctum linkedin export` (`--out/-o`, `--from-csv`, `--fresh`, `--max-pages`, `--open/--no-open`) to export 1st-degree LinkedIn connections directly to a styled `.xlsx` workbook (`~/Desktop/Contacts_LinkedIn_YYYY-MM-DD.xlsx` with frozen Indigo header, auto-filter, EN/FR `Title at/@/chez Company` split, and clickable profile hyperlinks) using only Python stdlib OOXML when `xlsxwriter`/`openpyxl` are absent.
+  - Supports both automated local Chrome/Brave/Arc CDP harvesting (loopback-only `127.0.0.1` WebSocket client with `0700` isolated profile and `0600` resumable checkpoint) and offline LinkedIn `Connections.csv` / `.zip` archive conversion (`--from-csv`, with path-traversal/symlink guards).
+
 ## [1.0.12] - 2026-11-30
 
 ### Added
