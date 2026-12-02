@@ -44,6 +44,7 @@ __all__ = [
     "DEFAULT_TB5_LOCAL_IP",
     "DEFAULT_TB5_PEER_HOST",
     "DEFAULT_TB5_PEER_IP",
+    "DEFAULT_TB5_RING_PORT",
     "ClusterBackend",
     "ClusterEngine",
     "ClusterMode",
@@ -63,9 +64,11 @@ __all__ = [
     "park_local_mlx_services",
     "pick_omlx_coordinator",
     "plan_cluster_sharding",
+    "plan_sanctum_mlx_pipeline",
     "probe_tb5_tcp",
     "recommended_models_for_vram",
     "resolve_omlx_python",
+    "resolve_sanctum_mlx_bin",
     "run_live_tb5_bench",
     "save_cluster_state",
     "stop_tb5_cluster",
@@ -80,6 +83,7 @@ DEFAULT_TB5_LOCAL_IP = "10.0.5.1"
 DEFAULT_TB5_PEER_IP = "10.0.5.2"
 DEFAULT_TB5_PEER_HOST = "mbp"
 DEFAULT_CLUSTER_PORT = 31337
+DEFAULT_TB5_RING_PORT = 32323
 DEFAULT_OMLX_MODEL = "~/.omlx/models/GLM-5.3-Flash-oQ3e-mtp"
 _DEFAULT_USABLE_FRACTION = 0.80
 _OS_RESERVE_GB = 4
@@ -247,7 +251,7 @@ _MODEL_CATALOG: tuple[ModelRecommendation, ...] = (
         params="320B MoE (18B active, 3.69 bpw + MTP)",
         est_vram_gb=135,
         recommended_mode=ClusterMode.PIPELINE,
-        notes="Flagship 320B MoE — 28s boot, 21 tok/s, 92.6% Carmack (100% jailbreak) w/ Lightning MTP via `--engine omlx`",
+        notes="Flagship 320B MoE — unequal TB5 pipeline + Lightning MTP via `--engine sanctum-mlx`",
     ),
     ModelRecommendation(
         hf_id="Jundot/GLM-5.3-Flash-oQ2.5e-mtp",
@@ -398,16 +402,85 @@ def build_mlx_hostfile(nodes: Sequence[ClusterNode]) -> list[dict[str, Any]]:
 
 
 def pick_omlx_coordinator(nodes: Sequence[ClusterNode]) -> tuple[ClusterNode, list[ClusterNode]]:
-    """Select the highest-RAM node as oMLX Rank 0 coordinator (holds MTP head & larger stage).
+    """Select the highest-RAM node as Rank 0 coordinator (holds MTP head & larger stage).
 
     Returns ``(coordinator, ordered_nodes)`` where ``ordered_nodes[0]`` is the coordinator
     and the remaining nodes follow in descending RAM order.
     """
     if len(nodes) < 2:
-        msg = "oMLX cluster requires at least 2 Apple Silicon nodes"
+        msg = "TB5 pipeline cluster requires at least 2 Apple Silicon nodes"
         raise ValueError(msg)
     ordered = sorted(nodes, key=lambda n: (-n.memory_gb, 0 if n.is_local else 1, n.name))
     return ordered[0], ordered
+
+
+def resolve_sanctum_mlx_bin(peer_host: str | None = None) -> str:
+    """Return the canonical ``sanctum-mlx`` binary path locally or on ``peer_host``."""
+    if peer_host:
+        validate_tb5_peer_host(peer_host)
+        return "$HOME/.sanctum/bin/sanctum-mlx"
+    return str(Path.home() / ".sanctum" / "bin" / "sanctum-mlx")
+
+
+def _read_model_num_layers(model_path: str, default: int = 45) -> int:
+    """Read ``num_hidden_layers`` from a local checkpoint ``config.json`` when available."""
+    try:
+        cfg_file = Path(model_path).expanduser() / "config.json"
+        if cfg_file.is_file():
+            raw = json.loads(cfg_file.read_text(encoding="utf-8"))
+            tc = raw.get("text_config") if isinstance(raw.get("text_config"), dict) else raw
+            val = tc.get("num_hidden_layers") or raw.get("num_hidden_layers")
+            if isinstance(val, int) and val >= 2:
+                return val
+    except (OSError, ValueError, TypeError):
+        pass
+    return default
+
+
+def plan_sanctum_mlx_pipeline(
+    nodes: Sequence[ClusterNode],
+    *,
+    model_path: str = DEFAULT_OMLX_MODEL,
+    total_layers: int | None = None,
+    ring_base_port: int = DEFAULT_TB5_RING_PORT,
+) -> dict[str, Any]:
+    """Compute unequal 2-stage ``sanctum-mlx`` TB5 pipeline assignments and ``MLX_HOSTFILE``.
+
+    Matches the verified zero-swap 128 GB MBP + 64 GB Mini split:
+    - Rank 0 Coordinator (``mbp``, 128 GB): layers ``14..45`` + ``norm`` + ``lm_head`` + ``mtp.0``
+    - Rank 1 Worker (``hub-mini``, 64 GB): ``embed_tokens`` + layers ``0..14``
+    """
+    coordinator, ordered = pick_omlx_coordinator(nodes)
+    worker = ordered[1]
+    n_layers = total_layers if (total_layers is not None and total_layers >= 2) else _read_model_num_layers(model_path)
+
+    if n_layers == 45 and coordinator.memory_gb >= 96 and worker.memory_gb <= 72:
+        split_layer = 14
+    else:
+        coord_cap = max(16, int(coordinator.memory_gb * (0.93 if coordinator.memory_gb >= 96 else 0.80)))
+        work_cap = max(16, int(worker.memory_gb * (0.93 if worker.memory_gb >= 96 else 0.80)))
+        split_layer = max(1, min(n_layers - 1, round(n_layers * work_cap / (coord_cap + work_cap))))
+
+    coord_range = f"{split_layer}..{n_layers}"
+    worker_range = f"0..{split_layer}"
+    ring_hostfile = [
+        [f"{coordinator.tb5_ip}:{ring_base_port}"],
+        [f"{worker.tb5_ip}:{ring_base_port + 1}"],
+    ]
+    return {
+        "coordinator": coordinator,
+        "worker": worker,
+        "ordered_nodes": [coordinator, worker],
+        "total_layers": n_layers,
+        "split_layer": split_layer,
+        "coord_layer_range": coord_range,
+        "worker_layer_range": worker_range,
+        "ring_hostfile": ring_hostfile,
+        "assignments": [
+            {"node_id": coordinator.name, "rank": 0, "layers": f"[{split_layer}..{n_layers})"},
+            {"node_id": worker.name, "rank": 1, "layers": f"[0..{split_layer})"},
+        ],
+    }
 
 
 def resolve_omlx_python(peer_host: str | None = None) -> str:
@@ -1025,6 +1098,12 @@ def heartbeat_cluster_lease() -> bool:
             os.kill(pid, 0)
         except OSError:
             return False
+        worker_pid = int(state.get("worker_pid") or 0)
+        if worker_pid > 1:
+            try:
+                os.kill(worker_pid, 0)
+            except OSError:
+                return False
         tunnel_pid = int(state.get("tunnel_pid") or 0)
         if tunnel_pid > 1:
             try:
@@ -1448,17 +1527,12 @@ def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
         state = load_cluster_state()
         engine = str(state.get("engine") or ClusterEngine.MLX_LM.value)
         pid = int(state.get("pid") or 0)
+        worker_pid = int(state.get("worker_pid") or 0)
         tunnel_pid = int(state.get("tunnel_pid") or 0)
         lease_bid = int(state.get("boot_id") or 0)
         cur_bid = current_boot_id()
         same_boot = not (lease_bid > 0 and cur_bid > 0 and lease_bid != cur_bid)
         killed = False
-
-        # Never signal PIDs recorded on a previous macOS boot (guards against PID reuse).
-        if same_boot:
-            for target_pid in (tunnel_pid, pid):
-                if _signal_cluster_pid(target_pid):
-                    killed = True
 
         raw_peer = str(state.get("peer_host") or DEFAULT_TB5_PEER_HOST)
         peer_host: str | None = None
@@ -1466,9 +1540,52 @@ def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
             peer_host = validate_tb5_peer_host(raw_peer)
         port = int(state.get("port") or DEFAULT_CLUSTER_PORT)
 
+        # CRITICAL-01: For native Rust `sanctum-mlx`, signal remote Rank 0 Coordinator FIRST
+        # while local Rank 1 Worker is still alive on the TCP ring, so Rank 0 can send
+        # `CMD_SHUTDOWN` cleanly and never strand ~102 GiB wired Metal RAM on the peer.
+        # Escalate to `-KILL` after 3s if Rank 0 does not exit; bounded to 6s total so an
+        # unplugged cable never stalls local RAM recovery.
+        if engine == ClusterEngine.SANCTUM_MLX.value and peer_host:
+            ssh_fast = [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=2",
+                "-o",
+                "ServerAliveInterval=2",
+                "-o",
+                "ServerAliveCountMax=1",
+                "--",
+                peer_host,
+            ]
+            reap_remote_script = (
+                "pkill -TERM -f 'sanctum-mlx.*--layer-range' || true; "
+                "for _ in 1 2 3 4 5 6; do "
+                "pgrep -f 'sanctum-mlx.*--layer-range' >/dev/null || exit 0; "
+                "sleep 0.5; "
+                "done; "
+                "pkill -KILL -f 'sanctum-mlx.*--layer-range' || true"
+            )
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                subprocess.run(
+                    [*ssh_fast, reap_remote_script],
+                    capture_output=True,
+                    timeout=6,
+                    check=False,
+                )
+
+        # Never signal PIDs recorded on a previous macOS boot (guards against PID reuse).
+        if same_boot:
+            for target_pid in (tunnel_pid, pid, worker_pid):
+                if _signal_cluster_pid(target_pid):
+                    killed = True
+
         # 1. Reap local worker processes FIRST so wired Metal RAM (~40.5 GiB) is genuinely
         #    freed before waking Yoda/Qui-Gon/TTS/Laya, never blocked behind unreachable SSH.
-        if engine == ClusterEngine.OMLX.value:
+        if engine == ClusterEngine.SANCTUM_MLX.value:
+            _reap_local_pattern(r"sanctum-mlx.*--layer-range", wait_sec=5.0)
+        elif engine == ClusterEngine.OMLX.value:
             time.sleep(1.0)
             _reap_local_pattern(r"omlx\.cluster\.inference_worker", wait_sec=5.0)
             local_cfg = Path.home() / ".omlx" / "settings.json"
@@ -1501,7 +1618,7 @@ def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
             )
 
         # 3. Best-effort bounded remote peer cleanup (8s hard cap per SSH call)
-        if peer_host:
+        if peer_host and engine != ClusterEngine.SANCTUM_MLX.value:
             ssh_base = [
                 "ssh",
                 "-o",

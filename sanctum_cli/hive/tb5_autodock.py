@@ -429,7 +429,11 @@ def parse_mbp_preflight(
         stripped = line.strip()
         if not stripped:
             continue
-        if "omlx_tb5_runner" in stripped or "omlx.cluster.inference_worker" in stripped:
+        if (
+            "omlx_tb5_runner" in stripped
+            or "omlx.cluster.inference_worker" in stripped
+            or ("sanctum-mlx" in stripped and "--layer-range" in stripped)
+        ):
             continue
         for pat in busy_patterns:
             if pat in stripped:
@@ -561,6 +565,12 @@ def is_cluster_process_alive(cluster_state: dict[str, Any], *, boot_id: int | No
         os.kill(pid, 0)
     except OSError:
         return False
+    worker_pid = int(cluster_state.get("worker_pid") or 0)
+    if worker_pid > 1:
+        try:
+            os.kill(worker_pid, 0)
+        except OSError:
+            return False
     tunnel_pid = int(cluster_state.get("tunnel_pid") or 0)
     if tunnel_pid > 1:
         try:
@@ -646,7 +656,7 @@ def _default_start_cluster(
         "tb5",
         "up",
         "--engine",
-        "omlx",
+        "sanctum-mlx",
         "--peer",
         clean_peer,
         "--port",

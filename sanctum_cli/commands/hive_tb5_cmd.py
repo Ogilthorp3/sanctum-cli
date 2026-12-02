@@ -31,6 +31,7 @@ from sanctum_cli.hive.tb5_autodock import (
     DEFAULT_DEBOUNCE_TICKS,
     DEFAULT_POLL_SEC,
     clear_manual_pause,
+    is_cluster_process_alive,
     latch_manual_down,
     load_autodock_state,
     probe_bridge_carrier,
@@ -55,8 +56,10 @@ from sanctum_cli.hive.tb5_cluster import (
     park_local_mlx_services,
     pick_omlx_coordinator,
     plan_cluster_sharding,
+    plan_sanctum_mlx_pipeline,
     probe_tb5_tcp,
     resolve_omlx_python,
+    resolve_sanctum_mlx_bin,
     run_live_tb5_bench,
     save_cluster_state,
     stop_tb5_cluster,
@@ -92,12 +95,15 @@ def _require_valid_peer(peer: str) -> str:
         raise typer.Exit(code=int(ExitCode.USER_ERROR)) from exc
 
 
-def _stage_local_runner(runner_src: str) -> Path:
-    """Atomically stage ``omlx_tb5_runner.py`` inside a private ``0700`` ``run/tb5`` subdir.
+def _stage_local_run_file(filename: str, content: str) -> Path:
+    """Atomically stage ``filename`` inside a private ``0700`` ``run/tb5`` subdir (mode ``0600``).
 
     Never ``chmod`` the parent ``~/.sanctum/run`` directory because shared daemons such as
     ``sanctum-force-flow`` (UID ``sanctum``) depend on its ``0770`` group permissions.
     """
+    if "/" in filename or filename in ("", ".", ".."):
+        msg = f"invalid TB5 run filename: {filename!r}"
+        raise ValueError(msg)
     run_parent = _sanctum_home() / "run"
     if run_parent.is_symlink():
         msg = f"refusing symlinked TB5 run parent directory: {run_parent}"
@@ -111,16 +117,16 @@ def _stage_local_runner(runner_src: str) -> Path:
     run_dir.mkdir(mode=0o700, exist_ok=True)
     run_dir.chmod(0o700)
 
-    local_runner = run_dir / "omlx_tb5_runner.py"
-    if local_runner.is_symlink():
-        msg = f"refusing symlinked TB5 runner target: {local_runner}"
+    target = run_dir / filename
+    if target.is_symlink():
+        msg = f"refusing symlinked TB5 run target: {target}"
         raise RuntimeError(msg)
 
-    tmp_runner = run_dir / f".omlx_tb5_runner.{os.getpid()}.{time.time_ns()}.tmp"
+    tmp_file = run_dir / f".{filename}.{os.getpid()}.{time.time_ns()}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(tmp_runner, flags, 0o600)
+    fd = os.open(tmp_file, flags, 0o600)
     try:
-        data = runner_src.encode("utf-8")
+        data = content.encode("utf-8")
         view = memoryview(data)
         written = 0
         while written < len(view):
@@ -128,15 +134,25 @@ def _stage_local_runner(runner_src: str) -> Path:
         os.fsync(fd)
     except BaseException:
         os.close(fd)
-        tmp_runner.unlink(missing_ok=True)
+        tmp_file.unlink(missing_ok=True)
         raise
     os.close(fd)
-    tmp_runner.replace(local_runner)
-    return local_runner
+    tmp_file.replace(target)
+    return target
 
 
-def _stage_remote_runner(coord_target: str, runner_src: str) -> None:
-    """Atomically stage ``~/.sanctum/run/tb5/omlx_tb5_runner.py`` on ``coord_target`` (0700/0600)."""
+def _stage_local_runner(runner_src: str) -> Path:
+    """Atomically stage ``omlx_tb5_runner.py`` inside ``~/.sanctum/run/tb5``."""
+    return _stage_local_run_file("omlx_tb5_runner.py", runner_src)
+
+
+def _stage_remote_run_file(coord_target: str, filename: str, content: str) -> None:
+    """Atomically stage ``~/.sanctum/run/tb5/<filename>`` on ``coord_target`` (0700/0600)."""
+    if "/" in filename or filename in ("", ".", "..") or not all(
+        c.isalnum() or c in "._-" for c in filename
+    ):
+        msg = f"invalid TB5 remote run filename: {filename!r}"
+        raise ValueError(msg)
     clean_target = validate_tb5_peer_host(coord_target)
     stage_script = (
         'set -eu; umask 077; '
@@ -146,9 +162,9 @@ def _stage_remote_runner(coord_target: str, runner_src: str) -> None:
         'd="$p/tb5"; '
         '[ ! -L "$d" ] || exit 1; '
         'mkdir -m 700 -p "$d"; chmod 700 "$d"; '
-        'f="$d/omlx_tb5_runner.py"; '
+        f'f="$d/{filename}"; '
         '[ ! -L "$f" ] || exit 1; '
-        't="$d/.omlx_tb5_runner.$$.tmp"; '
+        f't="$d/.{filename}.$$.tmp"; '
         '[ ! -e "$t" ] && [ ! -L "$t" ] || exit 1; '
         'cat > "$t"; chmod 600 "$t"; mv -f "$t" "$f"'
     )
@@ -163,12 +179,17 @@ def _stage_remote_runner(coord_target: str, runner_src: str) -> None:
             clean_target,
             stage_script,
         ],
-        input=runner_src,
+        input=content,
         text=True,
         capture_output=True,
         timeout=15,
         check=True,
     )
+
+
+def _stage_remote_runner(coord_target: str, runner_src: str) -> None:
+    """Atomically stage ``~/.sanctum/run/tb5/omlx_tb5_runner.py`` on ``coord_target`` (0700/0600)."""
+    _stage_remote_run_file(coord_target, "omlx_tb5_runner.py", runner_src)
 
 
 @tb5_app.command("status", help="Inspect live Thunderbolt 5 link, RDMA status, pooled VRAM, and model fit.")
@@ -363,23 +384,26 @@ def _ensure_temp_omlx_settings(peer_host: str, tier: str) -> list[str]:
 def tb5_up(
     model: Annotated[
         str | None,
-        typer.Option("--model", help="HuggingFace model ID or local path (defaults to GLM-5.3-Flash for --engine omlx)."),
+        typer.Option("--model", help="HuggingFace model ID or local path (defaults to GLM-5.3-Flash for sanctum-mlx/omlx)."),
     ] = None,
     engine: Annotated[
-        ClusterEngine,
-        typer.Option("--engine", help="Runtime engine: mlx-lm (default) or omlx (unequal pipeline + Lightning MTP)."),
-    ] = ClusterEngine.MLX_LM,
+        ClusterEngine | None,
+        typer.Option(
+            "--engine",
+            help="Runtime engine: sanctum-mlx (native Rust unequal pipeline + Lightning MTP), omlx (Python rollback), or mlx-lm.",
+        ),
+    ] = None,
     peer: Annotated[str, typer.Option("--peer", help="SSH host alias of TB5 peer Mac.")] = DEFAULT_TB5_PEER_HOST,
     mode: Annotated[ClusterMode | None, typer.Option("--mode", help="pipeline (full 192 GB) or tensor.")] = None,
     backend: Annotated[ClusterBackend | None, typer.Option("--backend", help="ring or jaccl.")] = None,
     port: Annotated[int, typer.Option("--port", help="Local OpenAI server port.")] = DEFAULT_CLUSTER_PORT,
     mtp: Annotated[
         bool,
-        typer.Option("--mtp/--no-mtp", help="Enable Lightning MTP speculative decoding (--engine omlx)."),
+        typer.Option("--mtp/--no-mtp", help="Enable Lightning MTP speculative decoding (--engine sanctum-mlx/omlx)."),
     ] = True,
     mtp_depth: Annotated[
         int,
-        typer.Option("--mtp-depth", help="Lightning MTP draft depth (1-4, --engine omlx)."),
+        typer.Option("--mtp-depth", help="Lightning MTP draft depth (1-4, --engine sanctum-mlx/omlx)."),
     ] = 3,
     memory_guard_tier: Annotated[
         str,
@@ -405,25 +429,28 @@ def tb5_up(
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     peer = _require_valid_peer(peer)
-    resolved_model = model or (DEFAULT_OMLX_MODEL if engine == ClusterEngine.OMLX else None)
+    if engine is None:
+        if model is None or "GLM-5.3" in model or "glm5" in model.lower():
+            engine = ClusterEngine.SANCTUM_MLX
+        else:
+            engine = ClusterEngine.MLX_LM
+    resolved_model = model or (
+        DEFAULT_OMLX_MODEL if engine in (ClusterEngine.SANCTUM_MLX, ClusterEngine.OMLX) else None
+    )
     if not resolved_model:
-        console.print("[red]--model is required for --engine mlx-lm (or pass --engine omlx for default GLM-5.3-Flash).[/]")
+        console.print("[red]--model is required for --engine mlx-lm (or pass --engine sanctum-mlx for default GLM-5.3-Flash).[/]")
         raise typer.Exit(code=int(ExitCode.USER_ERROR))
 
     if not dry_run:
         existing = load_cluster_state()
-        existing_pid = int(existing.get("pid") or 0)
-        if existing.get("active") and existing_pid > 0:
-            try:
-                os.kill(existing_pid, 0)
-                ep = existing.get("endpoint") or f"http://127.0.0.1:{existing.get('port', DEFAULT_CLUSTER_PORT)}/v1"
-                console.print(
-                    f"[yellow]TB5 cluster already active (PID {existing_pid}) at {ep}. "
-                    f"Run `sanctum hive tb5 down` first.[/]"
-                )
-                raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
-            except OSError:
-                pass
+        if is_cluster_process_alive(existing):
+            existing_pid = int(existing.get("pid") or 0)
+            ep = existing.get("endpoint") or f"http://127.0.0.1:{existing.get('port', DEFAULT_CLUSTER_PORT)}/v1"
+            console.print(
+                f"[yellow]TB5 cluster already active (PID {existing_pid}) at {ep}. "
+                f"Run `sanctum hive tb5 down` first.[/]"
+            )
+            raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
         if not ignore_ci:
             hits = detect_active_heavy_builds()
             if hits:
@@ -453,6 +480,22 @@ def tb5_up(
     plan = plan_cluster_sharding(nodes, mode=mode, backend=backend or link.recommended_backend)
     state_dir = Path.home() / ".sanctum" / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
+
+    if engine == ClusterEngine.SANCTUM_MLX:
+        _run_sanctum_mlx_up(
+            model=resolved_model,
+            peer=peer,
+            nodes=nodes,
+            plan=plan,
+            port=port,
+            mtp=mtp,
+            mtp_depth=mtp_depth,
+            park_local_mlx=park_local_mlx,
+            park_all=park_all,
+            dry_run=dry_run,
+            json_output=json_output,
+        )
+        return
 
     if engine == ClusterEngine.OMLX:
         _run_omlx_up(
@@ -524,17 +567,13 @@ def tb5_up(
     try:
         with tb5_cluster_lock():
             existing = load_cluster_state()
-            existing_pid = int(existing.get("pid") or 0)
-            if existing.get("active") and existing_pid > 1:
-                try:
-                    os.kill(existing_pid, 0)
-                    console.print(
-                        f"[yellow]TB5 cluster already active (PID {existing_pid}). "
-                        f"Run `sanctum hive tb5 down` first.[/]"
-                    )
-                    raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
-                except OSError:
-                    pass
+            if is_cluster_process_alive(existing):
+                existing_pid = int(existing.get("pid") or 0)
+                console.print(
+                    f"[yellow]TB5 cluster already active (PID {existing_pid}). "
+                    f"Run `sanctum hive tb5 down` first.[/]"
+                )
+                raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
             loaded_labels = (
                 list_loaded_local_park_labels(include_batch_isolation=park_all) if park_local_mlx else []
             )
@@ -641,6 +680,378 @@ def tb5_up(
     )
 
 
+def _remote_safe_model_expr(model: str) -> str:
+    """Quote ``model`` safely for POSIX SSH execution while preserving ``~/`` expansion."""
+    if model.startswith("~/"):
+        return '"$HOME"/' + shlex.quote(model[2:])
+    if model == "~":
+        return '"$HOME"'
+    return shlex.quote(model)
+
+
+def _run_sanctum_mlx_up(
+    *,
+    model: str,
+    peer: str,
+    nodes: list[Any],
+    plan: Any,
+    port: int,
+    mtp: bool,
+    mtp_depth: int,
+    park_local_mlx: bool,
+    park_all: bool = False,
+    dry_run: bool = False,
+    json_output: bool = False,
+) -> None:
+    """Launch a 2-Mac native Rust ``sanctum-mlx`` unequal pipeline with Lightning MTP."""
+    if port < 1024 or port > 65535:
+        console.print(f"[red]Invalid --port {port} (expected 1024..65535).[/]")
+        raise typer.Exit(code=int(ExitCode.USER_ERROR))
+    clean_mtp_depth = max(1, min(4, int(mtp_depth)))
+
+    splan = plan_sanctum_mlx_pipeline(nodes, model_path=model)
+    coordinator = splan["coordinator"]
+    worker = splan["worker"]
+    ordered = splan["ordered_nodes"]
+    coord_range = str(splan["coord_layer_range"])
+    worker_range = str(splan["worker_layer_range"])
+    ring_hostfile = splan["ring_hostfile"]
+
+    local_bin = resolve_sanctum_mlx_bin(None)
+    peer_bin = resolve_sanctum_mlx_bin(peer)
+    local_hf_path = _sanctum_home() / "run" / "tb5" / "sanctum_mlx_hostfile.json"
+    remote_hf_expr = '"$HOME"/.sanctum/run/tb5/sanctum_mlx_hostfile.json'
+    local_model = str(Path(model).expanduser())
+    remote_model_expr = _remote_safe_model_expr(model)
+
+    coord_target = "127.0.0.1" if coordinator.is_local else validate_tb5_peer_host(coordinator.ssh_target)
+    worker_target = "127.0.0.1" if worker.is_local else validate_tb5_peer_host(worker.ssh_target)
+
+    ssh_keepalive = [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "ServerAliveInterval=5",
+        "-o",
+        "ServerAliveCountMax=2",
+        "--",
+    ]
+
+    if coordinator.is_local:
+        coord_cmd = [
+            local_bin,
+            "--model",
+            local_model,
+            "--layer-range",
+            coord_range,
+            "--distributed-backend",
+            "ring",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--temp",
+            "0.4",
+            "--top-p",
+            "1.0",
+            "--metal-cache-limit-mb",
+            "1024",
+            "--prompt-cache-slots",
+            "2",
+        ]
+        coord_env: dict[str, str] | None = {
+            **os.environ,
+            "MLX_RANK": "0",
+            "MLX_HOSTFILE": str(local_hf_path),
+            "SANCTUM_MLX_LABEL": "tb5",
+            "SANCTUM_MLX_NATIVE_MTP": "1" if mtp else "0",
+            "SANCTUM_MLX_MTP_DEPTH": str(clean_mtp_depth),
+        }
+    else:
+        remote_coord_script = (
+            f"MLX_RANK=0 MLX_HOSTFILE={remote_hf_expr} "
+            f"SANCTUM_MLX_LABEL=tb5 "
+            f"SANCTUM_MLX_NATIVE_MTP={'1' if mtp else '0'} "
+            f"SANCTUM_MLX_MTP_DEPTH={clean_mtp_depth} "
+            f'exec "{peer_bin}" '
+            f"--model {remote_model_expr} "
+            f"--layer-range {shlex.quote(coord_range)} "
+            f"--distributed-backend ring "
+            f"--host 127.0.0.1 --port {int(port)} "
+            f"--temp 0.4 --top-p 1.0 "
+            f"--metal-cache-limit-mb 1024 --prompt-cache-slots 2"
+        )
+        coord_cmd = [*ssh_keepalive, coord_target, remote_coord_script]
+        coord_env = None
+
+    if worker.is_local:
+        worker_cmd = [
+            local_bin,
+            "--model",
+            local_model,
+            "--layer-range",
+            worker_range,
+            "--distributed-backend",
+            "ring",
+            "--metal-cache-limit-mb",
+            "512",
+        ]
+        worker_env: dict[str, str] | None = {
+            **os.environ,
+            "MLX_RANK": "1",
+            "MLX_HOSTFILE": str(local_hf_path),
+            "SANCTUM_MLX_LABEL": "tb5",
+        }
+    else:
+        remote_worker_script = (
+            f"MLX_RANK=1 MLX_HOSTFILE={remote_hf_expr} "
+            f"SANCTUM_MLX_LABEL=tb5 "
+            f'exec "{peer_bin}" '
+            f"--model {remote_model_expr} "
+            f"--layer-range {shlex.quote(worker_range)} "
+            f"--distributed-backend ring "
+            f"--metal-cache-limit-mb 512"
+        )
+        worker_cmd = [*ssh_keepalive, worker_target, remote_worker_script]
+        worker_env = None
+
+    if dry_run:
+        payload = {
+            "ok": True,
+            "dry_run": True,
+            "engine": ClusterEngine.SANCTUM_MLX.value,
+            "model": model,
+            "coordinator": coordinator.name,
+            "worker": worker.name,
+            "ordered_ranks": [n.name for n in ordered],
+            "assignments": splan["assignments"],
+            "ring_hostfile": ring_hostfile,
+            "mtp": mtp,
+            "mtp_depth": clean_mtp_depth if mtp else 0,
+            "local_tunnel_port": port,
+            "plan": plan.to_dict(),
+            "coord_command": coord_cmd,
+            "worker_command": worker_cmd,
+            "park_local_mlx": park_local_mlx,
+        }
+        if json_output:
+            print(json.dumps(payload, indent=2))
+        else:
+            console.print(
+                f"[cyan]Dry-run sanctum-mlx TB5:[/] coordinator={coordinator.name} ({coord_range}) + "
+                f"worker={worker.name} ({worker_range}) · mtp={mtp} (depth={clean_mtp_depth}) "
+                f"→ http://127.0.0.1:{port}/v1"
+            )
+        return
+
+    hostfile_src = json.dumps(ring_hostfile, indent=2) + "\n"
+    _stage_local_run_file("sanctum_mlx_hostfile.json", hostfile_src)
+    _stage_remote_run_file(peer, "sanctum_mlx_hostfile.json", hostfile_src)
+
+    clear_manual_pause()
+    t0 = time.monotonic()
+
+    def _on_sigterm(_signum: int, _frame: Any) -> None:
+        raise SystemExit(143)
+
+    prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+    loaded_labels: list[str] = []
+    parked: list[str] = []
+    coord_proc: subprocess.Popen[Any] | None = None
+    worker_proc: subprocess.Popen[Any] | None = None
+    tunnel_proc: subprocess.Popen[Any] | None = None
+    lease_acquired = False
+    try:
+        with tb5_cluster_lock():
+            existing = load_cluster_state()
+            if is_cluster_process_alive(existing):
+                existing_pid = int(existing.get("pid") or 0)
+                console.print(
+                    f"[yellow]TB5 cluster already active (PID {existing_pid}). "
+                    f"Run `sanctum hive tb5 down` first.[/]"
+                )
+                raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
+            loaded_labels = (
+                list_loaded_local_park_labels(include_batch_isolation=park_all) if park_local_mlx else []
+            )
+            if park_local_mlx:
+                save_cluster_state(
+                    {
+                        "active": True,
+                        "phase": "booting",
+                        "engine": ClusterEngine.SANCTUM_MLX.value,
+                        "pid": os.getpid(),
+                        "peer_host": peer,
+                        "parked_services": loaded_labels,
+                        "started_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+                lease_acquired = True
+            parked = park_local_mlx_services(loaded_labels) if park_local_mlx else []
+            if park_local_mlx:
+                save_cluster_state(
+                    {
+                        "active": True,
+                        "phase": "booting",
+                        "engine": ClusterEngine.SANCTUM_MLX.value,
+                        "pid": os.getpid(),
+                        "peer_host": peer,
+                        "parked_services": parked,
+                        "started_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+        if parked:
+            time.sleep(2.0)
+
+        log_path = Path.home() / ".sanctum" / "logs" / "tb5-cluster.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as log_fh:
+            worker_proc = subprocess.Popen(
+                worker_cmd,
+                env=worker_env,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            coord_proc = subprocess.Popen(
+                coord_cmd,
+                env=coord_env,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        lease_acquired = True
+
+        if not coordinator.is_local:
+            tunnel_cmd = [
+                "ssh",
+                "-N",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ExitOnForwardFailure=yes",
+                "-o",
+                "ServerAliveInterval=5",
+                "-o",
+                "ServerAliveCountMax=2",
+                "-L",
+                f"127.0.0.1:{port}:127.0.0.1:{port}",
+                "--",
+                coord_target,
+            ]
+            tunnel_proc = subprocess.Popen(
+                tunnel_cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+
+        local_endpoint = f"http://127.0.0.1:{port}/v1"
+        endpoint_ready = False
+        deadline = time.monotonic() + 240.0
+        while time.monotonic() < deadline:
+            if coord_proc.poll() is not None or worker_proc.poll() is not None:
+                break
+            if tunnel_proc is not None and tunnel_proc.poll() is not None:
+                break
+            try:
+                r = httpx.get(f"{local_endpoint}/models", timeout=2.0, follow_redirects=False)
+                if r.status_code == 200:
+                    endpoint_ready = True
+                    break
+            except httpx.HTTPError:
+                pass
+            time.sleep(1.5)
+
+        if coord_proc.poll() is not None:
+            raise RuntimeError(f"sanctum-mlx TB5 coordinator exited early (rc={coord_proc.returncode}; see {log_path})")
+        if worker_proc.poll() is not None:
+            raise RuntimeError(f"sanctum-mlx TB5 worker exited early (rc={worker_proc.returncode}; see {log_path})")
+        if tunnel_proc is not None and tunnel_proc.poll() is not None:
+            raise RuntimeError(f"sanctum-mlx TB5 SSH tunnel to :{port} exited early (rc={tunnel_proc.returncode})")
+        if not endpoint_ready:
+            raise RuntimeError(f"sanctum-mlx TB5 endpoint {local_endpoint}/models did not respond 200 within 240s")
+
+        boot_sec = round(time.monotonic() - t0, 2)
+        mtp_info = {"active": bool(mtp), "depth": clean_mtp_depth if mtp else 0, "engine": "sanctum-mlx"}
+        with tb5_cluster_lock():
+            save_cluster_state(
+                {
+                    "active": True,
+                    "phase": "running",
+                    "engine": ClusterEngine.SANCTUM_MLX.value,
+                    "pid": coord_proc.pid,
+                    "worker_pid": worker_proc.pid,
+                    "tunnel_pid": tunnel_proc.pid if tunnel_proc else None,
+                    "coordinator": coordinator.name,
+                    "worker": worker.name,
+                    "remote_port": port,
+                    "port": port,
+                    "endpoint": local_endpoint,
+                    "model": model,
+                    "boot_sec": boot_sec,
+                    "lightning_mtp": mtp_info,
+                    "assignments": splan["assignments"],
+                    "mode": ClusterMode.PIPELINE.value,
+                    "backend": "ring",
+                    "peer_host": peer,
+                    "parked_services": parked,
+                    "started_at": datetime.now(UTC).isoformat(),
+                    "log_path": str(log_path),
+                }
+            )
+    except typer.Exit:
+        raise
+    except BaseException:
+        if lease_acquired:
+            to_wake = parked or loaded_labels
+            with tb5_cluster_lock():
+                save_cluster_state(
+                    {
+                        "active": False,
+                        "engine": ClusterEngine.SANCTUM_MLX.value,
+                        "pid": coord_proc.pid if coord_proc else None,
+                        "worker_pid": worker_proc.pid if worker_proc else None,
+                        "tunnel_pid": tunnel_proc.pid if tunnel_proc else None,
+                        "peer_host": peer,
+                        "parked_services": to_wake,
+                    }
+                )
+            stop_tb5_cluster(unpark_local=bool(to_wake))
+        raise
+    finally:
+        signal.signal(signal.SIGTERM, prev_sigterm)
+
+    out = {
+        "ok": True,
+        "ready": endpoint_ready,
+        "engine": ClusterEngine.SANCTUM_MLX.value,
+        "pid": coord_proc.pid,
+        "worker_pid": worker_proc.pid,
+        "tunnel_pid": tunnel_proc.pid if tunnel_proc else None,
+        "coordinator": coordinator.name,
+        "worker": worker.name,
+        "endpoint": local_endpoint,
+        "model": model,
+        "boot_sec": boot_sec,
+        "lightning_mtp": mtp_info,
+        "assignments": splan["assignments"],
+        "parked_services": parked,
+        "log_path": str(log_path),
+    }
+    if json_output:
+        print(json.dumps(out, indent=2))
+        return
+    console.print(
+        f"[green]✓[/] sanctum-mlx TB5 Cluster LIVE in [bold]{boot_sec}s[/] "
+        f"(coordinator={coordinator.name} [{coord_range}], worker={worker.name} [{worker_range}], "
+        f"MTP={'ON' if mtp else 'OFF'}) → [bold]{local_endpoint}[/] (logs: {log_path})"
+    )
+
+
 def _run_omlx_up(
     *,
     model: str,
@@ -743,17 +1154,13 @@ def _run_omlx_up(
     try:
         with tb5_cluster_lock():
             existing = load_cluster_state()
-            existing_pid = int(existing.get("pid") or 0)
-            if existing.get("active") and existing_pid > 1:
-                try:
-                    os.kill(existing_pid, 0)
-                    console.print(
-                        f"[yellow]TB5 cluster already active (PID {existing_pid}). "
-                        f"Run `sanctum hive tb5 down` first.[/]"
-                    )
-                    raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
-                except OSError:
-                    pass
+            if is_cluster_process_alive(existing):
+                existing_pid = int(existing.get("pid") or 0)
+                console.print(
+                    f"[yellow]TB5 cluster already active (PID {existing_pid}). "
+                    f"Run `sanctum hive tb5 down` first.[/]"
+                )
+                raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
             loaded_labels = (
                 list_loaded_local_park_labels(include_batch_isolation=park_all) if park_local_mlx else []
             )

@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 def test_parse_headline_and_slug() -> None:
     assert extract_linkedin_slug("https://www.linkedin.com/in/Guillaume-VC/") == "guillaume-vc"
-    assert parse_headline("Associé chez Triptyq Capital | Seed") == ("Associé", "Triptyq Capital")
+    assert parse_headline("Associé chez Boreal Capital | Seed") == ("Associé", "Boreal Capital")
     assert parse_headline("CEO @ Boreal AI") == ("CEO", "Boreal AI")
 
 

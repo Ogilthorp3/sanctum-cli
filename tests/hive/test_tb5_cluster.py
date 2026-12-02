@@ -431,3 +431,113 @@ def test_h13_omlx_staging_uses_0700_sanctum_run_never_tmp_and_ssh_double_dash(
     assert 'd="$p/tb5"' in ssh_cmd[dash_idx + 2]
     assert "/tmp" not in ssh_cmd[dash_idx + 2]
     assert stdin_src == "print('runner')\n"
+
+
+def test_sanctum_mlx_pipeline_plan_and_default_dry_run_and_reap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import subprocess as sp
+
+    from sanctum_cli.hive.tb5_cluster import (
+        ClusterBackend,
+        ClusterEngine,
+        ClusterNode,
+        Tb5LinkStatus,
+        plan_sanctum_mlx_pipeline,
+        save_cluster_state,
+        stop_tb5_cluster,
+    )
+
+    monkeypatch.setenv("SANCTUM_HOME", str(tmp_path / ".sanctum"))
+    hub = ClusterNode(
+        name="hub-mini",
+        ssh_target="127.0.0.1",
+        tb5_ip="10.0.5.1",
+        chip="Apple M4 Pro",
+        memory_gb=64,
+        rdma_enabled=False,
+        is_local=True,
+    )
+    peer = ClusterNode(
+        name="mbp",
+        ssh_target="mbp",
+        tb5_ip="10.0.5.2",
+        chip="Apple M4 Max",
+        memory_gb=128,
+        rdma_enabled=False,
+        is_local=False,
+    )
+    splan = plan_sanctum_mlx_pipeline([hub, peer], total_layers=45)
+    assert splan["coordinator"].name == "mbp"
+    assert splan["worker"].name == "hub-mini"
+    assert splan["coord_layer_range"] == "14..45"
+    assert splan["worker_layer_range"] == "0..14"
+    assert splan["ring_hostfile"] == [["10.0.5.2:32323"], ["10.0.5.1:32324"]]
+
+    fake_link = Tb5LinkStatus(
+        bridge_up=True,
+        local_ip="10.0.5.1",
+        peer_ip="10.0.5.2",
+        link_speed_gbps=80,
+        peer_mac_visible=True,
+        rdma_local=False,
+        rdma_peer=False,
+        recommended_backend=ClusterBackend.RING,
+    )
+    monkeypatch.setattr(
+        "sanctum_cli.commands.hive_tb5_cmd.detect_local_tb5",
+        lambda peer_host="mbp": (fake_link, [hub, peer]),
+    )
+
+    runner = CliRunner()
+    # Bare `tb5 up --dry-run --json` defaults to native Rust `sanctum-mlx` + GLM-5.3-Flash-oQ3e-mtp
+    res = runner.invoke(cli_app, ["hive", "tb5", "up", "--dry-run", "--json"])
+    assert res.exit_code == 0, res.output
+    data = json.loads(res.output)
+    assert data["engine"] == ClusterEngine.SANCTUM_MLX.value
+    assert "GLM-5.3-Flash-oQ3e-mtp" in data["model"]
+    assert data["coordinator"] == "mbp"
+    assert data["worker"] == "hub-mini"
+    assert data["ring_hostfile"] == [["10.0.5.2:32323"], ["10.0.5.1:32324"]]
+    assert data["mtp"] is True and data["mtp_depth"] == 3
+    assert data["coord_command"][0] == "ssh"
+    assert "--" in data["coord_command"]
+    assert "--layer-range 14..45" in data["coord_command"][-1]
+    assert "--layer-range" in data["worker_command"]
+    assert "0..14" in data["worker_command"]
+
+    # Non-GLM HF models preserve backward-compatible `mlx-lm` default when --engine is omitted
+    res_qwen = runner.invoke(
+        cli_app,
+        ["hive", "tb5", "up", "--model", "mlx-community/Qwen3-235B-A22B-4bit", "--dry-run", "--json"],
+    )
+    assert res_qwen.exit_code == 0, res_qwen.output
+    assert json.loads(res_qwen.output)["engine"] == ClusterEngine.MLX_LM.value
+
+    # `stop_tb5_cluster` reaps `sanctum-mlx.*--layer-range` locally and on peer_host
+    reaped_local: list[str] = []
+    ssh_calls: list[list[str]] = []
+    monkeypatch.setattr(
+        "sanctum_cli.hive.tb5_cluster._reap_local_pattern",
+        lambda pat, wait_sec=5.0: reaped_local.append(pat),
+    )
+    monkeypatch.setattr(
+        "sanctum_cli.hive.tb5_cluster.subprocess.run",
+        lambda cmd, **_kw: (ssh_calls.append(list(cmd)) or sp.CompletedProcess(cmd, 0, "", "")),
+    )
+    save_cluster_state(
+        {
+            "active": True,
+            "phase": "running",
+            "engine": "sanctum-mlx",
+            "pid": 999991,
+            "worker_pid": 999992,
+            "peer_host": "mbp",
+            "parked_services": [],
+        }
+    )
+    stop_res = stop_tb5_cluster(unpark_local=False)
+    assert stop_res["ok"] is True
+    assert stop_res["engine"] == "sanctum-mlx"
+    assert any("sanctum-mlx.*--layer-range" in p for p in reaped_local)
+    assert any("sanctum-mlx.*--layer-range" in c[-1] for c in ssh_calls if c and c[0] == "ssh")

@@ -77,14 +77,19 @@ def test_parse_mbp_preflight_ready_and_guards() -> None:
     assert asleep.ok is False and asleep.reason == "mbp_not_awake"
 
     # Competing GPU training blocks auto-dock, while idle editor on repo path does not
-    busy = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\npython3 /Users/bert/Projects/council-autoresearch/rl/raft.py\n")
+    busy = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\npython3 /Users/operator/Projects/council-autoresearch/rl/raft.py\n")
     assert busy.ok is False and busy.reason.startswith("mbp_gpu_busy:")
-    editor = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\nvim /Users/bert/Projects/council-autoresearch/README.md\n")
+    editor = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\nvim /Users/operator/Projects/council-autoresearch/README.md\n")
     assert editor.ok is True
 
-    # Our own omlx_tb5_runner is ignored
-    own = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\npython3 /Users/bert/.sanctum/run/tb5/omlx_tb5_runner.py\n")
+    # Our own omlx_tb5_runner and sanctum-mlx --layer-range workers are ignored
+    own = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\npython3 /Users/operator/.sanctum/run/tb5/omlx_tb5_runner.py\n")
     assert own.ok is True
+    own_rust = parse_mbp_preflight(
+        SAMPLE_IDLE_MBP
+        + "\n/Users/operator/.sanctum/bin/sanctum-mlx --model /Users/operator/.omlx/models/GLM-5.3-Flash-oQ3e-mtp --layer-range 14..45\n"
+    )
+    assert own_rust.ok is True
 
     # High wired RAM (>22 GiB) blocks auto-dock
     heavy_ram = parse_mbp_preflight(SAMPLE_IDLE_MBP.replace("276808.", "1800000."))
@@ -317,8 +322,18 @@ def test_heartbeat_cluster_lease_and_strict_loopback_guard(
     # Accepts running phase with live PID
     save_cluster_state({"active": True, "phase": "running", "pid": os.getpid(), "endpoint": "http://127.0.0.1:31337/v1"})
     assert heartbeat_cluster_lease() is True
-    # Dead PID fails closed
+    # Dead PID or dead worker_pid fails closed
     save_cluster_state({"active": True, "phase": "running", "pid": 999999, "endpoint": "http://127.0.0.1:31337/v1"})
+    assert heartbeat_cluster_lease() is False
+    save_cluster_state(
+        {
+            "active": True,
+            "phase": "running",
+            "pid": os.getpid(),
+            "worker_pid": 999998,
+            "endpoint": "http://127.0.0.1:31337/v1",
+        }
+    )
     assert heartbeat_cluster_lease() is False
 
     # Non-loopback, malformed, userinfo, query, fragment, and arbitrary path rejected before network call
