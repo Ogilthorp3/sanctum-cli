@@ -353,3 +353,57 @@ def test_cli_auto_toggles(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
     assert load_autodock_state()["phase"] == "idle"
     set_autodock_enabled(True)
     assert load_autodock_state()["enabled"] is True
+
+
+def test_boot_id_prevents_pid_reuse_and_honors_boot_ready_contract(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from sanctum_cli.hive.tb5_autodock import is_cluster_process_alive
+
+    monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
+
+    # Even if pre-reboot PID equals our own live PID, a mismatched boot_id MUST fail closed!
+    stale_lease = {"active": True, "boot_id": 1000, "pid": os.getpid()}
+    assert is_cluster_process_alive(stale_lease, boot_id=2000) is False
+    assert is_cluster_process_alive(stale_lease, boot_id=1000) is True
+
+    # Write a pre-reboot boot-ready.json (boot_id=1000); current boot is 2000 -> not ready yet!
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "boot-ready.json").write_text(json.dumps({"boot_id": 1000, "ready": True}), encoding="utf-8")
+
+    stops: list[int] = []
+    cluster: dict[str, Any] = dict(stale_lease)
+
+    def _stop() -> dict[str, Any]:
+        stops.append(1)
+        cluster.clear()
+        cluster["active"] = False
+        return {"ok": True}
+
+    ctrl = AutoDockController(
+        debounce_ticks=1,
+        probe_bridge_fn=lambda: (True, True),
+        probe_preflight_fn=lambda: PreflightResult(ok=True, reason="ok", ac_power=True, awake=True),
+        load_cluster_fn=lambda: dict(cluster),
+        stop_cluster_fn=_stop,
+        boot_id_fn=lambda: 2000,
+        uptime_fn=lambda: 120.0,
+    )
+
+    # Tick 1: clears stale pre-reboot lease WITHOUT entering 5m cooldown
+    d1 = ctrl.step(now_mono=10.0, now_epoch=5000.0)
+    assert d1.action == "stopped" and d1.reason == "pre_reboot_lease_cleared"
+    assert d1.phase == "idle"
+    assert load_autodock_state()["cooldown_until_epoch"] == 0.0
+
+    # Tick 2: waits for apple-post-boot.sh to mark boot-ready.json for boot_id=2000
+    d2 = ctrl.step(now_mono=15.0, now_epoch=5005.0)
+    assert d2.action == "defer" and d2.reason == "post_boot_grace"
+
+    # Once apple-post-boot.sh marks boot_id=2000 ready, Auto-Dock proceeds immediately!
+    (state_dir / "boot-ready.json").write_text(json.dumps({"boot_id": 2000, "ready": True}), encoding="utf-8")
+    starts: list[int] = []
+    ctrl._start_cluster = lambda: (starts.append(1) or True, "ok")  # type: ignore[method-assign]
+    d3 = ctrl.step(now_mono=20.0, now_epoch=5010.0)
+    assert d3.action == "started" and len(starts) == 1

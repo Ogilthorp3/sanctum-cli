@@ -53,6 +53,7 @@ __all__ = [
     "Tb5LinkStatus",
     "build_mlx_hostfile",
     "build_omlx_runner_script",
+    "current_boot_id",
     "detect_active_heavy_builds",
     "detect_local_tb5",
     "detect_rdma_status",
@@ -955,6 +956,27 @@ def _atomic_write_0600(path: Path, text: str) -> None:
     tmp.replace(path)
 
 
+_BOOTTIME_SEC_RE = re.compile(r"sec\s*=\s*(\d+)")
+
+
+def current_boot_id() -> int:
+    """Return macOS ``kern.boottime`` epoch seconds to detect stale pre-reboot PIDs."""
+    try:
+        res = subprocess.run(
+            ["/usr/sbin/sysctl", "-n", "kern.boottime"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        m = _BOOTTIME_SEC_RE.search(res.stdout)
+        if m:
+            return int(m.group(1))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return 0
+
+
 def load_cluster_state() -> dict[str, Any]:
     path = tb5_state_path()
     if not path.is_file() or path.is_symlink():
@@ -968,19 +990,28 @@ def load_cluster_state() -> dict[str, Any]:
 
 def save_cluster_state(data: dict[str, Any]) -> Path:
     path = tb5_state_path()
-    _atomic_write_0600(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+    payload = dict(data)
+    if payload.get("active") and "boot_id" not in payload:
+        bid = current_boot_id()
+        if bid > 0:
+            payload["boot_id"] = bid
+    _atomic_write_0600(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
     return path
 
 
 def heartbeat_cluster_lease() -> bool:
     """Refresh tb5-cluster.json heartbeat/mtime ONLY while running and cluster PID is alive.
 
-    Refuses to extend ``phase == 'booting'`` leases and acquires ``tb5_cluster_lock`` so a
-    concurrent ``tb5 down`` can never be overwritten back to ``active: True``.
+    Refuses to extend ``phase == 'booting'`` or pre-reboot leases and acquires ``tb5_cluster_lock``
+    so a concurrent ``tb5 down`` can never be overwritten back to ``active: True``.
     """
     with tb5_cluster_lock():
         state = load_cluster_state()
         if not state.get("active") or state.get("phase") == "booting":
+            return False
+        lease_bid = int(state.get("boot_id") or 0)
+        cur_bid = current_boot_id()
+        if lease_bid > 0 and cur_bid > 0 and lease_bid != cur_bid:
             return False
         pid = int(state.get("pid") or 0)
         if pid <= 1:
@@ -1164,6 +1195,18 @@ def unpark_local_mlx_services(labels: Sequence[str] | None = None) -> list[str]:
                 timeout=10,
                 check=False,
             )
+        # Never `kickstart -k` SIGKILL a daemon that launchd already started at login!
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            already = subprocess.run(
+                ["launchctl", "print", f"{domain}/{lbl}"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if already.returncode == 0 and "state = running" in already.stdout:
+                woken.append(lbl)
+                continue
         boot_rc = -1
         try:
             res = subprocess.run(
@@ -1391,11 +1434,16 @@ def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
         engine = str(state.get("engine") or ClusterEngine.MLX_LM.value)
         pid = int(state.get("pid") or 0)
         tunnel_pid = int(state.get("tunnel_pid") or 0)
+        lease_bid = int(state.get("boot_id") or 0)
+        cur_bid = current_boot_id()
+        same_boot = not (lease_bid > 0 and cur_bid > 0 and lease_bid != cur_bid)
         killed = False
 
-        for target_pid in (tunnel_pid, pid):
-            if _signal_cluster_pid(target_pid):
-                killed = True
+        # Never signal PIDs recorded on a previous macOS boot (guards against PID reuse).
+        if same_boot:
+            for target_pid in (tunnel_pid, pid):
+                if _signal_cluster_pid(target_pid):
+                    killed = True
 
         raw_peer = str(state.get("peer_host") or DEFAULT_TB5_PEER_HOST)
         peer_host: str | None = None

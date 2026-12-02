@@ -38,6 +38,7 @@ from sanctum_cli.hive.tb5_cluster import (
     DEFAULT_TB5_PEER_HOST,
     DEFAULT_TB5_PEER_IP,
     _atomic_write_0600,
+    current_boot_id,
     detect_active_heavy_builds,
     heartbeat_cluster_lease,
     load_cluster_state,
@@ -69,6 +70,7 @@ __all__ = [
     "autodock_state_path",
     "clear_manual_pause",
     "is_cluster_process_alive",
+    "is_host_boot_ready",
     "latch_manual_down",
     "load_autodock_state",
     "parse_mbp_preflight",
@@ -302,20 +304,33 @@ def clear_manual_pause() -> dict[str, Any]:
 
 def system_uptime_sec() -> float:
     """Return local host uptime in seconds (high fallback on non-macOS/failure)."""
-    try:
-        res = subprocess.run(
-            ["/usr/sbin/sysctl", "-n", "kern.boottime"],
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        )
-        m = _BOOTTIME_RE.search(res.stdout)
-        if m:
-            return max(0.0, time.time() - int(m.group(1)))
-    except (OSError, subprocess.SubprocessError, ValueError):
-        pass
+    bid = current_boot_id()
+    if bid > 0:
+        return max(0.0, time.time() - float(bid))
     return POST_BOOT_GRACE_SEC + 1.0
+
+
+def is_host_boot_ready(*, boot_id: int | None = None, uptime_sec: float | None = None) -> bool:
+    """Honor Sanctum's permanent ``boot-ready.json`` contract before parking local seats after reboot.
+
+    Prevents Auto-Dock from parking ``:1337``/``:8008`` at ``t+60s`` while ``apple-post-boot.sh``
+    is still waiting for core listeners to bind (which otherwise causes false Signal pages).
+    """
+    uptime = system_uptime_sec() if uptime_sec is None else uptime_sec
+    if uptime < POST_BOOT_GRACE_SEC:
+        return False
+    marker = _sanctum_root() / "state" / "boot-ready.json"
+    if not marker.is_file() or marker.is_symlink():
+        return True
+    bid = current_boot_id() if boot_id is None else boot_id
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and int(data.get("boot_id") or 0) == bid and data.get("ready") is True:
+            return True
+    except (OSError, json.JSONDecodeError, ValueError):
+        return uptime >= 660.0
+    # Fallback after 11 minutes so a wedged post-boot script never blocks Auto-Dock forever
+    return uptime >= 660.0
 
 
 def probe_bridge_carrier(
@@ -532,8 +547,12 @@ def probe_mbp_preflight(peer_host: str = DEFAULT_TB5_PEER_HOST) -> PreflightResu
         return PreflightResult(ok=False, reason=f"mbp_ssh_error:{exc.__class__.__name__}")
 
 
-def is_cluster_process_alive(cluster_state: dict[str, Any]) -> bool:
+def is_cluster_process_alive(cluster_state: dict[str, Any], *, boot_id: int | None = None) -> bool:
     if not cluster_state.get("active"):
+        return False
+    lease_bid = int(cluster_state.get("boot_id") or 0)
+    cur_bid = current_boot_id() if boot_id is None else boot_id
+    if lease_bid > 0 and cur_bid > 0 and lease_bid != cur_bid:
         return False
     pid = int(cluster_state.get("pid") or 0)
     if pid <= 1:
@@ -712,6 +731,8 @@ class AutoDockController:
         load_state_fn: Callable[[], dict[str, Any]] | None = None,
         save_state_fn: Callable[[dict[str, Any]], Any] | None = None,
         uptime_fn: Callable[[], float] | None = None,
+        boot_id_fn: Callable[[], int] | None = None,
+        boot_ready_fn: Callable[[], bool] | None = None,
         stop_check_fn: Callable[[], bool] | None = None,
     ) -> None:
         self.peer_host = validate_tb5_peer_host(peer_host)
@@ -744,6 +765,10 @@ class AutoDockController:
         self._load_state = load_state_fn or load_autodock_state
         self._save_state = save_state_fn or save_autodock_state
         self._uptime = uptime_fn or system_uptime_sec
+        self._boot_id = boot_id_fn or current_boot_id
+        self._boot_ready = boot_ready_fn or (
+            lambda: is_host_boot_ready(boot_id=self._boot_id(), uptime_sec=self._uptime())
+        )
         self._last_heartbeat_mono: float = 0.0
         self._preflight_defer_until_mono: float = 0.0
         self._last_defer_reason: str = ""
@@ -793,12 +818,19 @@ class AutoDockController:
         if cstate.get("active"):
             # Check physical carrier locally first (no :22 sshd preauth spam while docked)
             carrier_up = self._probe_carrier()
-            alive = self._is_alive(cstate)
+            lease_bid = int(cstate.get("boot_id") or 0)
+            cur_bid = self._boot_id()
+            stale_boot = lease_bid > 0 and cur_bid > 0 and lease_bid != cur_bid
+            alive = False if stale_boot else self._is_alive(cstate)
 
-            # Physical cable pulled or cluster process died -> immediate deadman restore
-            # (even during phase=='booting', never wait 240s after cable pull!)
+            # Physical cable pulled, pre-reboot stale lease, or cluster process died -> deadman restore
             if not carrier_up or not alive:
-                why = "cable_unplugged" if not carrier_up else "cluster_pid_exited"
+                if not carrier_up:
+                    why = "cable_unplugged"
+                elif stale_boot:
+                    why = "pre_reboot_lease_cleared"
+                else:
+                    why = "cluster_pid_exited"
                 self._stop_cluster()
                 state["consecutive_ready"] = 0
                 state["consecutive_fail"] = 0
@@ -806,10 +838,10 @@ class AutoDockController:
                 if not carrier_up:
                     state["paused_until_undock"] = False
                     mutated.add("paused_until_undock")
-                else:
+                elif not stale_boot:
                     state["cooldown_until_epoch"] = epoch + self.cooldown_sec
                     mutated.add("cooldown_until_epoch")
-                state["phase"] = "idle" if not carrier_up else "cooldown"
+                state["phase"] = "idle" if (not carrier_up or stale_boot) else "cooldown"
                 state["last_event"] = "deadman_down"
                 state["last_reason"] = why
                 self._commit_state(orig, state, mutated_controls=mutated)
@@ -891,9 +923,9 @@ class AutoDockController:
             self._commit_state(orig, state)
             return StepDecision(action="cooldown", phase="cooldown", reason=state["last_reason"])
 
-        # Post-boot grace so Auto-Dock doesn't race Yoda/Qui-Gon cold boot right after reboot
-        uptime = self._uptime()
-        if uptime < POST_BOOT_GRACE_SEC:
+        # Wait for post-boot readiness (`boot-ready.json` for THIS boot) so Auto-Dock
+        # never parks :1337/:8008 while `apple-post-boot.sh` is still verifying core ports.
+        if not self._boot_ready():
             state["consecutive_ready"] = 0
             state["phase"] = "waiting_preflight"
             state["last_reason"] = "post_boot_grace"
