@@ -734,9 +734,9 @@ def _run_sanctum_mlx_up(
         "-o",
         "ConnectTimeout=10",
         "-o",
-        "ServerAliveInterval=5",
+        "ServerAliveInterval=15",
         "-o",
-        "ServerAliveCountMax=2",
+        "ServerAliveCountMax=4",
         "--",
     ]
 
@@ -906,16 +906,12 @@ def _run_sanctum_mlx_up(
         if parked:
             time.sleep(2.0)
 
+        ring_port = int(splan.get("ring_base_port") or 32323)
         log_path = Path.home() / ".sanctum" / "logs" / "tb5-cluster.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("a", encoding="utf-8") as log_fh:
-            worker_proc = subprocess.Popen(
-                worker_cmd,
-                env=worker_env,
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+            # 1. Start Rank 0 (coordinator) first: MLX `RingGroup` Rank 0 blocks in
+            #    `accept(127.0.0.1:ring_port)` with no timeout before dialing Rank 1.
             coord_proc = subprocess.Popen(
                 coord_cmd,
                 env=coord_env,
@@ -923,7 +919,62 @@ def _run_sanctum_mlx_up(
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
-        lease_acquired = True
+
+        # Wait until Rank 0's loopback ring listener is bound (via `lsof` — never a
+        # TCP probe, which would consume MLX's single-shot `accept()`).
+        listen_deadline = time.monotonic() + 20.0
+        while time.monotonic() < listen_deadline:
+            if coord_proc.poll() is not None:
+                break
+            probe_listen_cmd = (
+                ["/usr/sbin/lsof", "-nP", f"-iTCP:{ring_port}", "-sTCP:LISTEN"]
+                if coordinator.is_local
+                else [
+                    "ssh",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ConnectTimeout=5",
+                    "--",
+                    coord_target,
+                    f"/usr/sbin/lsof -nP -iTCP:{ring_port} -sTCP:LISTEN",
+                ]
+            )
+            res_listen = subprocess.run(probe_listen_cmd, capture_output=True, text=True, check=False)
+            if res_listen.returncode == 0 and f":{ring_port}" in res_listen.stdout:
+                break
+            time.sleep(0.25)
+
+        # 2. Bridge loopback ring + HTTP ports directly over the 80 Gb/s TB5 kernel
+        #    socket (`10.0.5.x`, `IPQoS=lowdelay` -> `TCP_NODELAY=1`, bypassing any
+        #    `ProxyCommand` `nc` pipe while preserving strict `HostKeyAlias` verification)
+        #    so neither Mac exposes non-loopback ports or hits macOS `socketfilterfw`.
+        def _direct_tb5_ssh_opts(ssh_target: str, tb5_ip: str) -> list[str]:
+            if not tb5_ip or tb5_ip.startswith("127."):
+                return []
+            res_g = subprocess.run(
+                ["ssh", "-G", "--", ssh_target],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res_g.returncode != 0:
+                return []
+            ssh_host = ""
+            for raw_line in res_g.stdout.splitlines():
+                if raw_line.startswith("hostname "):
+                    ssh_host = raw_line.split(" ", 1)[1].strip()
+                    break
+            if not ssh_host:
+                return []
+            return [
+                "-o",
+                "ProxyCommand=none",
+                "-o",
+                f"HostName={tb5_ip}",
+                "-o",
+                f"HostKeyAlias={ssh_host}",
+            ]
 
         if not coordinator.is_local:
             tunnel_cmd = [
@@ -934,20 +985,79 @@ def _run_sanctum_mlx_up(
                 "-o",
                 "ExitOnForwardFailure=yes",
                 "-o",
-                "ServerAliveInterval=5",
+                "IPQoS=lowdelay",
                 "-o",
-                "ServerAliveCountMax=2",
+                "ServerAliveInterval=15",
+                "-o",
+                "ServerAliveCountMax=4",
+                *_direct_tb5_ssh_opts(coord_target, coordinator.tb5_ip),
                 "-L",
                 f"127.0.0.1:{port}:127.0.0.1:{port}",
+                "-L",
+                f"127.0.0.1:{ring_port}:127.0.0.1:{ring_port}",
+                "-R",
+                f"127.0.0.1:{ring_port + 1}:127.0.0.1:{ring_port + 1}",
                 "--",
                 coord_target,
             ]
+        elif not worker.is_local:
+            tunnel_cmd = [
+                "ssh",
+                "-N",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ExitOnForwardFailure=yes",
+                "-o",
+                "IPQoS=lowdelay",
+                "-o",
+                "ServerAliveInterval=15",
+                "-o",
+                "ServerAliveCountMax=4",
+                *_direct_tb5_ssh_opts(worker_target, worker.tb5_ip),
+                "-R",
+                f"127.0.0.1:{ring_port}:127.0.0.1:{ring_port}",
+                "-L",
+                f"127.0.0.1:{ring_port + 1}:127.0.0.1:{ring_port + 1}",
+                "--",
+                worker_target,
+            ]
+        else:
+            tunnel_cmd = []
+
+        if tunnel_cmd:
             tunnel_proc = subprocess.Popen(
                 tunnel_cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
+            local_fwd_port = ring_port if not coordinator.is_local else (ring_port + 1)
+            fwd_deadline = time.monotonic() + 10.0
+            while time.monotonic() < fwd_deadline:
+                if tunnel_proc.poll() is not None:
+                    break
+                res_fwd = subprocess.run(
+                    ["/usr/sbin/lsof", "-nP", f"-iTCP:{local_fwd_port}", "-sTCP:LISTEN"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if res_fwd.returncode == 0 and f":{local_fwd_port}" in res_fwd.stdout:
+                    break
+                time.sleep(0.15)
+
+        # 3. Start Rank 1 (worker): connects `127.0.0.1:ring_port` -> Rank 0 and accepts
+        #    `127.0.0.1:(ring_port + 1)` <- Rank 0 immediately.
+        with log_path.open("a", encoding="utf-8") as log_fh:
+            worker_proc = subprocess.Popen(
+                worker_cmd,
+                env=worker_env,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        lease_acquired = True
 
         local_endpoint = f"http://127.0.0.1:{port}/v1"
         endpoint_ready = False

@@ -463,9 +463,14 @@ def plan_sanctum_mlx_pipeline(
 
     coord_range = f"{split_layer}..{n_layers}"
     worker_range = f"0..{split_layer}"
+    # Bind MLX ring listeners strictly to 127.0.0.1 loopback on both Macs and carry
+    # both ring directions + the HTTP API over the authenticated SSH tunnel anchored
+    # to the 80 Gb/s Thunderbolt 5 peer IP (`10.0.5.x`). This avoids exposing raw
+    # unauthenticated ring ports on the bridge interface and never triggers macOS
+    # Application Firewall (`socketfilterfw`) prompts on rebuilt binaries.
     ring_hostfile = [
-        [f"{coordinator.tb5_ip}:{ring_base_port}"],
-        [f"{worker.tb5_ip}:{ring_base_port + 1}"],
+        [f"127.0.0.1:{ring_base_port}"],
+        [f"127.0.0.1:{ring_base_port + 1}"],
     ]
     return {
         "coordinator": coordinator,
@@ -475,6 +480,7 @@ def plan_sanctum_mlx_pipeline(
         "split_layer": split_layer,
         "coord_layer_range": coord_range,
         "worker_layer_range": worker_range,
+        "ring_base_port": ring_base_port,
         "ring_hostfile": ring_hostfile,
         "assignments": [
             {"node_id": coordinator.name, "rank": 0, "layers": f"[{split_layer}..{n_layers})"},

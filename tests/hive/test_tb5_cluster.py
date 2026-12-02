@@ -472,7 +472,7 @@ def test_sanctum_mlx_pipeline_plan_and_default_dry_run_and_reap(
     assert splan["worker"].name == "hub-mini"
     assert splan["coord_layer_range"] == "14..45"
     assert splan["worker_layer_range"] == "0..14"
-    assert splan["ring_hostfile"] == [["10.0.5.2:32323"], ["10.0.5.1:32324"]]
+    assert splan["ring_hostfile"] == [["127.0.0.1:32323"], ["127.0.0.1:32324"]]
 
     fake_link = Tb5LinkStatus(
         bridge_up=True,
@@ -498,7 +498,7 @@ def test_sanctum_mlx_pipeline_plan_and_default_dry_run_and_reap(
     assert "GLM-5.3-Flash-oQ3e-mtp" in data["model"]
     assert data["coordinator"] == "mbp"
     assert data["worker"] == "hub-mini"
-    assert data["ring_hostfile"] == [["10.0.5.2:32323"], ["10.0.5.1:32324"]]
+    assert data["ring_hostfile"] == [["127.0.0.1:32323"], ["127.0.0.1:32324"]]
     assert data["mtp"] is True and data["mtp_depth"] == 3
     assert data["coord_command"][0] == "ssh"
     assert "--" in data["coord_command"]
