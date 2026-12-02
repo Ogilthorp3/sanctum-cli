@@ -226,7 +226,7 @@ def test_tb5_cli_up_omlx_dry_run_defaults_to_glm53_and_mtp(
     assert data["mtp"] is True
     assert data["mtp_depth"] == 3
     assert "GLM-5.3-Flash-oQ3e-mtp" in data["model"]
-    assert data["local_tunnel_port"] == 1340
+    assert data["local_tunnel_port"] == 31337
     assert any("Jundot/GLM-5.3-Flash-oQ2.5e-mtp" in m["hf_id"] for m in data["plan"]["recommendations"])
 
 
@@ -239,7 +239,7 @@ def test_tb5_up_refuses_when_cluster_pid_already_alive(
     state_file = tmp_path / "state" / "tb5-cluster.json"
     state_file.parent.mkdir(parents=True, exist_ok=True)
     state_file.write_text(
-        json.dumps({"active": True, "pid": os.getpid(), "endpoint": "http://127.0.0.1:1340/v1"}),
+        json.dumps({"active": True, "pid": os.getpid(), "endpoint": "http://127.0.0.1:31337/v1"}),
         encoding="utf-8",
     )
     runner = CliRunner()
@@ -379,9 +379,15 @@ def test_h13_omlx_staging_uses_0700_sanctum_run_never_tmp_and_ssh_double_dash(
     from sanctum_cli.commands import hive_tb5_cmd
 
     monkeypatch.setenv("SANCTUM_HOME", str(tmp_path / ".sanctum"))
+    # Pre-create shared ~/.sanctum/run with 0770 (matching Force Flow socket dir) and prove it is preserved
+    shared_run = tmp_path / ".sanctum" / "run"
+    shared_run.mkdir(parents=True, exist_ok=True)
+    shared_run.chmod(0o770)
+
     local_runner = hive_tb5_cmd._stage_local_runner("#!/usr/bin/env python3\nprint('ok')\n")
-    assert local_runner == tmp_path / ".sanctum" / "run" / "omlx_tb5_runner.py"
+    assert local_runner == tmp_path / ".sanctum" / "run" / "tb5" / "omlx_tb5_runner.py"
     assert "/tmp/" not in str(local_runner)
+    assert stat.S_IMODE(shared_run.stat().st_mode) == 0o770
     assert stat.S_IMODE(local_runner.parent.stat().st_mode) == 0o700
     assert stat.S_IMODE(local_runner.stat().st_mode) == 0o600
 
@@ -412,5 +418,6 @@ def test_h13_omlx_staging_uses_0700_sanctum_run_never_tmp_and_ssh_double_dash(
     dash_idx = ssh_cmd.index("--")
     assert ssh_cmd[dash_idx + 1] == "operator@peer-mac"
     assert "$HOME/.sanctum/run" in ssh_cmd[dash_idx + 2]
+    assert 'd="$p/tb5"' in ssh_cmd[dash_idx + 2]
     assert "/tmp" not in ssh_cmd[dash_idx + 2]
     assert stdin_src == "print('runner')\n"

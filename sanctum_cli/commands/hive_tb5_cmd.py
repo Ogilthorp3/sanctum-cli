@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import signal
 import subprocess
 import time
 from datetime import UTC, datetime
@@ -25,11 +26,23 @@ from rich.panel import Panel
 from rich.table import Table
 
 from sanctum_cli.errors import ExitCode
+from sanctum_cli.hive.tb5_autodock import (
+    AUTODOCK_AGENT_LABEL,
+    DEFAULT_DEBOUNCE_TICKS,
+    DEFAULT_POLL_SEC,
+    clear_manual_pause,
+    latch_manual_down,
+    load_autodock_state,
+    probe_bridge_carrier,
+    probe_mbp_preflight,
+    run_autodock_loop,
+    set_autodock_enabled,
+)
 from sanctum_cli.hive.tb5_cluster import (
-    _LOCAL_MLX_LABELS,
     DEFAULT_CLUSTER_PORT,
     DEFAULT_OMLX_MODEL,
     DEFAULT_TB5_PEER_HOST,
+    DEFAULT_TB5_PEER_IP,
     ClusterBackend,
     ClusterEngine,
     ClusterMode,
@@ -37,6 +50,7 @@ from sanctum_cli.hive.tb5_cluster import (
     build_omlx_runner_script,
     detect_active_heavy_builds,
     detect_local_tb5,
+    list_loaded_local_park_labels,
     load_cluster_state,
     park_local_mlx_services,
     pick_omlx_coordinator,
@@ -46,6 +60,7 @@ from sanctum_cli.hive.tb5_cluster import (
     run_live_tb5_bench,
     save_cluster_state,
     stop_tb5_cluster,
+    tb5_cluster_lock,
     unpark_local_mlx_services,
     validate_tb5_peer_host,
     wait_for_heavy_builds,
@@ -57,6 +72,12 @@ tb5_app = typer.Typer(
     help="Thunderbolt 5 Apple Silicon Cluster Mode (pool 64 GB + 128 GB = 192 GB for giant models).",
     no_args_is_help=True,
 )
+tb5_auto_app = typer.Typer(
+    name="auto",
+    help="Auto-Dock daemon: automatically boot 192 GB TB5 Sovereign Oracle (:31337) when TB5 cable connects.",
+    no_args_is_help=True,
+)
+tb5_app.add_typer(tb5_auto_app, name="auto")
 
 
 def _sanctum_home() -> Path:
@@ -72,12 +93,22 @@ def _require_valid_peer(peer: str) -> str:
 
 
 def _stage_local_runner(runner_src: str) -> Path:
-    """Atomically stage ``omlx_tb5_runner.py`` inside a ``0700`` operator-owned run dir."""
-    run_dir = _sanctum_home() / "run"
+    """Atomically stage ``omlx_tb5_runner.py`` inside a private ``0700`` ``run/tb5`` subdir.
+
+    Never ``chmod`` the parent ``~/.sanctum/run`` directory because shared daemons such as
+    ``sanctum-force-flow`` (UID ``sanctum``) depend on its ``0770`` group permissions.
+    """
+    run_parent = _sanctum_home() / "run"
+    if run_parent.is_symlink():
+        msg = f"refusing symlinked TB5 run parent directory: {run_parent}"
+        raise RuntimeError(msg)
+    run_parent.mkdir(parents=True, exist_ok=True)
+
+    run_dir = run_parent / "tb5"
     if run_dir.is_symlink():
         msg = f"refusing symlinked TB5 run directory: {run_dir}"
         raise RuntimeError(msg)
-    run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    run_dir.mkdir(mode=0o700, exist_ok=True)
     run_dir.chmod(0o700)
 
     local_runner = run_dir / "omlx_tb5_runner.py"
@@ -105,11 +136,14 @@ def _stage_local_runner(runner_src: str) -> Path:
 
 
 def _stage_remote_runner(coord_target: str, runner_src: str) -> None:
-    """Atomically stage ``~/.sanctum/run/omlx_tb5_runner.py`` on ``coord_target`` (0700/0600)."""
+    """Atomically stage ``~/.sanctum/run/tb5/omlx_tb5_runner.py`` on ``coord_target`` (0700/0600)."""
     clean_target = validate_tb5_peer_host(coord_target)
     stage_script = (
         'set -eu; umask 077; '
-        'd="$HOME/.sanctum/run"; '
+        'p="$HOME/.sanctum/run"; '
+        '[ ! -L "$p" ] || exit 1; '
+        'mkdir -p "$p"; '
+        'd="$p/tb5"; '
         '[ ! -L "$d" ] || exit 1; '
         'mkdir -m 700 -p "$d"; chmod 700 "$d"; '
         'f="$d/omlx_tb5_runner.py"; '
@@ -154,6 +188,7 @@ def tb5_status(
         probe_tb5_tcp(peer, link.peer_ip, local_ip=link.local_ip) if (probe_tcp and len(nodes) >= 2) else None
     )
     state = load_cluster_state()
+    autodock = load_autodock_state()
 
     out: dict[str, Any] = {
         "ok": link.bridge_up and len(nodes) >= 2,
@@ -162,6 +197,7 @@ def tb5_status(
         "plan": plan_dict,
         "tcp_probe": tcp_res,
         "cluster_state": state,
+        "autodock": autodock,
     }
     if json_output:
         print(json.dumps(out, indent=2))
@@ -178,12 +214,21 @@ def tb5_status(
         ep = state.get("endpoint") or f"http://127.0.0.1:{state.get('port', DEFAULT_CLUSTER_PORT)}/v1"
         mtp_s = " · MTP=ON" if (state.get("lightning_mtp") or {}).get("active") else ""
         active_line = f"[bold green]RUNNING[/] ({state.get('model')} · engine={eng}{mtp_s} · {ep})"
+    ad_enabled = bool(autodock.get("enabled", True))
+    ad_phase = str(autodock.get("phase") or "idle")
+    ad_reason = str(autodock.get("last_reason") or "")
+    ad_line = (
+        f"[bold green]ON[/] (phase={ad_phase}" + (f" · {ad_reason}" if ad_reason else "") + ")"
+        if ad_enabled
+        else "[dim]OFF[/]"
+    )
     console.print(
         Panel.fit(
             f"Bridge:      {'[green]ACTIVE[/]' if link.bridge_up else '[red]DOWN[/]'} · "
             f"{link.local_ip} <-> {link.peer_ip} · [bold]{link.link_speed_gbps} Gb/s[/]\n"
             f"RDMA/JACCL:  {rdma_str}\n"
-            f"Active Run:  {active_line}",
+            f"Active Run:  {active_line}\n"
+            f"Auto-Dock:   {ad_line}",
             title="Sanctum Thunderbolt 5 Cluster",
             border_style="cyan",
         )
@@ -395,6 +440,11 @@ def tb5_up(
     if len(nodes) < 2:
         console.print(f"[red]Peer {peer!r} unreachable over SSH/TB5.[/]")
         raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
+    if not dry_run and not link.bridge_up:
+        console.print(
+            "[red]Thunderbolt 5 bridge (bridge0) is inactive — refusing cluster launch over Tailscale.[/]"
+        )
+        raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
 
     plan = plan_cluster_sharding(nodes, mode=mode, backend=backend or link.recommended_backend)
     state_dir = Path.home() / ".sanctum" / "state"
@@ -457,43 +507,81 @@ def tb5_up(
         return
 
     hf_path.write_text(json.dumps(hostfile, indent=2) + "\n", encoding="utf-8")
-    if park_local_mlx:
-        # Write pre-park lease BEFORE bootout so Castellan's 2s loop never races to resurrect Yoda.
-        save_cluster_state(
-            {
-                "active": True,
-                "phase": "booting",
-                "engine": engine.value,
-                "pid": os.getpid(),
-                "peer_host": peer,
-                "parked_services": list(_LOCAL_MLX_LABELS),
-                "started_at": datetime.now(UTC).isoformat(),
-            }
-        )
-    parked = park_local_mlx_services() if park_local_mlx else []
-    log_path = Path.home() / ".sanctum" / "logs" / "tb5-cluster.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
+    clear_manual_pause()
 
+    def _on_sigterm(_signum: int, _frame: Any) -> None:
+        raise SystemExit(143)
+
+    prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+    loaded_labels: list[str] = []
+    parked: list[str] = []
+    lease_acquired = False
     try:
+        with tb5_cluster_lock():
+            existing = load_cluster_state()
+            existing_pid = int(existing.get("pid") or 0)
+            if existing.get("active") and existing_pid > 1:
+                try:
+                    os.kill(existing_pid, 0)
+                    console.print(
+                        f"[yellow]TB5 cluster already active (PID {existing_pid}). "
+                        f"Run `sanctum hive tb5 down` first.[/]"
+                    )
+                    raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
+                except OSError:
+                    pass
+            loaded_labels = list_loaded_local_park_labels() if park_local_mlx else []
+            if park_local_mlx:
+                # Write pre-park lease BEFORE bootout (only currently-loaded jobs) so Castellan never races.
+                save_cluster_state(
+                    {
+                        "active": True,
+                        "phase": "booting",
+                        "engine": engine.value,
+                        "pid": os.getpid(),
+                        "peer_host": peer,
+                        "parked_services": loaded_labels,
+                        "started_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+                lease_acquired = True
+            parked = park_local_mlx_services(loaded_labels) if park_local_mlx else []
+            if park_local_mlx:
+                save_cluster_state(
+                    {
+                        "active": True,
+                        "phase": "booting",
+                        "engine": engine.value,
+                        "pid": os.getpid(),
+                        "peer_host": peer,
+                        "parked_services": parked,
+                        "started_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+
+        log_path = Path.home() / ".sanctum" / "logs" / "tb5-cluster.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("a", encoding="utf-8") as log_fh:
             proc = subprocess.Popen(cmd, stdout=log_fh, stderr=subprocess.STDOUT, start_new_session=True)
-        save_cluster_state(
-            {
-                "active": True,
-                "phase": "running",
-                "engine": engine.value,
-                "pid": proc.pid,
-                "model": resolved_model,
-                "mode": plan.mode.value,
-                "backend": plan.backend.value,
-                "port": port,
-                "endpoint": f"http://127.0.0.1:{port}/v1",
-                "peer_host": peer,
-                "parked_services": parked,
-                "started_at": datetime.now(UTC).isoformat(),
-                "log_path": str(log_path),
-            }
-        )
+        with tb5_cluster_lock():
+            save_cluster_state(
+                {
+                    "active": True,
+                    "phase": "running",
+                    "engine": engine.value,
+                    "pid": proc.pid,
+                    "model": resolved_model,
+                    "mode": plan.mode.value,
+                    "backend": plan.backend.value,
+                    "port": port,
+                    "endpoint": f"http://127.0.0.1:{port}/v1",
+                    "peer_host": peer,
+                    "parked_services": parked,
+                    "started_at": datetime.now(UTC).isoformat(),
+                    "log_path": str(log_path),
+                }
+            )
+            lease_acquired = True
         ready = False
         for _ in range(30):
             if proc.poll() is not None:
@@ -506,15 +594,24 @@ def tb5_up(
             except httpx.HTTPError:
                 pass
             time.sleep(2.0)
-        if proc.poll() is not None and parked:
-            save_cluster_state({"active": False, "engine": engine.value, "stopped_at": datetime.now(UTC).isoformat()})
-            unpark_local_mlx_services(parked)
-            parked = []
-    except Exception:
-        save_cluster_state({"active": False, "engine": engine.value, "stopped_at": datetime.now(UTC).isoformat()})
-        if parked:
-            unpark_local_mlx_services(parked)
+        if proc.poll() is not None:
+            with tb5_cluster_lock():
+                save_cluster_state({"active": False, "engine": engine.value, "stopped_at": datetime.now(UTC).isoformat()})
+            if parked:
+                unpark_local_mlx_services(parked)
+                parked = []
+    except typer.Exit:
         raise
+    except BaseException:
+        if lease_acquired:
+            with tb5_cluster_lock():
+                save_cluster_state({"active": False, "engine": engine.value, "stopped_at": datetime.now(UTC).isoformat()})
+            to_wake = parked or loaded_labels
+            if to_wake:
+                unpark_local_mlx_services(to_wake)
+        raise
+    finally:
+        signal.signal(signal.SIGTERM, prev_sigterm)
 
     out = {
         "ok": proc.poll() is None,
@@ -570,8 +667,8 @@ def _run_omlx_up(
         memory_guard_tier=memory_guard_tier,
         local_node_ssh_from_coord=local_node.name,
     )
-    local_runner_path = _sanctum_home() / "run" / "omlx_tb5_runner.py"
-    remote_runner = "$HOME/.sanctum/run/omlx_tb5_runner.py"
+    local_runner_path = _sanctum_home() / "run" / "tb5" / "omlx_tb5_runner.py"
+    remote_runner = "$HOME/.sanctum/run/tb5/omlx_tb5_runner.py"
     coord_py = py_map[coordinator.name]
     coord_target = "127.0.0.1" if coordinator.is_local else validate_tb5_peer_host(coordinator.ssh_target)
     launch_cmd = (
@@ -583,6 +680,10 @@ def _run_omlx_up(
             "BatchMode=yes",
             "-o",
             "ConnectTimeout=10",
+            "-o",
+            "ServerAliveInterval=5",
+            "-o",
+            "ServerAliveCountMax=2",
             "--",
             coord_target,
             f'{shlex.quote(coord_py)} -u "{remote_runner}"',
@@ -618,34 +719,72 @@ def _run_omlx_up(
     if not coordinator.is_local:
         _stage_remote_runner(coord_target, runner_src)
 
-    if park_local_mlx:
-        # Write pre-park lease BEFORE bootout so Castellan's 2s loop never races to resurrect Yoda.
-        save_cluster_state(
-            {
-                "active": True,
-                "phase": "booting",
-                "engine": ClusterEngine.OMLX.value,
-                "pid": os.getpid(),
-                "peer_host": peer,
-                "parked_services": list(_LOCAL_MLX_LABELS),
-                "started_at": datetime.now(UTC).isoformat(),
-            }
-        )
-    parked = park_local_mlx_services() if park_local_mlx else []
-    if parked:
-        time.sleep(2.0)
+    clear_manual_pause()
 
-    managed_settings = _ensure_temp_omlx_settings(peer, memory_guard_tier)
-    log_path = Path.home() / ".sanctum" / "logs" / "tb5-cluster.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_offset = log_path.stat().st_size if log_path.exists() else 0
+    def _on_sigterm(_signum: int, _frame: Any) -> None:
+        raise SystemExit(143)
 
+    prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+    loaded_labels: list[str] = []
+    parked: list[str] = []
+    managed_settings: list[str] = []
     proc: subprocess.Popen[Any] | None = None
     tunnel_proc: subprocess.Popen[Any] | None = None
     ready_payload: dict[str, Any] | None = None
+    lease_acquired = False
     try:
+        with tb5_cluster_lock():
+            existing = load_cluster_state()
+            existing_pid = int(existing.get("pid") or 0)
+            if existing.get("active") and existing_pid > 1:
+                try:
+                    os.kill(existing_pid, 0)
+                    console.print(
+                        f"[yellow]TB5 cluster already active (PID {existing_pid}). "
+                        f"Run `sanctum hive tb5 down` first.[/]"
+                    )
+                    raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
+                except OSError:
+                    pass
+            loaded_labels = list_loaded_local_park_labels() if park_local_mlx else []
+            if park_local_mlx:
+                # Write pre-park lease BEFORE bootout (only currently-loaded jobs) so Castellan never races.
+                save_cluster_state(
+                    {
+                        "active": True,
+                        "phase": "booting",
+                        "engine": ClusterEngine.OMLX.value,
+                        "pid": os.getpid(),
+                        "peer_host": peer,
+                        "parked_services": loaded_labels,
+                        "started_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+                lease_acquired = True
+            parked = park_local_mlx_services(loaded_labels) if park_local_mlx else []
+            if park_local_mlx:
+                save_cluster_state(
+                    {
+                        "active": True,
+                        "phase": "booting",
+                        "engine": ClusterEngine.OMLX.value,
+                        "pid": os.getpid(),
+                        "peer_host": peer,
+                        "parked_services": parked,
+                        "started_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+        if parked:
+            time.sleep(2.0)
+
+        managed_settings = _ensure_temp_omlx_settings(peer, memory_guard_tier)
+        log_path = Path.home() / ".sanctum" / "logs" / "tb5-cluster.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_offset = log_path.stat().st_size if log_path.exists() else 0
+
         with log_path.open("a", encoding="utf-8") as log_fh:
             proc = subprocess.Popen(launch_cmd, stdout=log_fh, stderr=subprocess.STDOUT, start_new_session=True)
+        lease_acquired = True
 
         # Wait up to 240s for OMLX_TB5_READY:<json>
         deadline = time.monotonic() + 240.0
@@ -675,7 +814,9 @@ def _run_omlx_up(
                 "-o",
                 "ExitOnForwardFailure=yes",
                 "-o",
-                "ServerAliveInterval=15",
+                "ServerAliveInterval=5",
+                "-o",
+                "ServerAliveCountMax=2",
                 "-L",
                 f"127.0.0.1:{port}:127.0.0.1:{remote_port}",
                 "--",
@@ -694,8 +835,10 @@ def _run_omlx_up(
 
         endpoint_ready = False
         for _ in range(15):
+            if tunnel_proc is not None and tunnel_proc.poll() is not None:
+                break
             try:
-                r = httpx.get(f"{local_endpoint}/models", timeout=2.0)
+                r = httpx.get(f"{local_endpoint}/models", timeout=2.0, follow_redirects=False)
                 if r.status_code == 200:
                     endpoint_ready = True
                     break
@@ -703,44 +846,58 @@ def _run_omlx_up(
                 pass
             time.sleep(0.5)
 
-        save_cluster_state(
-            {
-                "active": True,
-                "engine": ClusterEngine.OMLX.value,
-                "pid": proc.pid,
-                "tunnel_pid": tunnel_proc.pid if tunnel_proc else None,
-                "coordinator": coordinator.name,
-                "remote_port": remote_port,
-                "port": port,
-                "endpoint": local_endpoint,
-                "model": ready_payload.get("model") or model,
-                "deployment_id": ready_payload.get("deployment_id"),
-                "boot_sec": ready_payload.get("boot_sec"),
-                "lightning_mtp": ready_payload.get("lightning_mtp"),
-                "assignments": ready_payload.get("assignments"),
-                "mode": plan.mode.value,
-                "backend": plan.backend.value,
-                "peer_host": peer,
-                "parked_services": parked,
-                "omlx_temp_settings_hosts": managed_settings,
-                "started_at": datetime.now(UTC).isoformat(),
-                "log_path": str(log_path),
-            }
-        )
-    except Exception:
-        save_cluster_state(
-            {
-                "active": False,
-                "engine": ClusterEngine.OMLX.value,
-                "pid": proc.pid if proc else None,
-                "tunnel_pid": tunnel_proc.pid if tunnel_proc else None,
-                "peer_host": peer,
-                "parked_services": parked,
-                "omlx_temp_settings_hosts": managed_settings,
-            }
-        )
-        stop_tb5_cluster(unpark_local=bool(parked))
+        if tunnel_proc is not None and tunnel_proc.poll() is not None:
+            raise RuntimeError(f"oMLX TB5 SSH tunnel to :{port} exited early (rc={tunnel_proc.returncode})")
+        if not endpoint_ready:
+            raise RuntimeError(f"oMLX TB5 endpoint {local_endpoint}/models did not respond 200")
+
+        with tb5_cluster_lock():
+            save_cluster_state(
+                {
+                    "active": True,
+                    "phase": "running",
+                    "engine": ClusterEngine.OMLX.value,
+                    "pid": proc.pid,
+                    "tunnel_pid": tunnel_proc.pid if tunnel_proc else None,
+                    "coordinator": coordinator.name,
+                    "remote_port": remote_port,
+                    "port": port,
+                    "endpoint": local_endpoint,
+                    "model": ready_payload.get("model") or model,
+                    "deployment_id": ready_payload.get("deployment_id"),
+                    "boot_sec": ready_payload.get("boot_sec"),
+                    "lightning_mtp": ready_payload.get("lightning_mtp"),
+                    "assignments": ready_payload.get("assignments"),
+                    "mode": plan.mode.value,
+                    "backend": plan.backend.value,
+                    "peer_host": peer,
+                    "parked_services": parked,
+                    "omlx_temp_settings_hosts": managed_settings,
+                    "started_at": datetime.now(UTC).isoformat(),
+                    "log_path": str(log_path),
+                }
+            )
+    except typer.Exit:
         raise
+    except BaseException:
+        if lease_acquired:
+            to_wake = parked or loaded_labels
+            with tb5_cluster_lock():
+                save_cluster_state(
+                    {
+                        "active": False,
+                        "engine": ClusterEngine.OMLX.value,
+                        "pid": proc.pid if proc else None,
+                        "tunnel_pid": tunnel_proc.pid if tunnel_proc else None,
+                        "peer_host": peer,
+                        "parked_services": to_wake,
+                        "omlx_temp_settings_hosts": managed_settings,
+                    }
+                )
+            stop_tb5_cluster(unpark_local=bool(to_wake))
+        raise
+    finally:
+        signal.signal(signal.SIGTERM, prev_sigterm)
 
     out = {
         "ok": True,
@@ -770,11 +927,164 @@ def _run_omlx_up(
 
 @tb5_app.command("down", help="Stop the Thunderbolt 5 cluster cleanly and wake parked local Yoda MLX.")
 def tb5_down(
+    from_autodock: Annotated[bool, typer.Option("--from-autodock", hidden=True)] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
+    # Latch manual-down pause BEFORE stopping so a concurrent Auto-Dock tick never races to reboot.
+    if not from_autodock:
+        latch_manual_down()
     res = stop_tb5_cluster(unpark_local=True)
     if json_output:
         print(json.dumps(res, indent=2))
         return
     woken = ", ".join(res.get("woken_services") or []) or "none needed"
     console.print(f"[green]✓[/] TB5 cluster stopped · woken local services: [bold]{woken}[/]")
+
+
+def _kick_autodock_launchagent(enable: bool) -> str:
+    plist = Path.home() / "Library" / "LaunchAgents" / f"{AUTODOCK_AGENT_LABEL}.plist"
+    if not plist.is_file():
+        return "plist_not_installed"
+    domain = f"gui/{os.getuid()}"
+    if enable:
+        boot = subprocess.run(
+            ["launchctl", "bootstrap", domain, str(plist)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if boot.returncode != 0:
+            subprocess.run(
+                ["launchctl", "kickstart", "-k", f"{domain}/{AUTODOCK_AGENT_LABEL}"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        return "loaded"
+    subprocess.run(
+        ["launchctl", "bootout", f"{domain}/{AUTODOCK_AGENT_LABEL}"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    return "unloaded"
+
+
+@tb5_auto_app.command("on", help="Enable TB5 Auto-Dock (boot 320B on cable plug-in + AC power + GPU idle).")
+def tb5_auto_on(
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    state = set_autodock_enabled(True)
+    agent = _kick_autodock_launchagent(True)
+    payload = {"ok": True, "enabled": True, "launchagent": agent, "state": state}
+    if json_output:
+        print(json.dumps(payload, indent=2))
+        return
+    console.print(f"[bold green]✓[/] TB5 Auto-Dock [bold]ON[/] (launchagent={agent}, port=:{DEFAULT_CLUSTER_PORT})")
+
+
+@tb5_auto_app.command("off", help="Disable TB5 Auto-Dock (persists across reboots).")
+def tb5_auto_off(
+    stop: Annotated[bool, typer.Option("--stop", help="Also stop any currently running TB5 cluster.")] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    state = set_autodock_enabled(False)
+    agent = _kick_autodock_launchagent(False)
+    stopped: dict[str, Any] | None = None
+    if stop:
+        stopped = stop_tb5_cluster(unpark_local=True)
+    payload = {"ok": True, "enabled": False, "launchagent": agent, "stopped": stopped, "state": state}
+    if json_output:
+        print(json.dumps(payload, indent=2))
+        return
+    console.print(f"[yellow]✓[/] TB5 Auto-Dock [bold]OFF[/] (launchagent={agent})")
+
+
+@tb5_auto_app.command("resume", help="Clear manual-down pause latch and cooldown so Auto-Dock can engage now.")
+def tb5_auto_resume(
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    state = clear_manual_pause()
+    payload = {"ok": True, "state": state}
+    if json_output:
+        print(json.dumps(payload, indent=2))
+        return
+    console.print("[green]✓[/] TB5 Auto-Dock pause latch cleared.")
+
+
+@tb5_auto_app.command("status", help="Inspect TB5 Auto-Dock daemon state, bridge carrier, and MBP preflight.")
+def tb5_auto_status(
+    peer: Annotated[str, typer.Option("--peer", help="SSH host alias of TB5 peer Mac.")] = DEFAULT_TB5_PEER_HOST,
+    peer_ip: Annotated[str, typer.Option("--peer-ip", help="TB5 IP of peer Mac.")] = DEFAULT_TB5_PEER_IP,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    peer = _require_valid_peer(peer)
+    ad = load_autodock_state()
+    cstate = load_cluster_state()
+    carrier_up, peer_ping = probe_bridge_carrier(peer_ip=peer_ip)
+    pre = probe_mbp_preflight(peer_host=peer) if (carrier_up and peer_ping) else None
+    payload = {
+        "autodock": ad,
+        "cluster_state": cstate,
+        "bridge_carrier": carrier_up,
+        "peer_ping": peer_ping,
+        "mbp_preflight": (
+            {
+                "ok": pre.ok,
+                "reason": pre.reason,
+                "ac_power": pre.ac_power,
+                "awake": pre.awake,
+                "wired_gib": pre.wired_gib,
+                "avail_gib": pre.avail_gib,
+                "busy_proc": pre.busy_proc,
+            }
+            if pre is not None
+            else None
+        ),
+    }
+    if json_output:
+        print(json.dumps(payload, indent=2))
+        return
+    pre_str = (
+        f"[green]READY[/] (AC={pre.ac_power}, awake={pre.awake}, wired={pre.wired_gib} GiB, avail={pre.avail_gib} GiB)"
+        if (pre and pre.ok)
+        else (f"[yellow]{pre.reason}[/]" if pre else "[dim]not probed (link down)[/]")
+    )
+    console.print(
+        Panel.fit(
+            f"Enabled:     {'[bold green]ON[/]' if ad.get('enabled', True) else '[dim]OFF[/]'}\n"
+            f"Phase:       [bold]{ad.get('phase')}[/] ({ad.get('last_reason') or 'idle'})\n"
+            f"Paused:      {ad.get('paused_until_undock', False)}\n"
+            f"Bridge:      carrier={carrier_up} · tcp({peer_ip}:22)={peer_ping}\n"
+            f"MBP Check:   {pre_str}\n"
+            f"Cluster:     {'ACTIVE ' + str(cstate.get('endpoint')) if cstate.get('active') else 'idle'}",
+            title="Sanctum TB5 Auto-Dock",
+            border_style="cyan",
+        )
+    )
+
+
+@tb5_auto_app.command("run", help="Run the TB5 Auto-Dock daemon loop (invoked by haus.sanctum.tb5-autodock).")
+def tb5_auto_run(
+    peer: Annotated[str, typer.Option("--peer", help="SSH host alias of TB5 peer Mac.")] = DEFAULT_TB5_PEER_HOST,
+    peer_ip: Annotated[str, typer.Option("--peer-ip", help="TB5 IP of peer Mac.")] = DEFAULT_TB5_PEER_IP,
+    port: Annotated[int, typer.Option("--port", help="Loopback port for Sovereign Oracle.")] = DEFAULT_CLUSTER_PORT,
+    poll_sec: Annotated[float, typer.Option("--poll-sec", help="Poll interval seconds.")] = DEFAULT_POLL_SEC,
+    debounce_ticks: Annotated[
+        int, typer.Option("--debounce-ticks", help="Consecutive ready ticks before launch.")
+    ] = DEFAULT_DEBOUNCE_TICKS,
+    once: Annotated[bool, typer.Option("--once", help="Run a single state-machine tick and exit.")] = False,
+) -> None:
+    peer = _require_valid_peer(peer)
+    rc = run_autodock_loop(
+        peer_host=peer,
+        peer_ip=peer_ip,
+        port=port,
+        poll_sec=poll_sec,
+        debounce_ticks=debounce_ticks,
+        once=once,
+    )
+    raise typer.Exit(code=rc)

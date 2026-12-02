@@ -19,6 +19,7 @@ Pure, testable orchestration over injected seams plus live macOS TB5 discovery:
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import re
@@ -55,6 +56,8 @@ __all__ = [
     "detect_active_heavy_builds",
     "detect_local_tb5",
     "detect_rdma_status",
+    "heartbeat_cluster_lease",
+    "list_loaded_local_park_labels",
     "load_cluster_state",
     "park_local_mlx_services",
     "pick_omlx_coordinator",
@@ -65,6 +68,7 @@ __all__ = [
     "run_live_tb5_bench",
     "save_cluster_state",
     "stop_tb5_cluster",
+    "tb5_cluster_lock",
     "tb5_state_path",
     "unpark_local_mlx_services",
     "validate_tb5_peer_host",
@@ -74,7 +78,7 @@ __all__ = [
 DEFAULT_TB5_LOCAL_IP = "10.0.5.1"
 DEFAULT_TB5_PEER_IP = "10.0.5.2"
 DEFAULT_TB5_PEER_HOST = "mbp"
-DEFAULT_CLUSTER_PORT = 1340
+DEFAULT_CLUSTER_PORT = 31337
 DEFAULT_OMLX_MODEL = "~/.omlx/models/GLM-5.3-Flash-oQ3e-mtp"
 _DEFAULT_USABLE_FRACTION = 0.80
 _OS_RESERVE_GB = 4
@@ -102,6 +106,7 @@ def validate_tb5_peer_host(host: str) -> str:
     return cleaned
 _LOCAL_MLX_LABELS: tuple[str, ...] = (
     "haus.sanctum.mlx",
+    "haus.sanctum.omlx-quigon",
     "haus.sanctum.mlx-coder",
     "haus.sanctum.tts",
     "haus.sanctum.laya",
@@ -559,6 +564,8 @@ def _handle_sig(_signum, _frame):
     stopping = True
 signal.signal(signal.SIGTERM, _handle_sig)
 signal.signal(signal.SIGINT, _handle_sig)
+if hasattr(signal, "SIGHUP"):
+    signal.signal(signal.SIGHUP, _handle_sig)
 
 t0 = time.perf_counter()
 try:
@@ -900,9 +907,57 @@ def tb5_state_path() -> Path:
     return root / "state" / "tb5-cluster.json"
 
 
+def tb5_cluster_lock_path() -> Path:
+    root = Path(os.environ.get("SANCTUM_HOME", str(Path.home() / ".sanctum")))
+    return root / "state" / "tb5-cluster.lock"
+
+
+@contextlib.contextmanager
+def tb5_cluster_lock():
+    """Serialize TB5 cluster state transitions across CLI, Auto-Dock, and heartbeats."""
+    lock_path = tb5_cluster_lock_path()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    if lock_path.is_symlink():
+        msg = f"refusing symlinked TB5 lock file: {lock_path}"
+        raise RuntimeError(msg)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _atomic_write_0600(path: Path, text: str) -> None:
+    """Write ``text`` atomically with mode 0600 and O_NOFOLLOW (never exposes 0644 window)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        msg = f"refusing symlinked state target: {path}"
+        raise RuntimeError(msg)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        data = text.encode("utf-8")
+        view = memoryview(data)
+        written = 0
+        while written < len(view):
+            written += os.write(fd, view[written:])
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        tmp.unlink(missing_ok=True)
+        raise
+    os.close(fd)
+    tmp.replace(path)
+
+
 def load_cluster_state() -> dict[str, Any]:
     path = tb5_state_path()
-    if not path.is_file():
+    if not path.is_file() or path.is_symlink():
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -913,12 +968,36 @@ def load_cluster_state() -> dict[str, Any]:
 
 def save_cluster_state(data: dict[str, Any]) -> Path:
     path = tb5_state_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    tmp.chmod(0o600)
-    tmp.replace(path)
+    _atomic_write_0600(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
     return path
+
+
+def heartbeat_cluster_lease() -> bool:
+    """Refresh tb5-cluster.json heartbeat/mtime ONLY while running and cluster PID is alive.
+
+    Refuses to extend ``phase == 'booting'`` leases and acquires ``tb5_cluster_lock`` so a
+    concurrent ``tb5 down`` can never be overwritten back to ``active: True``.
+    """
+    with tb5_cluster_lock():
+        state = load_cluster_state()
+        if not state.get("active") or state.get("phase") == "booting":
+            return False
+        pid = int(state.get("pid") or 0)
+        if pid <= 1:
+            return False
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        tunnel_pid = int(state.get("tunnel_pid") or 0)
+        if tunnel_pid > 1:
+            try:
+                os.kill(tunnel_pid, 0)
+            except OSError:
+                return False
+        state["heartbeat_at"] = datetime.now(UTC).isoformat()
+        save_cluster_state(state)
+        return True
 
 
 def _launchd_domain() -> str:
@@ -996,6 +1075,33 @@ def _discover_local_park_labels(
     return resolved
 
 
+def list_loaded_local_park_labels(
+    base_labels: Sequence[str] = _LOCAL_MLX_LABELS,
+    *,
+    agents_dir: Path | None = None,
+) -> list[str]:
+    """Return only currently-loaded local park labels (never records retired/unloaded plists)."""
+    la_dir = agents_dir or (Path.home() / "Library" / "LaunchAgents")
+    domain = _launchd_domain()
+    loaded: list[str] = []
+    for lbl in _discover_local_park_labels(base_labels, agents_dir=la_dir):
+        if not (la_dir / f"{lbl}.plist").is_file():
+            continue
+        try:
+            chk = subprocess.run(
+                ["launchctl", "print", f"{domain}/{lbl}"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if chk.returncode == 0:
+                loaded.append(lbl)
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return loaded
+
+
 def park_local_mlx_services(
     labels: Sequence[str] | None = None,
     *,
@@ -1050,6 +1156,14 @@ def unpark_local_mlx_services(labels: Sequence[str] | None = None) -> list[str]:
         plist = Path.home() / "Library" / "LaunchAgents" / f"{lbl}.plist"
         if not plist.is_file():
             continue
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(
+                ["launchctl", "enable", f"{domain}/{lbl}"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
         boot_rc = -1
         try:
             res = subprocess.run(
@@ -1063,16 +1177,21 @@ def unpark_local_mlx_services(labels: Sequence[str] | None = None) -> list[str]:
         except (OSError, subprocess.SubprocessError):
             pass
         # Only kickstart if already bootstrapped (bootstrap starts RunAtLoad=true daemons).
+        kick_rc = -1
         if boot_rc != 0:
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                subprocess.run(
+            try:
+                kres = subprocess.run(
                     ["launchctl", "kickstart", "-k", f"{domain}/{lbl}"],
                     capture_output=True,
                     text=True,
                     timeout=20,
                     check=False,
                 )
-        woken.append(lbl)
+                kick_rc = kres.returncode
+            except (OSError, subprocess.SubprocessError):
+                pass
+        if boot_rc == 0 or kick_rc == 0:
+            woken.append(lbl)
     return woken
 
 
@@ -1197,6 +1316,24 @@ if rank == 0:
                 )
 
 
+def _reap_local_pattern(pattern: str, *, wait_sec: float = 5.0) -> None:
+    """SIGTERM matching local workers and wait up to ``wait_sec`` (SIGKILL fallback) so Metal RAM frees."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(["pkill", "-TERM", "-f", pattern], capture_output=True, timeout=5, check=False)
+    deadline = time.monotonic() + max(0.0, wait_sec)
+    while time.monotonic() < deadline:
+        try:
+            chk = subprocess.run(["pgrep", "-f", pattern], capture_output=True, timeout=3, check=False)
+            if chk.returncode != 0:
+                return
+        except (OSError, subprocess.SubprocessError):
+            return
+        time.sleep(0.25)
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(["pkill", "-KILL", "-f", pattern], capture_output=True, timeout=5, check=False)
+    time.sleep(0.3)
+
+
 def _restore_omlx_settings(peer_host: str | None, state: dict[str, Any]) -> None:
     """Restore or remove any temporary ~/.omlx/settings.json created for oMLX cluster runs."""
     managed = state.get("omlx_temp_settings_hosts")
@@ -1206,107 +1343,135 @@ def _restore_omlx_settings(peer_host: str | None, state: dict[str, Any]) -> None
         local_cfg = Path.home() / ".omlx" / "settings.json"
         local_cfg.unlink(missing_ok=True)
     if peer_host and "peer" in managed:
-        clean_peer = validate_tb5_peer_host(peer_host)
-        subprocess.run(
-            [
-                "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=5",
-                "--",
-                clean_peer,
-                'rm -f "$HOME/.omlx/settings.json"',
-            ],
-            capture_output=True,
-            check=False,
-        )
+        with contextlib.suppress(ValueError, OSError, subprocess.SubprocessError):
+            clean_peer = validate_tb5_peer_host(peer_host)
+            subprocess.run(
+                [
+                    "ssh",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ConnectTimeout=3",
+                    "-o",
+                    "ServerAliveInterval=2",
+                    "-o",
+                    "ServerAliveCountMax=1",
+                    "--",
+                    clean_peer,
+                    'rm -f "$HOME/.omlx/settings.json"',
+                ],
+                capture_output=True,
+                timeout=8,
+                check=False,
+            )
+
+
+def _signal_cluster_pid(target_pid: int) -> bool:
+    """Safely SIGTERM a recorded cluster PID without killing a shared caller process group."""
+    if target_pid <= 1 or target_pid == os.getpid():
+        return False
+    try:
+        pgid = os.getpgid(target_pid)
+        if pgid == target_pid and pgid != os.getpgrp():
+            os.killpg(pgid, signal.SIGTERM)
+            return True
+    except OSError:
+        pass
+    try:
+        os.kill(target_pid, signal.SIGTERM)
+        return True
+    except OSError:
+        return False
 
 
 def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
     """Terminate any running TB5 cluster ranks cleanly and wake parked local MLX services."""
-    state = load_cluster_state()
-    engine = str(state.get("engine") or ClusterEngine.MLX_LM.value)
-    pid = int(state.get("pid") or 0)
-    tunnel_pid = int(state.get("tunnel_pid") or 0)
-    killed = False
+    with tb5_cluster_lock():
+        state = load_cluster_state()
+        engine = str(state.get("engine") or ClusterEngine.MLX_LM.value)
+        pid = int(state.get("pid") or 0)
+        tunnel_pid = int(state.get("tunnel_pid") or 0)
+        killed = False
 
-    for target_pid in (tunnel_pid, pid):
-        if target_pid <= 0:
-            continue
-        try:
-            os.killpg(os.getpgid(target_pid), signal.SIGTERM)
-            killed = True
-        except OSError:
-            try:
-                os.kill(target_pid, signal.SIGTERM)
+        for target_pid in (tunnel_pid, pid):
+            if _signal_cluster_pid(target_pid):
                 killed = True
-            except OSError:
-                pass
 
-    peer_host = validate_tb5_peer_host(str(state.get("peer_host") or DEFAULT_TB5_PEER_HOST))
-    port = int(state.get("port") or DEFAULT_CLUSTER_PORT)
+        raw_peer = str(state.get("peer_host") or DEFAULT_TB5_PEER_HOST)
+        peer_host: str | None = None
+        with contextlib.suppress(ValueError):
+            peer_host = validate_tb5_peer_host(raw_peer)
+        port = int(state.get("port") or DEFAULT_CLUSTER_PORT)
 
-    if engine == ClusterEngine.OMLX.value:
-        # Allow supervisor SIGTERM handler to stop both ranks cleanly before any hard cleanup
-        time.sleep(2.0)
-        subprocess.run(["pkill", "-f", "omlx\\.cluster\\.inference_worker"], capture_output=True, check=False)
-        subprocess.run(
-            [
-                "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=5",
-                "--",
-                peer_host,
-                "pkill -f 'omlx_tb5_runner\\.py' || true; pkill -f 'omlx\\.cluster\\.inference_worker' || true",
-            ],
-            capture_output=True,
-            check=False,
-        )
-        _restore_omlx_settings(peer_host, state)
-    else:
-        subprocess.run(
-            ["pkill", "-f", f"mlx_lm\\.server.*--port {port}"],
-            capture_output=True,
-            check=False,
-        )
-        subprocess.run(
-            [
-                "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=5",
-                "--",
-                peer_host,
-                f"pkill -f 'mlx_lm\\.server.*--port {port}' || true",
-            ],
-            capture_output=True,
-            check=False,
-        )
+        # 1. Reap local worker processes FIRST so wired Metal RAM (~40.5 GiB) is genuinely
+        #    freed before waking Yoda/Qui-Gon/TTS/Laya, never blocked behind unreachable SSH.
+        if engine == ClusterEngine.OMLX.value:
+            time.sleep(1.0)
+            _reap_local_pattern(r"omlx\.cluster\.inference_worker", wait_sec=5.0)
+            local_cfg = Path.home() / ".omlx" / "settings.json"
+            if "local" in (state.get("omlx_temp_settings_hosts") or []):
+                local_cfg.unlink(missing_ok=True)
+        else:
+            _reap_local_pattern(rf"mlx_lm\.server.*--port {port}", wait_sec=5.0)
 
-    parked = list(state.get("parked_services") or [])
-    # Release the TB5 park lease BEFORE waking services so Castellan immediately
-    # resumes P0 supervision as Yoda comes back online.
-    save_cluster_state(
-        {
-            "active": False,
-            "engine": engine,
-            "stopped_at": datetime.now(UTC).isoformat(),
-            "last_woken_services": [],
-        }
-    )
-    woken: list[str] = []
-    if unpark_local and parked:
-        woken = unpark_local_mlx_services(parked)
+        # 2. Release TB5 park lease and unconditionally unpark local services BEFORE
+        #    best-effort remote SSH cleanup so cable-pull / MBP-offline never delays recovery.
+        parked = list(state.get("parked_services") or [])
         save_cluster_state(
             {
                 "active": False,
                 "engine": engine,
                 "stopped_at": datetime.now(UTC).isoformat(),
-                "last_woken_services": woken,
+                "last_woken_services": [],
             }
         )
-    return {"ok": True, "engine": engine, "stopped_pid": pid if killed else None, "woken_services": woken}
+        woken: list[str] = []
+        if unpark_local and parked:
+            woken = unpark_local_mlx_services(parked)
+            save_cluster_state(
+                {
+                    "active": False,
+                    "engine": engine,
+                    "stopped_at": datetime.now(UTC).isoformat(),
+                    "last_woken_services": woken,
+                }
+            )
+
+        # 3. Best-effort bounded remote peer cleanup (8s hard cap per SSH call)
+        if peer_host:
+            ssh_base = [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=3",
+                "-o",
+                "ServerAliveInterval=2",
+                "-o",
+                "ServerAliveCountMax=1",
+                "--",
+                peer_host,
+            ]
+            if engine == ClusterEngine.OMLX.value:
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    subprocess.run(
+                        [
+                            *ssh_base,
+                            "pkill -f 'omlx_tb5_runner\\.py' || true; "
+                            "pkill -f 'omlx\\.cluster\\.inference_worker' || true",
+                        ],
+                        capture_output=True,
+                        timeout=8,
+                        check=False,
+                    )
+                _restore_omlx_settings(peer_host, state)
+            else:
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    subprocess.run(
+                        [*ssh_base, f"pkill -f 'mlx_lm\\.server.*--port {port}' || true"],
+                        capture_output=True,
+                        timeout=8,
+                        check=False,
+                    )
+
+        return {"ok": True, "engine": engine, "stopped_pid": pid if killed else None, "woken_services": woken}
