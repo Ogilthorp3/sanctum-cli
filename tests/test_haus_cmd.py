@@ -241,6 +241,10 @@ def test_portable_configs_and_launchagents_ram_tiers(tmp_path: Path) -> None:
     assert "SANCTUM_PROXY_CONFIG" in specs_64["haus.sanctum.proxyd"]["EnvironmentVariables"]
     assert "--capacity-file" in specs_64["haus.sanctum.castellan"]["ProgramArguments"]
     assert "CASTELLAN_STATE_DIR" in specs_64["haus.sanctum.castellan"]["EnvironmentVariables"]
+    assert (
+        specs_64["haus.sanctum.watchdog"]["EnvironmentVariables"]["TEMPLE_MLX_CODER_BASE"]
+        == "https://127.0.0.1:3301"
+    )
 
     specs_16 = {
         s["Label"]: s
@@ -249,6 +253,9 @@ def test_portable_configs_and_launchagents_ram_tiers(tmp_path: Path) -> None:
         )
     }
     assert "haus.sanctum.mlx-coder" not in specs_16
+    assert (
+        "TEMPLE_MLX_CODER_BASE" not in specs_16["haus.sanctum.watchdog"]["EnvironmentVariables"]
+    )
     assert "--adapter-path" not in specs_16["haus.sanctum.mlx"]["ProgramArguments"]
     assert "10000" in specs_16["haus.sanctum.mlx"]["ProgramArguments"]
 

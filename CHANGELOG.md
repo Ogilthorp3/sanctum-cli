@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.14] - 2026-12-02
+
+### Added
+
+- **Native Rust `sanctum-mlx` Thunderbolt 5 320B Cluster Engine & Zero-Touch Auto-Dock (`rust-v1.0.6`)**:
+  - Promoted native Apple Silicon Rust + Metal `sanctum-mlx` (`rust-v1.0.6`) to the default distributed inference engine for `sanctum hive tb5 up`, retiring Python `oMLX` across both single-node coder/draft workloads (`qwen3_next` `oQ3e` + LoRA + `DSpark` speculative decoding) and 2-Mac Thunderbolt 5 sovereign cluster inference (`glm5_next`: `GLM-5.3-Flash-oQ3e-mtp` 320B-A18B MoE, DeepSeek Lightning Indexer top-k sparse MLA, Multi-Token Prediction draft head, heterogeneous 3/4/8-bit `oQ3e` per-tensor quantization, and `PromptCacheFp16` token-prefix KV reuse across distributed ranks).
+  - Added `sanctum hive tb5 watch`, `install-autodock`, and `uninstall-autodock` (`haus.sanctum.tb5-autodock`): detects a Thunderbolt Bridge peer link in seconds, parks heavy local LLM daemons while keeping lightweight voice/TTS services online, boots the 2-Mac `:31337` mTLS cluster automatically, and restores solo models cleanly when the cable is unplugged.
+  - Tuned TB5 distributed ring transport to bind `127.0.0.1` loopbacks bridged over direct (`ProxyCommand=none`, `IPQoS=lowdelay`) post-quantum SSH tunnels, eliminating macOS Application Firewall prompts and proxy multiplex latency on 120 Gbps Thunderbolt 5 links.
+- **Sovereign SSD Cold-Tier Archiver (`sanctum archive ssd`)**:
+  - Added `sanctum archive ssd status / plan / run` to move stale build artifacts (`target/`, `.venv`, HuggingFace cache orphans, aged logs) onto an encrypted external APFS Thunderbolt SSD with verified SHA-256 copy-before-delete receipts and symlink preservation.
+
+### Fixed
+
+- **64 GB+ Hub Watchdog TLS Alignment (`sanctum haus install`)**: configured `TEMPLE_MLX_CODER_BASE=https://127.0.0.1:3301` on `haus.sanctum.watchdog` whenever the 64 GB+ mTLS coder cathedral (`haus.sanctum.mlx-coder`) is provisioned, preventing false HTTP-on-TLS health probe warnings.
+
 ## [1.0.13] - 2026-11-30
 
 ### Added

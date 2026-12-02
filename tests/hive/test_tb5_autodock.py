@@ -30,6 +30,7 @@ from sanctum_cli.hive.tb5_cluster import (
 
 if TYPE_CHECKING:
     from pathlib import Path
+
     import pytest
 
 

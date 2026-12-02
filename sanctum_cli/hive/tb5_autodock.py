@@ -47,7 +47,7 @@ from sanctum_cli.hive.tb5_cluster import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 __all__ = [
     "AUTODOCK_AGENT_LABEL",
@@ -185,7 +185,7 @@ def autodock_log_path() -> Path:
 
 
 @contextlib.contextmanager
-def _autodock_state_lock():
+def _autodock_state_lock() -> Iterator[None]:
     lock_path = autodock_state_lock_path()
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     if lock_path.is_symlink():
@@ -871,11 +871,13 @@ class AutoDockController:
                 state["consecutive_ready"] = 0
                 state["phase"] = "active"
                 state["last_reason"] = f"healthy:{endpoint}"
-                if self._last_heartbeat_mono == 0.0 or (mono - self._last_heartbeat_mono) >= self.heartbeat_sec:
-                    if self._heartbeat():
-                        self._last_heartbeat_mono = mono
-                        state["last_heartbeat_at"] = datetime.now(UTC).isoformat()
-                        state["last_event"] = "heartbeat"
+                if (
+                    self._last_heartbeat_mono == 0.0
+                    or (mono - self._last_heartbeat_mono) >= self.heartbeat_sec
+                ) and self._heartbeat():
+                    self._last_heartbeat_mono = mono
+                    state["last_heartbeat_at"] = datetime.now(UTC).isoformat()
+                    state["last_event"] = "heartbeat"
                 self._commit_state(orig, state)
                 return StepDecision(action="healthy", phase="active", reason=f"healthy:{endpoint}")
 

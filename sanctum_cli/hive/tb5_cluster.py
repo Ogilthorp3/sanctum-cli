@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
 __all__ = [
     "DEFAULT_CLUSTER_PORT",
@@ -998,7 +998,7 @@ def tb5_cluster_lock_path() -> Path:
 
 
 @contextlib.contextmanager
-def tb5_cluster_lock():
+def tb5_cluster_lock() -> Iterator[None]:
     """Serialize TB5 cluster state transitions across CLI, Auto-Dock, and heartbeats."""
     lock_path = tb5_cluster_lock_path()
     lock_path.parent.mkdir(parents=True, exist_ok=True)

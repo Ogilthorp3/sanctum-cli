@@ -64,12 +64,12 @@ app = typer.Typer(
 )
 
 ENV_RUST_STATE = "SANCTUM_RUST_STATE"
-DEFAULT_RUST_TAG = "rust-v1.0.5"
+DEFAULT_RUST_TAG = "rust-v1.0.6"
 DEFAULT_RUST_URL = (
     "https://github.com/Ogilthorp3/homebrew-sanctum/releases/download/"
-    "rust-v1.0.5/sanctum-rust-suite-arm64.tar.gz"
+    "rust-v1.0.6/sanctum-rust-suite-arm64.tar.gz"
 )
-DEFAULT_RUST_SHA256 = "9e2e1ae5c2a5e2134ee452949db9df345b01df41a396f944e1397612658cb27b"
+DEFAULT_RUST_SHA256 = "3df15362340ff8a6ab1881cec1a0aee94b6e720623e60de0fb15bf169ed18a4a"
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 ALLOWED_RELEASE_HOSTS: frozenset[str] = frozenset(
     {
@@ -1059,7 +1059,16 @@ def build_launchagent_specs(
                 [str(bin_dir / "sanctum-pressure-valve")],
                 log_name="pressure-valve.log",
             ),
-            _plist("haus.sanctum.watchdog", [str(bin_dir / "sanctumd")], log_name="watchdog.log"),
+            _plist(
+                "haus.sanctum.watchdog",
+                [str(bin_dir / "sanctumd")],
+                env=(
+                    {**base_env, "TEMPLE_MLX_CODER_BASE": "https://127.0.0.1:3301"}
+                    if coder_model_dir is not None and ram_gb >= 60
+                    else None
+                ),
+                log_name="watchdog.log",
+            ),
             _plist(
                 "haus.sanctum.castellan",
                 [str(bin_dir / "castellan"), "--capacity-file", str(castellan_cap), "daemon"],
