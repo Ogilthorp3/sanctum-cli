@@ -387,8 +387,12 @@ def tb5_up(
     ] = "aggressive",
     park_local_mlx: Annotated[
         bool,
-        typer.Option("--park-local-mlx/--keep-local-mlx", help="Park local MLX/TTS daemons to free ~52 GB."),
+        typer.Option("--park-local-mlx/--keep-local-mlx", help="Park local MLX LLM daemons replaced by :31337."),
     ] = True,
+    park_all: Annotated[
+        bool,
+        typer.Option("--park-all", help="Batch isolation mode: also park TTS, Laya, and GitHub Actions runners."),
+    ] = False,
     wait_ci: Annotated[
         int,
         typer.Option("--wait-ci", help="Seconds to wait for active Metal/sanctum-mlx CI builds before launching (0=fail fast)."),
@@ -461,6 +465,7 @@ def tb5_up(
             mtp_depth=mtp_depth,
             memory_guard_tier=memory_guard_tier,
             park_local_mlx=park_local_mlx,
+            park_all=park_all,
             dry_run=dry_run,
             json_output=json_output,
         )
@@ -530,7 +535,9 @@ def tb5_up(
                     raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
                 except OSError:
                     pass
-            loaded_labels = list_loaded_local_park_labels() if park_local_mlx else []
+            loaded_labels = (
+                list_loaded_local_park_labels(include_batch_isolation=park_all) if park_local_mlx else []
+            )
             if park_local_mlx:
                 # Write pre-park lease BEFORE bootout (only currently-loaded jobs) so Castellan never races.
                 save_cluster_state(
@@ -645,8 +652,9 @@ def _run_omlx_up(
     mtp_depth: int,
     memory_guard_tier: str,
     park_local_mlx: bool,
-    dry_run: bool,
-    json_output: bool,
+    park_all: bool = False,
+    dry_run: bool = False,
+    json_output: bool = False,
 ) -> None:
     """Launch an unequal-pipeline oMLX 0.8.4+ cluster with Lightning MTP and local :port tunnel."""
     coordinator, ordered = pick_omlx_coordinator(nodes)
@@ -746,7 +754,9 @@ def _run_omlx_up(
                     raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
                 except OSError:
                     pass
-            loaded_labels = list_loaded_local_park_labels() if park_local_mlx else []
+            loaded_labels = (
+                list_loaded_local_park_labels(include_batch_isolation=park_all) if park_local_mlx else []
+            )
             if park_local_mlx:
                 # Write pre-park lease BEFORE bootout (only currently-loaded jobs) so Castellan never races.
                 save_cluster_state(

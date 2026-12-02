@@ -293,17 +293,27 @@ def test_tb5_up_refuses_during_heavy_ci_build(
     assert "Refusing TB5 launch" in res.output
 
 
-def test_local_park_labels_include_tts_and_sanctum_rs_runner(tmp_path: Path) -> None:
+def test_local_park_labels_keep_tts_laya_and_runners_alive_by_default(tmp_path: Path) -> None:
     from sanctum_cli.hive.tb5_cluster import _LOCAL_MLX_LABELS, _discover_local_park_labels
 
+    # Default interactive / Auto-Dock mode ONLY parks local LLM seats (leaves TTS, Laya, and runners live)
     assert "haus.sanctum.mlx" in _LOCAL_MLX_LABELS
-    assert "haus.sanctum.mlx-coder" in _LOCAL_MLX_LABELS
-    assert "haus.sanctum.tts" in _LOCAL_MLX_LABELS
+    assert "haus.sanctum.omlx-quigon" in _LOCAL_MLX_LABELS
+    assert "haus.sanctum.tts" not in _LOCAL_MLX_LABELS
+    assert "haus.sanctum.laya" not in _LOCAL_MLX_LABELS
+
     la_dir = tmp_path / "LaunchAgents"
     la_dir.mkdir()
     (la_dir / "actions.runner.example-org-repo.hub-runner.plist").write_text("<plist/>", encoding="utf-8")
-    discovered = _discover_local_park_labels(agents_dir=la_dir)
-    assert "actions.runner.example-org-repo.hub-runner" in discovered
+    default_discovered = _discover_local_park_labels(agents_dir=la_dir)
+    assert "actions.runner.example-org-repo.hub-runner" not in default_discovered
+    assert "haus.sanctum.tts" not in default_discovered
+
+    # Batch isolation mode (--park-all) includes TTS, Laya, and self-hosted runners
+    batch_discovered = _discover_local_park_labels(agents_dir=la_dir, include_batch_isolation=True)
+    assert "haus.sanctum.tts" in batch_discovered
+    assert "haus.sanctum.laya" in batch_discovered
+    assert "actions.runner.example-org-repo.hub-runner" in batch_discovered
 
 
 def test_save_cluster_state_enforces_0600_for_castellan_lease(

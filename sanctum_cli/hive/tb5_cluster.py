@@ -105,15 +105,20 @@ def validate_tb5_peer_host(host: str) -> str:
             msg = f"invalid TB5 SSH target: {host!r}"
             raise ValueError(msg)
     return cleaned
+# Default interactive / Auto-Dock park set: ONLY local LLM model servers replaced by
+# TB5 Sovereign :31337 (proxyd automatically fails council-mlx AND council-code/forge
+# over to council-sovereign). Voice (:8008 TTS), Reflex (:1989 Laya), and CI runners
+# stay 100% live unless `--park-all` is requested for unattended batch distillation.
 _LOCAL_MLX_LABELS: tuple[str, ...] = (
     "haus.sanctum.mlx",
     "haus.sanctum.omlx-quigon",
     "haus.sanctum.mlx-coder",
+)
+_BATCH_ISOLATION_LABELS: tuple[str, ...] = (
     "haus.sanctum.tts",
     "haus.sanctum.laya",
 )
-# Prevent self-hosted GitHub Actions Rust/Metal builds (~6-8 GiB air-lld spikes)
-# from ambushing the hub mid-session; discovered dynamically and woken on `tb5 down`.
+# Self-hosted GitHub Actions runners (only parked when `include_batch_isolation=True`).
 _LOCAL_RUNNER_GLOB = "actions.runner.*.plist"
 _HEAVY_BUILD_PATTERNS: tuple[str, ...] = (
     "air-lld",
@@ -1094,15 +1099,20 @@ def _discover_local_park_labels(
     base_labels: Sequence[str] = _LOCAL_MLX_LABELS,
     *,
     agents_dir: Path | None = None,
+    include_batch_isolation: bool = False,
 ) -> list[str]:
-    """Return local MLX/TTS labels plus any installed self-hosted Actions runner plists."""
+    """Return local LLM labels to park (plus TTS/Laya/CI runners only when ``include_batch_isolation=True``)."""
     resolved = list(base_labels)
-    la_dir = agents_dir or (Path.home() / "Library" / "LaunchAgents")
-    if la_dir.is_dir():
-        for plist in sorted(la_dir.glob(_LOCAL_RUNNER_GLOB)):
-            lbl = plist.stem
-            if lbl not in resolved:
-                resolved.append(lbl)
+    if include_batch_isolation:
+        for extra in _BATCH_ISOLATION_LABELS:
+            if extra not in resolved:
+                resolved.append(extra)
+        la_dir = agents_dir or (Path.home() / "Library" / "LaunchAgents")
+        if la_dir.is_dir():
+            for plist in sorted(la_dir.glob(_LOCAL_RUNNER_GLOB)):
+                lbl = plist.stem
+                if lbl not in resolved:
+                    resolved.append(lbl)
     return resolved
 
 
@@ -1110,12 +1120,17 @@ def list_loaded_local_park_labels(
     base_labels: Sequence[str] = _LOCAL_MLX_LABELS,
     *,
     agents_dir: Path | None = None,
+    include_batch_isolation: bool = False,
 ) -> list[str]:
     """Return only currently-loaded local park labels (never records retired/unloaded plists)."""
     la_dir = agents_dir or (Path.home() / "Library" / "LaunchAgents")
     domain = _launchd_domain()
     loaded: list[str] = []
-    for lbl in _discover_local_park_labels(base_labels, agents_dir=la_dir):
+    for lbl in _discover_local_park_labels(
+        base_labels,
+        agents_dir=la_dir,
+        include_batch_isolation=include_batch_isolation,
+    ):
         if not (la_dir / f"{lbl}.plist").is_file():
             continue
         try:
