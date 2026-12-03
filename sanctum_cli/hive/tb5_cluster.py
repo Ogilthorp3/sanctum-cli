@@ -1016,16 +1016,17 @@ def tb5_cluster_lock() -> Iterator[None]:
         os.close(fd)
 
 
-def _atomic_write_0600(path: Path, text: str) -> None:
-    """Write ``text`` atomically with mode 0600 and O_NOFOLLOW (never exposes 0644 window)."""
+def _atomic_write_0600(path: Path, text: str, mode: int = 0o600) -> None:
+    """Write ``text`` atomically with explicit ``mode`` and O_NOFOLLOW (never exposes 0644 window)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
         msg = f"refusing symlinked state target: {path}"
         raise RuntimeError(msg)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(tmp, flags, 0o600)
+    fd = os.open(tmp, flags, mode)
     try:
+        os.fchmod(fd, mode)
         data = text.encode("utf-8")
         view = memoryview(data)
         written = 0
@@ -1079,7 +1080,10 @@ def save_cluster_state(data: dict[str, Any]) -> Path:
         bid = current_boot_id()
         if bid > 0:
             payload["boot_id"] = bid
-    _atomic_write_0600(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    # 0640: owner rw, sanctum group read-only (lets sanctum-proxy uid 502 read
+    # parked seats), never group/world-writable (mode & 0o022 == 0) and never
+    # world-readable. Contains no secrets (active/phase/pid/endpoint/labels).
+    _atomic_write_0600(path, json.dumps(payload, indent=2, sort_keys=True) + "\n", mode=0o640)
     return path
 
 

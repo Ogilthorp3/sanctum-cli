@@ -326,8 +326,10 @@ def test_save_cluster_state_enforces_0600_for_castellan_lease(
     monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
     p = save_cluster_state({"active": True, "pid": 12345, "parked_services": ["haus.sanctum.mlx"]})
     mode = stat.S_IMODE(p.stat().st_mode)
-    assert mode == 0o600
+    # 0640: group-readable by sanctum daemons (proxyd), non-group/world-writable for Castellan
+    assert mode == 0o640
     assert (mode & 0o022) == 0
+    assert (mode & 0o007) == 0
 
 
 @pytest.mark.parametrize(
