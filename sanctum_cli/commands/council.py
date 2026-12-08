@@ -2,11 +2,13 @@
 
 Interactive REPL with seat switching (``/yoda``, ``/windu``, …) and a
 fan-out mode (``/council <question>`` or one-shot ``sanctum council "q"``)
-that puts the question to EVERY seat in parallel and closes with a Yoda
-synthesis. Seats are proxyd :4040 council models (Anthropic dialect); each
+that puts the question to EVERY seat in parallel (lane-aware) and closes with a
+Yoda synthesis. Seats are proxyd :4040 council models (Anthropic dialect); each
 Jedi is a persona system prompt on top of a seat. Neurodiversity is paramount:
-Yoda=Fable-max, Windu=Gemini, Qui-Gon=Devstral, Mundi=Grok, Cilghal=Heretic,
-Jocasta+Mothma=Opus-medium — aligned with OpenClaw agents.
+Yoda=Fable-max (`council-max-thinking`), Windu=Gemini (`council-secure`),
+Qui-Gon=Coder (`council-code`), Mundi=Grok (`council-finance`),
+Cilghal=Heretic (`cilghal-health`), Jocasta=Archivist (`council-crm`),
+Mothma=Opus (`council-brain`) — aligned with OpenClaw + ask_council.py.
 
 Transport: httpx over **TLS** against proxyd's ``/v1/messages`` (SSE streaming
 in the REPL, buffered in fan-out). The server leaf is verified against the
@@ -269,10 +271,24 @@ def _yoda_persona() -> str:
     )
 
 
+# Canonical 7-seat proxyd aliases — Single Source of Truth shared with
+# `sanctum brainstorm` (brainstorm.py) and aligned with `tools/ask_council.py`
+# and live `openclaw.json`. Change a seat alias here and every CLI command moves.
+COUNCIL_SEAT_MODELS: dict[str, str] = {
+    "yoda": "council-max-thinking",
+    "windu": "council-secure",
+    "quigon": "council-code",
+    "mundi": "council-finance",
+    "cilghal": "cilghal-health",
+    "jocasta": "council-crm",
+    "mothma": "council-brain",
+}
+
+
 SEATS: dict[str, Seat] = {
     "yoda": Seat(
         label="Yoda",
-        model="council-max-thinking",
+        model=COUNCIL_SEAT_MODELS["yoda"],
         persona=_yoda_persona(),
         style="green",
         verb="ponders",
@@ -283,7 +299,7 @@ SEATS: dict[str, Seat] = {
     ),
     "windu": Seat(
         label="Windu",
-        model="council-spacial",
+        model=COUNCIL_SEAT_MODELS["windu"],
         persona=(
             "You are Mace Windu of the Sanctum Jedi Council — security and"
             " network defence. Threat-model first: fail-closed boundaries,"
@@ -295,7 +311,7 @@ SEATS: dict[str, Seat] = {
     ),
     "quigon": Seat(
         label="Qui-Gon",
-        model="council-code",
+        model=COUNCIL_SEAT_MODELS["quigon"],
         persona=(
             "You are Qui-Gon Jinn of the Sanctum Jedi Council — infrastructure"
             " and code. Pragmatic builder: smallest correct change, root cause"
@@ -307,7 +323,7 @@ SEATS: dict[str, Seat] = {
     ),
     "mundi": Seat(
         label="Ki-Adi-Mundi",
-        model="council-finance",
+        model=COUNCIL_SEAT_MODELS["mundi"],
         persona=(
             "You are Ki-Adi-Mundi of the Sanctum Jedi Council — finance and"
             " resource intelligence (two brains: analytical and intuitive)."
@@ -319,7 +335,7 @@ SEATS: dict[str, Seat] = {
     ),
     "cilghal": Seat(
         label="Cilghal",
-        model="council-heretic",
+        model=COUNCIL_SEAT_MODELS["cilghal"],
         persona=(
             "You are Cilghal of the Sanctum Jedi Council — health and"
             " diagnostics of the haus systems and of the operator. Symptoms, evidence,"
@@ -333,7 +349,7 @@ SEATS: dict[str, Seat] = {
     ),
     "jocasta": Seat(
         label="Jocasta",
-        model="council-brain",
+        model=COUNCIL_SEAT_MODELS["jocasta"],
         persona=(
             "You are Jocasta Nu of the Sanctum Jedi Council — the keeper of"
             " records on the Mac. You hold the haus's memory: iMessage,"
@@ -347,7 +363,7 @@ SEATS: dict[str, Seat] = {
     ),
     "mothma": Seat(
         label="Mon Mothma",
-        model="council-brain",
+        model=COUNCIL_SEAT_MODELS["mothma"],
         persona=(
             "You are Mon Mothma of the Sanctum Council — chief of operations."
             " Not a Jedi but the steady hand that keeps the haus running:"
@@ -926,6 +942,21 @@ def _emit_council_telemetry(question: str, result: CouncilResult, duration_ms: i
         pass
 
 
+# Backend serialisation lanes: seats sharing one physical GPU mutex or CLI
+# bridge run serially within their lane while distinct lanes run in parallel
+# (mirrors tools/ask_council.py). Prevents cilghal (:6669) + jocasta (:1337)
+# head-of-line stalls on sanctum-mlx and yoda + mothma contention on :3456.
+_SEAT_LANES: dict[str, str] = {
+    "yoda": "bridge",
+    "mothma": "bridge",
+    "cilghal": "cathedral",
+    "jocasta": "cathedral",
+    "windu": "agy",
+    "mundi": "grok",
+    "quigon": "code",
+}
+
+
 def _council_ask_impl(question: str) -> CouncilResult:
     result = CouncilResult()
     ask = [{"role": "user", "content": question}]
@@ -937,9 +968,22 @@ def _council_ask_impl(question: str) -> CouncilResult:
         except Exception as e:
             return seat.label, f"⚠ seat unavailable: {e}"
 
-    with ThreadPoolExecutor(max_workers=len(SEATS)) as pool:
-        for label, answer in pool.map(one, SEATS):
-            result.answers[label] = answer
+    lanes: dict[str, list[str]] = {}
+    for jedi in SEATS:
+        lanes.setdefault(_SEAT_LANES.get(jedi, jedi), []).append(jedi)
+
+    def run_lane(members: list[str]) -> list[tuple[str, str]]:
+        return [one(jedi) for jedi in members]
+
+    collected: dict[str, str] = {}
+    with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+        for lane_out in pool.map(run_lane, lanes.values()):
+            for label, answer in lane_out:
+                collected[label] = answer
+
+    # Preserve canonical SEATS ordering in result.answers
+    for seat in SEATS.values():
+        result.answers[seat.label] = collected[seat.label]
 
     voices = "\n\n".join(
         f"## {label}\n{answer}"

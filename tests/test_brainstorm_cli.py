@@ -39,7 +39,7 @@ _DOCTRINE_FAMILY = {
     "Qui-Gon": "codestral",
     "Mundi": "grok",
     "Cilghal": "heretic",
-    "Jocasta": "claude",
+    "Jocasta": "qwen",
     "Mothma": "claude",
 }
 
@@ -73,8 +73,12 @@ def test_family_of_known_aliases() -> None:
     assert bs._family_of("council-code") == "codestral"
     assert bs._family_of("council-finance") == "grok"
     assert bs._family_of("council-spacial") == "gemini"
+    assert bs._family_of("council-secure") == "gemini"
     assert bs._family_of("council-heretic") == "heretic"
+    assert bs._family_of("cilghal-health") == "heretic"
+    assert bs._family_of("council-crm") == "qwen"
     assert bs._family_of("council-mlx") == "qwen"
+    assert bs._family_of("Inkling-2-Mini-oQ3e-mtp") == "codestral"
     for g in ("gemini-31-pro", "gemini-3-pro", "gemini-25-pro"):
         assert bs._family_of(g) == "gemini"
 
@@ -89,11 +93,12 @@ def test_family_of_unknown_and_none() -> None:
 
 def test_fallback_family_is_qwen_and_seats_tagged() -> None:
     assert bs.FALLBACK_FAMILY == "qwen"
-    # Aligned roster: Mundi is grok; Yoda/Jocasta/Mothma share claude family.
+    # Aligned roster: Mundi=grok, Jocasta=qwen (council-crm), Yoda+Mothma=claude.
     assert bs.SEATS["Yoda"]["family"] == "claude"
     assert bs.SEATS["Mundi"]["family"] == "grok"
     assert bs.SEATS["Cilghal"]["family"] == "heretic"
-    assert bs.SEATS["Jocasta"]["family"] == bs.SEATS["Mothma"]["family"] == "claude"
+    assert bs.SEATS["Jocasta"]["family"] == "qwen"
+    assert bs.SEATS["Mothma"]["family"] == "claude"
     assert set(bs.SEATS) == {
         "Yoda", "Windu", "Qui-Gon", "Mundi", "Cilghal", "Jocasta", "Mothma",
     }
@@ -104,11 +109,11 @@ def test_assess_diversity_healthy_dedups_claude() -> None:
     chosen = list(bs.SEATS)
     results = [_ok(s) for s in chosen]
     div = bs._assess_diversity(results, chosen)
-    # 7 seats; claude on Yoda+Jocasta+Mothma counts once -> 5 families
-    assert div.designed == frozenset({"claude", "codestral", "gemini", "grok", "heretic"})
-    assert div.achieved == frozenset({"claude", "codestral", "gemini", "grok", "heretic"})
+    # 7 seats; claude on Yoda+Mothma counts once -> 6 families
+    assert div.designed == frozenset({"claude", "codestral", "gemini", "grok", "heretic", "qwen"})
+    assert div.achieved == frozenset({"claude", "codestral", "gemini", "grok", "heretic", "qwen"})
     assert div.answered_seats == 7
-    assert div.redundant == {"claude": ["Yoda", "Jocasta", "Mothma"]}
+    assert div.redundant == {"claude": ["Yoda", "Mothma"]}
 
 
 def test_assess_diversity_gemini_absent_marks_lost() -> None:
@@ -117,7 +122,7 @@ def test_assess_diversity_gemini_absent_marks_lost() -> None:
     div = bs._assess_diversity(results, chosen)
     assert "gemini" not in div.achieved          # the voice is gone
     assert "Windu" in div.absent_seats
-    assert div.achieved == frozenset({"claude", "codestral", "grok", "heretic"})
+    assert div.achieved == frozenset({"claude", "codestral", "grok", "heretic", "qwen"})
 
 
 def test_assess_diversity_unknown_models_do_not_inflate() -> None:
@@ -260,7 +265,7 @@ def test_cli_healthy_all_families(full_instance_yaml: Path, monkeypatch: pytest.
     with patch.object(bs, "_ask", _ask_returning(table)):
         result = runner.invoke(app, ["brainstorm", "topic"])
     assert result.exit_code == 0, result.stdout
-    combined = result.stdout + (result.stderr or "")
+    combined = " ".join((result.stdout + (result.stderr or "")).split())
     assert "homogenized" not in combined.lower()
     assert "7/7 seats answered" in combined
 
@@ -408,8 +413,8 @@ def test_e2e_real_boundary_gemini_starve_then_escalate(
         body = json.loads(request.content)
         model, toks = body["model"], body["max_tokens"]
         calls.append((model, toks))
-        # Windu rides council-spacial (gemini family); starve first budget then escalate.
-        if model == "council-spacial" and toks < bs.THINKING_BUDGET_ESCALATED:
+        # Windu rides council-secure (gemini family); starve first budget then escalate.
+        if model == "council-secure" and toks < bs.THINKING_BUDGET_ESCALATED:
             return httpx.Response(200, json={
                 "choices": [{"message": {"content": ""}, "finish_reason": "stop"}],
                 "usage": {"completion_tokens_details": {"reasoning_tokens": 60}},
@@ -431,10 +436,10 @@ def test_e2e_real_boundary_gemini_starve_then_escalate(
     # recovered on its OWN gemini model via escalation — never fell back to qwen
     assert windu["status"] == "ok"
     assert windu["family"] == "gemini"
-    assert any(m == "council-spacial" and t >= bs.THINKING_BUDGET_ESCALATED for m, t in calls)
+    assert any(m == "council-secure" and t >= bs.THINKING_BUDGET_ESCALATED for m, t in calls)
     assert "gemini" in payload["diversity"]["achieved_families"]
     assert payload["diversity"]["achieved_families"] == [
-        "claude", "codestral", "gemini", "grok", "heretic",
+        "claude", "codestral", "gemini", "grok", "heretic", "qwen",
     ]
 
 

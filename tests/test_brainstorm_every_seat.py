@@ -220,7 +220,7 @@ def test_bridge_budget_outlasts_the_bridge_kill() -> None:
     # The Max bridge kills a claude CLI run at 300 s; a client that quits first can
     # never see the answer (09-19: every Yoda attempt ended at exactly 150 s).
     assert bs._seat_budget("Yoda", 240) > 300
-    assert bs._seat_budget("Jocasta", 240) > 300
+    assert bs._seat_budget("Mothma", 240) > 300
 
 
 def test_seat_timeout_can_raise_every_lane_including_the_bridge() -> None:
@@ -555,7 +555,7 @@ def test_repoll_reasks_only_the_seats_that_did_not_answer(
     proxy = FakeProxyd({
         "council-max-thinking": [answer("yoda", served="claude-fable-5")],
         "council-finance": [http(500), answer("mundi", served="grok-4.6")],
-        "council-spacial": [http(500), answer("windu", served="gemini-3.7-flash-high")],
+        "council-secure": [http(500), answer("windu", served="Gemini 4 Neon (High)")],
         "council-mlx": [http(500)],
     })
     res = run_cli(["-s", "Yoda,Mundi,Windu", "--repoll", "2", "--require-all", "topic"],
@@ -603,7 +603,7 @@ def test_single_lane_backend_never_has_two_client_requests_in_flight(
     # Put Qui-Gon on the cathedral lane next to Cilghal (both :1337/:6669 = one FIFO).
     monkeypatch.setitem(bs.SEATS["Qui-Gon"], "model", "council-mlx")
     script = {m: [answer(m)] for m in ("council-heretic", "council-mlx", "council-max-thinking",
-                                       "council-brain", "council-finance")}
+                                       "council-crm", "council-finance")}
     proxy = FakeProxyd(script, hold_s=0.15)
     res = run_cli(["-s", "Cilghal,Qui-Gon,Yoda,Jocasta,Mundi", "topic"], proxy, monkeypatch,
                   full_instance_yaml)
@@ -615,7 +615,7 @@ def test_single_lane_backend_never_has_two_client_requests_in_flight(
 def test_concurrency_one_is_fully_serial(
     full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    script = {m: [answer(m)] for m in ("council-max-thinking", "council-brain", "council-finance")}
+    script = {m: [answer(m)] for m in ("council-max-thinking", "council-crm", "council-finance")}
     proxy = FakeProxyd(script, hold_s=0.1)
     res = run_cli(["-s", "Yoda,Jocasta,Mundi", "--concurrency", "1", "topic"], proxy, monkeypatch,
                   full_instance_yaml)
@@ -877,7 +877,7 @@ def test_default_budgets_outlast_proxyds_own_limits(
     assert json.loads(res.stdout)["run"]["budgets_s"]["Mundi"] > 300
     default_ceiling = inspect.signature(brainstorm_top).parameters["timeout"].default
     proxyd_limit = {"Yoda": 600, "Jocasta": 600, "Mothma": 600, "Mundi": 300, "Qui-Gon": 600,
-                    "Cilghal": 600, "Windu": 120}
+                    "Cilghal": 600, "Windu": 300}
     for s, limit in proxyd_limit.items():
         assert bs._seat_budget(s, float(default_ceiling)) > limit, s
 

@@ -30,16 +30,15 @@ class TestSeats:
         assert set(cc.SEATS) == {"yoda", "windu", "quigon", "mundi", "cilghal", "jocasta", "mothma"}
         for jedi, seat in cc.SEATS.items():
             assert seat.label and seat.model and seat.persona, jedi
-        # Aligned with OpenClaw: distinct brains; archives+ops share Opus medium.
+        # Aligned with OpenClaw + ask_council.py: distinct brains across all 7 seats.
         assert cc.SEATS["yoda"].model == "council-max-thinking"
-        assert cc.SEATS["windu"].model == "council-spacial"
+        assert cc.SEATS["windu"].model == "council-secure"
         assert cc.SEATS["quigon"].model == "council-code"
         assert cc.SEATS["mundi"].model == "council-finance"
-        assert cc.SEATS["cilghal"].model == "council-heretic"
-        assert cc.SEATS["jocasta"].model == "council-brain"
+        assert cc.SEATS["cilghal"].model == "cilghal-health"
+        assert cc.SEATS["jocasta"].model == "council-crm"
         assert cc.SEATS["mothma"].model == "council-brain"
-        assert cc.SEATS["yoda"].model != cc.SEATS["mundi"].model
-        assert cc.SEATS["jocasta"].model == cc.SEATS["mothma"].model
+        assert len({s.model for s in cc.SEATS.values()}) == 7
         assert cc.SEATS["yoda"].persona != cc.SEATS["mundi"].persona
         assert cc.DEFAULT_SEAT == "yoda"
 

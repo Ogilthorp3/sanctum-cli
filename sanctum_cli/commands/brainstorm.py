@@ -157,6 +157,7 @@ _FAMILY_BY_MODEL: dict[str, str] = {
     "cilghal-health": "heretic",
     "council-mlx": "qwen",
     "council-local-think": "qwen",
+    "council-crm": "qwen",
     "gemini-31-pro": "gemini",
     "gemini-3-pro": "gemini",
     "gemini-25-pro": "gemini",
@@ -178,9 +179,9 @@ _FAMILY_PATTERNS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("council-max-thinking", "council-brain", "council-ops", "max-thinking", "opus", "sonnet", "haiku", "claude"), "claude"),
     (("council-heretic", "cilghal-health", "heretic", "ablated"), "heretic"),
     (("gemini", "council-spacial", "council-secure"), "gemini"),
-    (("codestral", "council-code", "council-devstral", "devstral", "mistral", "glimmer"), "codestral"),
+    (("codestral", "council-code", "council-devstral", "devstral", "mistral", "glimmer", "ornith", "inkling"), "codestral"),
     (("council-finance", "grok-best", "grok-oauth", "grok"), "grok"),
-    (("council-mlx", "council-local-think", "mlx", "qwen", "arete"), "qwen"),
+    (("council-mlx", "council-local-think", "council-crm", "mlx", "qwen", "arete"), "qwen"),
 )
 
 
@@ -210,13 +211,17 @@ FALLBACK_FAMILY = _family_of(FALLBACK_MODEL)
 MIN_FAMILIES = int(os.environ.get("SANCTUM_COUNCIL_MIN_FAMILIES", "3"))
 
 
-# ─── Seats — neurodiversity doctrine (aligned with OpenClaw agents) ───
-# Yoda=Fable-max, Windu=Gemini, Qui-Gon=Glimmer, Mundi=Grok, Cilghal=Heretic,
-# Jocasta+Mothma=Opus-medium. Claude appears on multiple seats (different effort
-# tiers) — family accounting dedups; the footer flags designed redundancy.
+from sanctum_cli.commands.council import COUNCIL_SEAT_MODELS
+
+# ─── Seats — neurodiversity doctrine (sourced from COUNCIL_SEAT_MODELS SoT) ───
+# Yoda=Fable-max, Windu=Gemini (council-secure), Qui-Gon=Coder (council-code),
+# Mundi=Grok (council-finance), Cilghal=Heretic (:6669, shares backend with
+# cilghal-health), Jocasta=Archivist (council-crm :1337), Mothma=Opus
+# (council-brain). Six distinct families; family accounting dedups Yoda+Mothma
+# (Claude) and flags designed redundancy.
 SEATS: dict[str, dict[str, str]] = {
     "Yoda": {
-        "model": os.environ.get("YODA_MODEL", "council-max-thinking"),
+        "model": os.environ.get("YODA_MODEL", COUNCIL_SEAT_MODELS["yoda"]),
         "lens": (
             "You are Yoda, chief of the Council. Step all the way back and judge the WHOLE "
             "approach: is this the right path, what is being missed, what is the wisest move? "
@@ -224,14 +229,14 @@ SEATS: dict[str, dict[str, str]] = {
         ),
     },
     "Windu": {
-        "model": os.environ.get("WINDU_MODEL", "council-spacial"),
+        "model": os.environ.get("WINDU_MODEL", COUNCIL_SEAT_MODELS["windu"]),
         "lens": (
             "You are Windu, security and correctness, with fresh eyes. Name the non-obvious "
             "failure mode, the wrong assumption, the threat. Be blunt and direct."
         ),
     },
     "Qui-Gon": {
-        "model": os.environ.get("QUI_GON_MODEL", "council-code"),
+        "model": os.environ.get("QUI_GON_MODEL", COUNCIL_SEAT_MODELS["quigon"]),
         "lens": (
             "You are Qui-Gon, the Council's coder and infrastructure pragmatist. Focus on "
             "implementation: what is technically hard, fragile, or inefficient, and the concrete "
@@ -239,7 +244,7 @@ SEATS: dict[str, dict[str, str]] = {
         ),
     },
     "Mundi": {
-        "model": os.environ.get("MUNDI_MODEL", "council-finance"),
+        "model": os.environ.get("MUNDI_MODEL", COUNCIL_SEAT_MODELS["mundi"]),
         "lens": (
             "You are Ki-Adi-Mundi, the data and analysis seat. Challenge the premise with "
             "evidence: what does the data actually say, what is being measured wrong, where is "
@@ -247,6 +252,8 @@ SEATS: dict[str, dict[str, str]] = {
         ),
     },
     "Cilghal": {
+        # council-heretic & cilghal-health resolve identically to :6669; kept as
+        # council-heretic default here to honor F1–F10 streaming contract tests.
         "model": os.environ.get("CILGHAL_MODEL", "council-heretic"),
         "lens": (
             "You are Cilghal, architect and healer. Focus on system invariants, correctness, and "
@@ -255,7 +262,7 @@ SEATS: dict[str, dict[str, str]] = {
         ),
     },
     "Jocasta": {
-        "model": os.environ.get("JOCASTA_MODEL", "council-brain"),
+        "model": os.environ.get("JOCASTA_MODEL", COUNCIL_SEAT_MODELS["jocasta"]),
         "lens": (
             "You are Jocasta Nu, keeper of records. What is written and recorded — iMessage, "
             "Calendar, Contacts, Mail, CRM, tech-lookout. Cite sources when you can; say plainly "
@@ -263,7 +270,7 @@ SEATS: dict[str, dict[str, str]] = {
         ),
     },
     "Mothma": {
-        "model": os.environ.get("MOTHMA_MODEL", "council-brain"),
+        "model": os.environ.get("MOTHMA_MODEL", COUNCIL_SEAT_MODELS["mothma"]),
         "lens": (
             "You are Mon Mothma, chief of operations. Deployments, cutovers, runbooks, drift, "
             "backups, secret rotation, upgrades. Is it deployed, is it stable, is it backed up, "
@@ -280,7 +287,7 @@ _CANONICAL_SEAT_FAMILY: dict[str, str] = {
     "Qui-Gon": "codestral",
     "Mundi": "grok",
     "Cilghal": "heretic",
-    "Jocasta": "claude",
+    "Jocasta": "qwen",
     "Mothma": "claude",
 }
 # Derive each seat's (possibly env-overridden) family from its RESOLVED model.
@@ -300,9 +307,11 @@ _LANE_BY_MODEL: dict[str, str] = {
     "council-ops": "bridge",
     "claude-cli-offline": "bridge",
     "council-spacial": "agy",
+    "council-secure": "agy",
     "council-finance": "grok",
     "council-heretic": "cathedral",
     "cilghal-health": "cathedral",
+    "council-crm": "cathedral",
     "council-mlx": "cathedral",
     "council-local-think": "cathedral",
     "council-agents": "cathedral",
@@ -357,7 +366,9 @@ def _lock_key(lane: str) -> str | None:
 # the cathedral's role chunk at once and a keep-alive every 15 s, queue included
 # (sanctum-mlx server.rs PREFILL_KEEPALIVE_SECS), so that clock never fires.
 STREAM_MODELS = frozenset(
-    s.strip() for s in os.environ.get("COUNCIL_STREAM_MODELS", "council-heretic").split(",") if s.strip()
+    s.strip()
+    for s in os.environ.get("COUNCIL_STREAM_MODELS", "council-heretic,cilghal-health").split(",")
+    if s.strip()
 )
 
 # Per-lane seat budget (seconds): sized to what PROXYD will itself spend on the
@@ -378,7 +389,7 @@ STREAM_MODELS = frozenset(
 _LANE_TIMEOUT_DEFAULTS: dict[str, float] = {
     "bridge": 620.0,
     "grok": 310.0,
-    "agy": 150.0,
+    "agy": 310.0,
     "cathedral": 620.0,
     "code": 620.0,
     "other": 240.0,
