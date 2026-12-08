@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **TB5 Auto-Dock no longer takes one missed carrier read for an unplugged cable (`sanctum hive tb5 auto`)**:
   - The daemon reads the Thunderbolt bridge's carrier every 5 seconds with an `ifconfig` call limited to 3 seconds. A single slow or failed call counted as a pulled cable: it stopped a healthy cluster, and it released the pause that `sanctum hive tb5 down` sets, so a cluster stopped by hand came back by itself minutes later. The daemon's own log showed the pattern: four "unplugged" events in three days, each with the link up again 6 to 34 seconds later.
   - A cable now counts as unplugged after three consecutive missed reads (about 10 seconds). A miss that does not last is logged as `carrier_miss:N/3` and changes nothing: no stop, no released pause, no reset of the dock debounce. A cluster whose process died is still stopped on the first tick, for that reason.
-  - The log line of a miss names its kind: `ifconfig_timeout`, `ifconfig_rc=N` or `status_not_active`. The first two are a probe that failed; only the last is `ifconfig` reporting the link down. The four events above left no way to tell which it had been.
+  - The log line of a miss names its kind: `ifconfig_timeout`, `ifconfig_rc=N` or `status_not_active`. The first two are a probe that failed; only the last is `ifconfig` reporting the link down. The events that led to this fix left no way to tell which it had been.
   - `sanctum hive tb5 down` reads the carrier once to decide whether there is a dock to pause. One missed read there left no pause at all; it now takes three in a row.
   - To hold the cluster down whatever the cable does, the switch remains `sanctum hive tb5 auto off`.
 
