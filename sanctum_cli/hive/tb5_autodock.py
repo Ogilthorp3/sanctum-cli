@@ -7,10 +7,14 @@ Watches the dedicated 80 Gb/s Thunderbolt 5 bridge (``bridge0``, ``10.0.5.1 <-> 
 - Refreshes ``~/.sanctum/state/tb5-cluster.json`` heartbeat every 5 minutes while ``:31337``
   is genuinely healthy so Castellan's 6h stale-lease TTL never expires during long docked
   sessions (while preserving instant 2s fail-closed rescue if the cluster PID dies).
-- Tears down the cluster and wakes local Arete/Qui-Gon/TTS/Laya immediately on cable pull
-  or cluster crash (and after ``unhealthy_ticks`` consecutive endpoint failures on sleep).
+- Tears down the cluster and wakes local Arete/Qui-Gon/TTS/Laya on cable pull or cluster
+  crash (and after ``unhealthy_ticks`` consecutive endpoint failures on sleep).
 - Honors manual ``sanctum hive tb5 down`` via a ``paused_until_undock`` latch so the daemon
   never fights the operator until the cable is physically unplugged and replugged (or ``auto resume``).
+- Calls the cable unplugged only after ``carrier_down_ticks`` consecutive carrier misses
+  (about 10 s at the default poll). One missed read is not an unplugged cable: the carrier
+  probe is an ``ifconfig`` call with a 3 s limit, and a single slow or failed call used to
+  stop a healthy cluster and release the manual-down latch.
 """
 
 from __future__ import annotations
@@ -86,6 +90,9 @@ __all__ = [
 AUTODOCK_AGENT_LABEL = "haus.sanctum.tb5-autodock"
 DEFAULT_POLL_SEC = 5.0
 DEFAULT_DEBOUNCE_TICKS = 3
+# Consecutive carrier misses before the cable counts as unplugged. A pulled cable stays
+# down, so it is confirmed two polls later; a probe that timed out once is not.
+DEFAULT_CARRIER_DOWN_TICKS = 3
 DEFAULT_UNHEALTHY_TICKS = 2
 DEFAULT_COOLDOWN_SEC = 300.0
 DEFAULT_HEARTBEAT_SEC = 300.0
@@ -725,6 +732,7 @@ class AutoDockController:
         port: int = DEFAULT_CLUSTER_PORT,
         debounce_ticks: int = DEFAULT_DEBOUNCE_TICKS,
         unhealthy_ticks: int = DEFAULT_UNHEALTHY_TICKS,
+        carrier_down_ticks: int = DEFAULT_CARRIER_DOWN_TICKS,
         cooldown_sec: float = DEFAULT_COOLDOWN_SEC,
         heartbeat_sec: float = DEFAULT_HEARTBEAT_SEC,
         preflight_backoff_sec: float = DEFAULT_PREFLIGHT_BACKOFF_SEC,
@@ -750,6 +758,7 @@ class AutoDockController:
         self.port = int(port)
         self.debounce_ticks = max(1, int(debounce_ticks))
         self.unhealthy_ticks = max(1, int(unhealthy_ticks))
+        self.carrier_down_ticks = max(1, int(carrier_down_ticks))
         self.cooldown_sec = float(cooldown_sec)
         self.heartbeat_sec = float(heartbeat_sec)
         self.preflight_backoff_sec = max(0.0, float(preflight_backoff_sec))
@@ -782,6 +791,27 @@ class AutoDockController:
         self._last_heartbeat_mono: float = 0.0
         self._preflight_defer_until_mono: float = 0.0
         self._last_defer_reason: str = ""
+        self._carrier_misses: int = 0
+
+    def _carrier_lost(self, carrier_up: bool) -> bool:
+        """Count one carrier read; True once ``carrier_down_ticks`` in a row have missed.
+
+        Kept in memory, not in the state file: a restarted daemon starts the count again,
+        which can only delay the verdict, never hasten it.
+        """
+        if carrier_up:
+            self._carrier_misses = 0
+            return False
+        self._carrier_misses = min(self._carrier_misses + 1, self.carrier_down_ticks)
+        return self._carrier_misses >= self.carrier_down_ticks
+
+    def _carrier_miss_decision(self, state: dict[str, Any], default_phase: str) -> StepDecision:
+        """A carrier miss that has not lasted: report it, change nothing."""
+        return StepDecision(
+            action="wait",
+            phase=str(state.get("phase") or default_phase),
+            reason=f"carrier_miss:{self._carrier_misses}/{self.carrier_down_ticks}",
+        )
 
     def _commit_state(
         self,
@@ -828,14 +858,15 @@ class AutoDockController:
         if cstate.get("active"):
             # Check physical carrier locally first (no :22 sshd preauth spam while docked)
             carrier_up = self._probe_carrier()
+            carrier_lost = self._carrier_lost(carrier_up)
             lease_bid = int(cstate.get("boot_id") or 0)
             cur_bid = self._boot_id()
             stale_boot = lease_bid > 0 and cur_bid > 0 and lease_bid != cur_bid
             alive = False if stale_boot else self._is_alive(cstate)
 
             # Physical cable pulled, pre-reboot stale lease, or cluster process died -> deadman restore
-            if not carrier_up or not alive:
-                if not carrier_up:
+            if carrier_lost or not alive:
+                if carrier_lost:
                     why = "cable_unplugged"
                 elif stale_boot:
                     why = "pre_reboot_lease_cleared"
@@ -845,17 +876,22 @@ class AutoDockController:
                 state["consecutive_ready"] = 0
                 state["consecutive_fail"] = 0
                 mutated: set[str] = set()
-                if not carrier_up:
+                if carrier_lost:
                     state["paused_until_undock"] = False
                     mutated.add("paused_until_undock")
                 elif not stale_boot:
                     state["cooldown_until_epoch"] = epoch + self.cooldown_sec
                     mutated.add("cooldown_until_epoch")
-                state["phase"] = "idle" if (not carrier_up or stale_boot) else "cooldown"
+                state["phase"] = "idle" if (carrier_lost or stale_boot) else "cooldown"
                 state["last_event"] = "deadman_down"
                 state["last_reason"] = why
                 self._commit_state(orig, state, mutated_controls=mutated)
                 return StepDecision(action="stopped", phase=state["phase"], reason=why)
+
+            if not carrier_up:
+                # A live cluster and one missed carrier read: not an unplugged cable yet.
+                # Nothing is stopped, probed or written until the miss has lasted.
+                return self._carrier_miss_decision(state, "active")
 
             if _is_within_boot_grace(cstate, epoch):
                 state["phase"] = "booting_external"
@@ -905,7 +941,12 @@ class AutoDockController:
 
         # ── Branch B: TB5 cluster is NOT active ──
         carrier_up = self._probe_carrier()
-        if not carrier_up:
+        carrier_lost = self._carrier_lost(carrier_up)
+        if not carrier_up and not carrier_lost:
+            # One missed read must not release the manual-down latch or reset the dock
+            # debounce: it did both on 2026-12-07 and 2026-12-08, minutes after `tb5 down`.
+            return self._carrier_miss_decision(state, "idle")
+        if carrier_lost:
             # ONLY physical cable unplug clears the manual-down pause latch
             cleared = bool(state.get("paused_until_undock"))
             state["paused_until_undock"] = False

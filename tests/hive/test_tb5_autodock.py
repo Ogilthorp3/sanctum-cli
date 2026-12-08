@@ -175,10 +175,15 @@ def test_autodock_debounce_start_heartbeat_and_cable_pull(
     assert ctrl.step(now_mono=325.0, now_epoch=1315.0).action == "healthy"
     assert len(heartbeats) == 1
 
-    # Cable pulled -> IMMEDIATE deadman teardown on 1st tick
+    # Cable pulled -> deadman teardown once the carrier has missed 3 reads in a row (about
+    # 10 s at the default poll). Not on the first miss: see the one-missed-read tests below.
     bridge[0] = False
     bridge[1] = False
-    dec_pull = ctrl.step(now_mono=330.0, now_epoch=1320.0)
+    dec_miss = ctrl.step(now_mono=330.0, now_epoch=1320.0)
+    assert dec_miss.action == "wait" and dec_miss.reason == "carrier_miss:1/3"
+    assert ctrl.step(now_mono=335.0, now_epoch=1325.0).reason == "carrier_miss:2/3"
+    assert len(stops) == 0
+    dec_pull = ctrl.step(now_mono=340.0, now_epoch=1330.0)
     assert dec_pull.action == "stopped"
     assert dec_pull.reason == "cable_unplugged"
     assert len(stops) == 1
@@ -216,10 +221,28 @@ def test_autodock_manual_down_latch_survives_mbp_sleep_and_rearms_only_on_undock
     assert ctrl.step(now_mono=20.0, now_epoch=1010.0).action == "paused"
     assert len(starts) == 0
 
-    # Physical unplug (carrier_up=False) clears latch
+    # One missed carrier read with the cable still in (a slow `ifconfig`) -> latch MUST STAY SET.
+    # On 2026-12-07 and 2026-12-08 one such miss re-armed the dock minutes after `tb5 down`.
     bridge[0] = False
     bridge[1] = False
-    assert ctrl.step(now_mono=25.0, now_epoch=1015.0).action == "idle"
+    dec_blip = ctrl.step(now_mono=22.0, now_epoch=1012.0)
+    assert dec_blip.action == "wait" and dec_blip.reason == "carrier_miss:1/3"
+    assert dec_blip.phase == "paused_until_undock"
+    assert load_autodock_state()["paused_until_undock"] is True
+    bridge[0] = True
+    bridge[1] = True
+    assert ctrl.step(now_mono=23.0, now_epoch=1013.0).action == "paused"
+    assert load_autodock_state()["paused_until_undock"] is True
+    assert len(starts) == 0
+
+    # Physical unplug (carrier down on 3 reads in a row) clears latch, and not before
+    bridge[0] = False
+    bridge[1] = False
+    assert ctrl.step(now_mono=25.0, now_epoch=1015.0).action == "wait"
+    assert ctrl.step(now_mono=26.0, now_epoch=1016.0).action == "wait"
+    assert load_autodock_state()["paused_until_undock"] is True
+    dec_undock = ctrl.step(now_mono=27.0, now_epoch=1017.0)
+    assert dec_undock.action == "idle" and dec_undock.reason == "cable disconnected; auto-dock re-armed"
     assert load_autodock_state()["paused_until_undock"] is False
 
     # Replug boots automatically
@@ -302,13 +325,114 @@ def test_autodock_respects_external_boot_grace_cable_pull_and_unhealthy_threshol
     assert dec.action == "stopped" and dec.reason == "endpoint_unhealthy"
     assert len(stops) == 1
 
-    # Physical cable pull during booting MUST stop immediately (never wait 300s)
+    # Physical cable pull during booting MUST stop on the third missed read (never wait 300s)
     cluster["phase"] = "booting"
     bridge[0] = False
     bridge[1] = False
-    dec_boot_pull = ctrl.step(now_mono=25.0, now_epoch=now_dt.timestamp() + 35.0)
+    assert ctrl.step(now_mono=25.0, now_epoch=now_dt.timestamp() + 35.0).action == "wait"
+    assert ctrl.step(now_mono=30.0, now_epoch=now_dt.timestamp() + 40.0).action == "wait"
+    assert len(stops) == 1
+    dec_boot_pull = ctrl.step(now_mono=35.0, now_epoch=now_dt.timestamp() + 45.0)
     assert dec_boot_pull.action == "stopped" and dec_boot_pull.reason == "cable_unplugged"
     assert len(stops) == 2
+
+
+def test_autodock_one_missed_carrier_read_does_not_stop_a_live_cluster(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A carrier miss that does not last is reported and nothing else.
+
+    The carrier probe is an ``ifconfig`` call with a 3 s limit. Four times between
+    2026-12-06 and 2026-12-08 the daemon logged an unplugged cable and saw the link up
+    again 6 to 34 s later: twice it stopped a healthy cluster on that single read.
+    """
+    monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
+
+    bridge = [True, True]
+    cluster: dict[str, Any] = {
+        "active": True,
+        "phase": "running",
+        "pid": os.getpid(),
+        "endpoint": "http://127.0.0.1:31337/v1",
+    }
+    stops: list[int] = []
+    endpoint_probes: list[int] = []
+    ctrl = AutoDockController(
+        unhealthy_ticks=2,
+        probe_bridge_fn=lambda: (bridge[0], bridge[1]),
+        probe_endpoint_fn=lambda _ep: (endpoint_probes.append(1) or True),
+        load_cluster_fn=lambda: dict(cluster),
+        is_alive_fn=lambda _c: True,
+        stop_cluster_fn=lambda: (stops.append(1) or {"ok": True}),
+        heartbeat_fn=lambda: True,
+    )
+    assert ctrl.step(now_mono=10.0, now_epoch=1000.0).action == "healthy"
+    probes_before = len(endpoint_probes)
+
+    # Misses that never last three reads: each good read starts the count again
+    seen = []
+    for i, up in enumerate([False, True, False, False, True, False, False]):
+        bridge[0] = bridge[1] = up
+        seen.append(ctrl.step(now_mono=15.0 + 5 * i, now_epoch=1005.0 + 5 * i))
+    assert [d.action for d in seen] == ["wait", "healthy", "wait", "wait", "healthy", "wait", "wait"]
+    assert [d.reason for d in seen if d.action == "wait"] == [
+        "carrier_miss:1/3",
+        "carrier_miss:1/3",
+        "carrier_miss:2/3",
+        "carrier_miss:1/3",
+        "carrier_miss:2/3",
+    ]
+    assert all(d.phase == "active" for d in seen)
+    assert stops == []
+    assert load_autodock_state()["phase"] == "active"
+    # A missed read decides nothing: the endpoint is probed only on the two good reads
+    assert len(endpoint_probes) - probes_before == 2
+
+    # The third miss in a row is the unplugged cable
+    dec = ctrl.step(now_mono=60.0, now_epoch=1050.0)
+    assert dec.action == "stopped" and dec.reason == "cable_unplugged"
+    assert len(stops) == 1
+
+
+def test_autodock_dead_cluster_is_named_for_what_is_known_and_ticks_one_is_immediate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
+
+    cluster: dict[str, Any] = {
+        "active": True,
+        "phase": "running",
+        "pid": os.getpid(),
+        "endpoint": "http://127.0.0.1:31337/v1",
+    }
+
+    # The cluster process died on the same tick as one missed carrier read: it is stopped,
+    # and for the reason that is established (with its cooldown), not as an unplugged cable
+    stops: list[int] = []
+    ctrl = AutoDockController(
+        probe_bridge_fn=lambda: (False, False),
+        probe_endpoint_fn=lambda _ep: True,
+        load_cluster_fn=lambda: dict(cluster),
+        is_alive_fn=lambda _c: False,
+        stop_cluster_fn=lambda: (stops.append(1) or {"ok": True}),
+    )
+    dec = ctrl.step(now_mono=10.0, now_epoch=1000.0)
+    assert dec.action == "stopped" and dec.reason == "cluster_pid_exited" and dec.phase == "cooldown"
+    assert len(stops) == 1
+
+    # carrier_down_ticks=1 is the old behaviour: the first miss is the unplugged cable
+    stops_now: list[int] = []
+    ctrl_now = AutoDockController(
+        carrier_down_ticks=1,
+        probe_bridge_fn=lambda: (False, False),
+        probe_endpoint_fn=lambda _ep: True,
+        load_cluster_fn=lambda: dict(cluster),
+        is_alive_fn=lambda _c: True,
+        stop_cluster_fn=lambda: (stops_now.append(1) or {"ok": True}),
+    )
+    dec_now = ctrl_now.step(now_mono=10.0, now_epoch=1000.0)
+    assert dec_now.action == "stopped" and dec_now.reason == "cable_unplugged"
+    assert len(stops_now) == 1
 
 
 def test_heartbeat_cluster_lease_and_strict_loopback_guard(
