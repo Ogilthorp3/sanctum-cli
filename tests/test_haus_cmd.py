@@ -309,6 +309,103 @@ def test_unified_update_includes_rust_suite_step(
     assert called == ["rust:False"]
 
 
+def _make_operator_hub(root: Path) -> None:
+    """Create the two files ``is_operator_haus`` looks for."""
+    (root / "secrets").mkdir(parents=True, exist_ok=True)
+    (root / "secrets" / "ha-token").write_text("not-a-real-token\n", encoding="utf-8")
+    live = root / "launchagents" / "live"
+    live.mkdir(parents=True, exist_ok=True)
+    (live / "haus.sanctum.signal-cli.plist").write_bytes(
+        plistlib.dumps({"Label": "haus.sanctum.signal-cli"})
+    )
+
+
+def test_suite_update_leaves_an_operator_hub_alone_unless_forced(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The plain update must not replace lane-deployed engines on an operator hub.
+
+    Found 2026-12-08: the hub still recorded an old ``release_tag``, so
+    ``sanctum update --dry-run`` answered ``would upgrade rust-v1.0.5 -> rust-v1.0.6``.
+    The real run would have replaced ``proxyd`` and ``sanctum-mlx`` under their manifests
+    with an older build and restarted the brain on it.
+    """
+    monkeypatch.setenv("SANCTUM_RUST_STATE", str(tmp_path / "rust-suite.json"))
+    monkeypatch.setenv("SANCTUM_DRAGON_DIR", str(tmp_path / "dragon"))
+    monkeypatch.setenv("SANCTUM_YODA_STATE", str(tmp_path / "yoda.json"))
+    monkeypatch.setenv("SANCTUM_HIVE_PULSE_URL", "https://hive.test")
+
+    root = haus_cmd.sanctum_root()
+    bin_dir = root / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    (bin_dir / "sanctum-mlx").write_bytes(b"lane build of the brain")
+    (bin_dir / "proxyd").write_bytes(b"lane build of the proxy")
+    haus_cmd.save_rust_state({"release_tag": "rust-v1.0.0", "tar_sha256": "old"})
+    _make_operator_hub(root)
+    assert haus_cmd.is_operator_haus()
+
+    tar_bytes, sha = _make_rust_tar_bytes()
+    requests: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        if request.url.path == "/latest.json":
+            return httpx.Response(
+                200,
+                json={
+                    "latest_version": "1.0.3",
+                    "rust_tag": "rust-v1.0.3",
+                    "rust_url": "https://hive.test/rust-v1.0.3.tar.gz",
+                    "rust_sha256": sha,
+                },
+            )
+        if request.url.path == "/rust-v1.0.3.tar.gz":
+            return httpx.Response(200, content=tar_bytes)
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    started: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        started.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(haus_cmd.subprocess, "run", fake_run)
+    monkeypatch.setattr(update_cmd.shutil, "which", lambda n: f"/opt/homebrew/bin/{n}")
+
+    def untouched() -> None:
+        assert requests == []  # decided before any network call
+        assert not [cmd for cmd in started if cmd[:1] == ["launchctl"]]  # no agent restarted
+        assert (bin_dir / "sanctum-mlx").read_bytes() == b"lane build of the brain"
+        assert (bin_dir / "proxyd").read_bytes() == b"lane build of the proxy"
+        assert haus_cmd.load_rust_state()["release_tag"] == "rust-v1.0.0"
+
+    for dry_run in (True, False):
+        ok, msg = haus_cmd.update_rust_suite_if_needed(dry_run=dry_run, transport=transport)
+        assert ok
+        assert msg == haus_cmd.OPERATOR_HUB_SUITE_SKIP
+    untouched()
+
+    # The command a user types says so and replaces nothing.
+    res = runner.invoke(app, ["update", "--skip-self-test"])
+    assert res.exit_code == 0, res.output
+    assert "operator hub" in res.output
+    untouched()
+
+    res = runner.invoke(app, ["haus", "update"])
+    assert res.exit_code == 0, res.output
+    assert "operator hub" in res.output
+    untouched()
+
+    # `--force` is the deliberate way through.
+    ok, msg = haus_cmd.update_rust_suite_if_needed(force=True, transport=transport)
+    assert ok, msg
+    assert "rust-v1.0.3" in msg
+    assert requests == ["/latest.json", "/rust-v1.0.3.tar.gz"]
+    assert (bin_dir / "proxyd").read_bytes() == b"#!/bin/sh\necho proxyd\n"
+    assert haus_cmd.load_rust_state()["release_tag"] == "rust-v1.0.3"
+
+
 def test_first_breath_greeting_happy_and_warming_up(tmp_path: Path) -> None:
     certs_dir = tmp_path / "certs"
     certs_dir.mkdir()
