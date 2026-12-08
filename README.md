@@ -34,7 +34,7 @@ The beta-safe command set runs on any Mac:
 | `sanctum hive join / seal / leave / stats` | Opt-in zero-PII Hive counter + cryptographic Sovereign Seal (`Seed #1` & `Founding Circle #2–#10`) + local SVG crest | ✅ |
 | `sanctum hive swarm init / serve / submit / work / status / ledger / drill` | Collective Apple Silicon GPU/RAM Compute Grid: PQ `SLH-DSA+Ed25519` signed zero-RCE work packets, Byzantine 3-node quorum, DiLoCo federated LoRA aggregation, and BitTorrent-style reciprocal GPU-second credits | ✅ |
 | `sanctum hive tb5 status / bench / up / down / watch` | Thunderbolt 5 Apple Silicon Cluster Mode: pools heterogeneous Macs (e.g. 64 GB + 128 GB = 192 GB unified RAM) via native Rust `sanctum-mlx` asymmetric pipeline or 50/50 tensor sharding (`GLM-5.3` 320B-A18B + Lightning MTP), zero-touch cable auto-dock (`watch` / `install-autodock`), and safe local MLX RAM park/unpark | ✅ |
-| `sanctum crypto audit` | Live 4-scenario post-quantum & crypto-apocalypse audit (zero-RSA PKI, `X25519MLKEM768` TLS 1.3, PQ SSH, FIPS 204/205 `ML-DSA` + `SLH-DSA`, S4 PSK & at-rest checks) | ✅ |
+| `sanctum crypto audit` | Live 4-scenario post-quantum & crypto-apocalypse audit (zero-RSA PKI, `X25519MLKEM768` TLS 1.3, hybrid vs classical tailnet handshake per peer, PQ SSH, FIPS 204/205 `ML-DSA` + `SLH-DSA`, S4 PSK & at-rest checks) | ✅ |
 | `sanctum linkedin export` | Zero-dependency 1st-degree LinkedIn connections -> styled `.xlsx` workbook (interactive local browser CDP or `--from-csv` `.zip`/`Connections.csv`) | ✅ |
 | Sigstore release signing | Keyless OIDC cosign bundles + SLSA build provenance (`release.yml`) | ✅ |
 

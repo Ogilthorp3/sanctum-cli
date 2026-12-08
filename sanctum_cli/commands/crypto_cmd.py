@@ -1,8 +1,9 @@
 """``sanctum crypto audit`` — Post-Quantum & Crypto-Apocalypse posture auditor.
 
 Audits local PKI certificates (zero RSA, leaf lifetimes), live TLS 1.3 hybrid
-post-quantum KEX (`X25519MLKEM768`), OpenSSH PQ KEX & hybrid `ML-DSA-44+Ed25519`
-authentication, NIST FIPS 204/205 hash-based signature availability (`ML-DSA-65`,
+post-quantum KEX (`X25519MLKEM768`), the handshake each tailnet peer negotiated
+(Tailscale 1.106+ hybrid or classical WireGuard), OpenSSH PQ KEX & hybrid
+`ML-DSA-44+Ed25519` authentication, NIST FIPS 204/205 hash-based signature availability (`ML-DSA-65`,
 `SLH-DSA-SHA2-128s`), disk encryption, and Vault Armor / S4 PSK transport readiness.
 
 Produces a 4-scenario survival scorecard:
@@ -14,6 +15,7 @@ Produces a 4-scenario survival scorecard:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import platform
@@ -34,6 +36,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from sanctum_cli.errors import ExitCode
+from sanctum_cli.net.tailnet import PQ_HANDSHAKE_MIN_VERSION, classify_peer_handshakes
 
 console = Console()
 crypto_app = typer.Typer(
@@ -46,6 +49,9 @@ _SKIP_CERT_DIRS = {"retired", "staging-pqc"}
 _MAX_LEAF_WARN_DAYS = 398
 _MAX_LEAF_FAIL_DAYS = 1100
 _PQ_KEX_RE = re.compile(r"(X25519MLKEM768|MLKEM\d+|sntrup761x25519)", re.IGNORECASE)
+_TAILSCALE_APP = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+_TAILNET_PROBE_MAX = 16
+_SAFE_PEER_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 POSTURE = "lattice hybrids + hash-based signatures + symmetric S4"
 
 
@@ -247,6 +253,148 @@ def check_live_tls_pq_kex(sanctum_dir: Path, *, skip_network: bool = False) -> C
         status="PASS",
         summary=f"All {len(probed)} live TLS 1.3 listeners negotiated hybrid PQ KEX",
         detail=", ".join(probed),
+    )
+
+
+def _resolve_tailscale() -> str | None:
+    for cand in (
+        "/opt/homebrew/bin/tailscale",
+        "/usr/local/bin/tailscale",
+        shutil.which("tailscale") or "",
+        _TAILSCALE_APP,
+    ):
+        if cand and Path(cand).is_file():
+            return cand
+    return None
+
+
+def _tailscale_status(ts_bin: str) -> dict[str, Any] | None:
+    """Parsed ``tailscale status --json``: a read of the local daemon, no network."""
+    try:
+        proc = subprocess.run(
+            [ts_bin, "status", "--json"], capture_output=True, text=True, timeout=8, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _tailscale_tunnel_ping(ts_bin: str, peer: str) -> None:
+    """One ping THROUGH the tunnel, so the two nodes exchange a handshake.
+
+    ``--tsmp`` on purpose: the default disco ping can be answered over a relay
+    without the WireGuard tunnel ever coming up, and it exits non-zero when it is.
+    """
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(
+            [ts_bin, "ping", "--tsmp", "--c", "1", "--timeout", "3s", peer],
+            capture_output=True,
+            timeout=6,
+            check=False,
+        )
+
+
+def check_tailnet_pq_handshake(*, skip_network: bool = False, probe: bool = False) -> CryptoCheck:
+    """Report which tailnet peers negotiated the post-quantum hybrid handshake.
+
+    The tailnet is the layer under every Sanctum mesh. Since Tailscale 1.106 two
+    nodes add a post-quantum hybrid to the WireGuard handshake, but only when both
+    run 1.106 or later: one stale peer keeps its tunnels classical and nothing
+    else on the node shows it. A classical peer is a WARN, not a FAIL: the fix is
+    on that other device, and TLS or SSH inside the tunnel may still be hybrid.
+
+    By default this only reads what the local daemon already knows. ``probe``
+    first sends one tunnel ping to each online peer that has no handshake on
+    record, so idle phones and tablets can be measured too.
+    """
+    cid, cat = "tailnet_pq_handshake", "Tailnet"
+    ts_bin = _resolve_tailscale()
+    if not ts_bin:
+        return CryptoCheck(
+            id=cid, category=cat, status="SKIP", summary="Tailscale is not installed on this node"
+        )
+    status = _tailscale_status(ts_bin)
+    if status is None:
+        return CryptoCheck(
+            id=cid, category=cat, status="SKIP", summary="Tailscale status could not be read"
+        )
+    peers = classify_peer_handshakes(status)
+    if peers.backend_state and peers.backend_state != "Running":
+        return CryptoCheck(
+            id=cid,
+            category=cat,
+            status="SKIP",
+            summary=f"Tailnet is not running (state: {peers.backend_state})",
+        )
+    needs = ".".join(str(n) for n in PQ_HANDSHAKE_MIN_VERSION)
+    if peers.local_predates_hybrid:
+        return CryptoCheck(
+            id=cid,
+            category=cat,
+            status="WARN",
+            summary=(
+                f"Tailscale {peers.local_version.split('-')[0]} on this node predates the "
+                f"post-quantum handshake (needs {needs} or later on both ends)"
+            ),
+            detail="every tunnel from this node is classical WireGuard; upgrade Tailscale here",
+        )
+
+    if probe and not skip_network and peers.probeable:
+        for name in peers.probeable[:_TAILNET_PROBE_MAX]:
+            # The name comes from another device: never let it be read as a flag.
+            if _SAFE_PEER_RE.fullmatch(name):
+                _tailscale_tunnel_ping(ts_bin, name)
+        refreshed = _tailscale_status(ts_bin)
+        if refreshed is not None:
+            peers = classify_peer_handshakes(refreshed)
+
+    if peers.measured == 0 and not peers.unmeasured:
+        return CryptoCheck(id=cid, category=cat, status="SKIP", summary="No tailnet peers")
+
+    notes: list[str] = []
+    if peers.classical:
+        notes.append("classical: " + ", ".join(peers.classical))
+    if peers.hybrid:
+        notes.append("hybrid: " + ", ".join(peers.hybrid))
+    if peers.unmeasured:
+        notes.append("not measured (no handshake on record): " + ", ".join(peers.unmeasured))
+    if peers.classical:
+        notes.append(f"fix: Tailscale {needs} or later on each classical peer")
+        return CryptoCheck(
+            id=cid,
+            category=cat,
+            status="WARN",
+            summary=(
+                f"{len(peers.classical)} of {peers.measured} measured tailnet peer(s) "
+                "on the classical handshake"
+            ),
+            detail="; ".join(notes),
+        )
+    if peers.measured == 0:
+        hint = "" if probe else " (try --probe-tailnet)"
+        return CryptoCheck(
+            id=cid,
+            category=cat,
+            status="SKIP",
+            summary=f"No tailnet peer has a handshake on record to measure{hint}",
+            detail="; ".join(notes),
+        )
+    left_out = f" ({len(peers.unmeasured)} not measured)" if peers.unmeasured else ""
+    return CryptoCheck(
+        id=cid,
+        category=cat,
+        status="PASS",
+        summary=(
+            f"All {peers.measured} measured tailnet peers negotiated the post-quantum "
+            f"hybrid handshake{left_out}"
+        ),
+        detail="; ".join(notes),
     )
 
 
@@ -507,6 +655,7 @@ def run_crypto_audit(
     sanctum_dir: Path | None = None,
     home_dir: Path | None = None,
     skip_network: bool = False,
+    probe_tailnet: bool = False,
 ) -> dict[str, Any]:
     """Run all cryptographic posture checks and build the 4-scenario survival scorecard."""
     home = home_dir or Path.home()
@@ -515,6 +664,7 @@ def run_crypto_audit(
     checks = [
         check_pki_certs(sdir),
         check_live_tls_pq_kex(sdir, skip_network=skip_network),
+        check_tailnet_pq_handshake(skip_network=skip_network, probe=probe_tailnet),
         check_ssh_pq_posture(home),
         check_hash_pq_readiness(),
         check_vault_disk_and_s4(sdir),
@@ -523,9 +673,14 @@ def run_crypto_audit(
     by_id = {c.id: c for c in checks}
 
     s1_rsa = "PASS" if by_id["pki_zero_rsa"].status != "FAIL" else "FAIL"
+    # A classical tailnet tunnel is exactly what an ECC break opens, so it keeps S2
+    # off PASS. SKIP (no Tailscale, no peers, nothing measured) proves nothing either
+    # way and does not count against the node.
     s2_ecc = (
         "PASS"
-        if by_id["tls_pq_kex"].status != "FAIL" and by_id["ssh_pq_posture"].status == "PASS"
+        if by_id["tls_pq_kex"].status != "FAIL"
+        and by_id["ssh_pq_posture"].status == "PASS"
+        and by_id["tailnet_pq_handshake"].status != "WARN"
         else "WARN"
     )
     s3_lattice = "PASS" if by_id["hash_pq_readiness"].status == "PASS" else "WARN"
@@ -561,13 +716,26 @@ def crypto_audit_command(
         bool, typer.Option("--strict", help="Exit non-zero if any check fails.")
     ] = False,
     skip_network: Annotated[
-        bool, typer.Option("--skip-network", help="Skip live TLS listener probes.")
+        bool,
+        typer.Option("--skip-network", help="Skip live TLS listener probes and tailnet pings."),
+    ] = False,
+    probe_tailnet: Annotated[
+        bool,
+        typer.Option(
+            "--probe-tailnet",
+            help=(
+                "Send one tunnel ping to each online tailnet peer that has no handshake on "
+                "record, so idle devices are measured too."
+            ),
+        ),
     ] = False,
     sanctum_dir: Annotated[
         Path | None, typer.Option("--sanctum-dir", help="Override ~/.sanctum directory.")
     ] = None,
 ) -> None:
-    report = run_crypto_audit(sanctum_dir=sanctum_dir, skip_network=skip_network)
+    report = run_crypto_audit(
+        sanctum_dir=sanctum_dir, skip_network=skip_network, probe_tailnet=probe_tailnet
+    )
     if json_output:
         typer.echo(json.dumps(report, indent=2))
     else:
