@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from typer.testing import CliRunner
 
 from sanctum_cli.cli import app as cli_app
+from sanctum_cli.hive import tb5_autodock
 from sanctum_cli.hive.tb5_autodock import (
     AutoDockController,
     PreflightResult,
@@ -18,7 +21,9 @@ from sanctum_cli.hive.tb5_autodock import (
     latch_manual_down,
     load_autodock_state,
     parse_mbp_preflight,
+    probe_bridge_carrier,
     probe_cluster_endpoint,
+    read_bridge_carrier,
     set_autodock_enabled,
 )
 from sanctum_cli.hive.tb5_cluster import (
@@ -433,6 +438,104 @@ def test_autodock_dead_cluster_is_named_for_what_is_known_and_ticks_one_is_immed
     dec_now = ctrl_now.step(now_mono=10.0, now_epoch=1000.0)
     assert dec_now.action == "stopped" and dec_now.reason == "cable_unplugged"
     assert len(stops_now) == 1
+
+
+def test_read_bridge_carrier_names_the_kind_of_miss(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missed read says what kind it was. Only ``status_not_active`` is about the cable."""
+
+    def answering(returncode: int, stdout: str) -> Any:
+        return lambda *_a, **_k: SimpleNamespace(returncode=returncode, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(tb5_autodock.subprocess, "run", answering(0, "bridge0: flags=8863\n\tstatus: active\n"))
+    assert read_bridge_carrier() == (True, "")
+    assert probe_bridge_carrier(check_peer=False) == (True, True)
+
+    monkeypatch.setattr(tb5_autodock.subprocess, "run", answering(0, "bridge0: flags=8822\n\tstatus: inactive\n"))
+    assert read_bridge_carrier() == (False, "status_not_active")
+    assert probe_bridge_carrier(check_peer=False) == (False, False)
+
+    monkeypatch.setattr(tb5_autodock.subprocess, "run", answering(1, ""))
+    assert read_bridge_carrier() == (False, "ifconfig_rc=1")
+
+    def timed_out(*_a: Any, **_k: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd="ifconfig", timeout=3)
+
+    monkeypatch.setattr(tb5_autodock.subprocess, "run", timed_out)
+    assert read_bridge_carrier() == (False, "ifconfig_timeout")
+    assert probe_bridge_carrier(check_peer=False) == (False, False)
+
+    def no_binary(*_a: Any, **_k: Any) -> Any:
+        raise FileNotFoundError("ifconfig")
+
+    monkeypatch.setattr(tb5_autodock.subprocess, "run", no_binary)
+    assert read_bridge_carrier() == (False, "ifconfig_FileNotFoundError")
+
+
+def test_autodock_miss_reason_says_what_kind_of_miss_it_was(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With the default probe, a miss's reason carries its kind.
+
+    The four events of 2026-12-06 to 2026-12-08 left no way to tell a probe that timed
+    out from a link that dropped. The first line of a miss now says which it was.
+    """
+    monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
+
+    def no_peer_probe(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a carrier read must not touch the peer")
+
+    monkeypatch.setattr(tb5_autodock.socket, "create_connection", no_peer_probe)
+    reads = [(True, ""), (False, "ifconfig_timeout"), (False, "status_not_active"), (True, "")]
+    monkeypatch.setattr(tb5_autodock, "read_bridge_carrier", lambda *_a, **_k: reads.pop(0))
+
+    cluster: dict[str, Any] = {
+        "active": True,
+        "phase": "running",
+        "pid": os.getpid(),
+        "endpoint": "http://127.0.0.1:31337/v1",
+    }
+    stops: list[int] = []
+    ctrl = AutoDockController(
+        probe_endpoint_fn=lambda _ep: True,
+        load_cluster_fn=lambda: dict(cluster),
+        is_alive_fn=lambda _c: True,
+        stop_cluster_fn=lambda: (stops.append(1) or {"ok": True}),
+        heartbeat_fn=lambda: True,
+    )
+    assert ctrl.step(now_mono=10.0, now_epoch=1000.0).action == "healthy"
+    assert ctrl.step(now_mono=15.0, now_epoch=1005.0).reason == "carrier_miss:1/3:ifconfig_timeout"
+    assert ctrl.step(now_mono=20.0, now_epoch=1010.0).reason == "carrier_miss:2/3:status_not_active"
+    assert ctrl.step(now_mono=25.0, now_epoch=1015.0).action == "healthy"
+    assert reads == [] and stops == []
+
+
+def test_manual_down_latch_is_not_lost_to_one_missed_carrier_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``tb5 down`` reads the carrier to decide whether there is a dock to pause.
+
+    One missed read there left no latch, and the daemon would dock again seconds later.
+    """
+    monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
+    monkeypatch.setattr(tb5_autodock.time, "sleep", lambda _s: None)
+
+    reads = [(False, False), (True, True)]
+    monkeypatch.setattr(tb5_autodock, "probe_bridge_carrier", lambda **_k: reads.pop(0))
+    state = latch_manual_down()
+    assert state["paused_until_undock"] is True and state["phase"] == "paused_until_undock"
+    assert reads == []
+
+    # Three misses in a row: the cable is out, and there is no dock to pause
+    calls: list[int] = []
+    monkeypatch.setattr(tb5_autodock, "probe_bridge_carrier", lambda **_k: (calls.append(1) or (False, False)))
+    state = latch_manual_down()
+    assert state["paused_until_undock"] is False and state["phase"] == "idle"
+    assert len(calls) == 3
+
+    # A caller that already knows is not second-guessed
+    calls.clear()
+    assert latch_manual_down(bridge_active=True)["paused_until_undock"] is True
+    assert calls == []
 
 
 def test_heartbeat_cluster_lease_and_strict_loopback_guard(
