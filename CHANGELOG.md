@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.15] - 2026-12-08
+
+### Security
+
+- **Rust Engine Suite `rust-v1.0.7`: NSA advisory PP-26-4956 applied to the engines (`sanctum haus install`, `sanctum haus update`)**:
+  - `sanctum-mlx` now serves TLS 1.3 only, as `proxyd` and `sanctum-pq-terminator` already did. **Breaking for a TLS 1.2-only client** of a node's model server, for example a script on the Python that ships with Apple's command line tools (LibreSSL): move that client to a TLS 1.3 stack before you update the node that serves it. `sanctum update --cli-only` updates the CLI and leaves the engines as they are.
+  - Hybrid post-quantum key exchange (`X25519MLKEM768`) stays the first choice, and a classical client still connects. New and off by default: `SANCTUM_TLS_KX=hybrid-only` on `sanctum-mlx`, `proxyd` or `sanctum-pq-terminator` refuses every client without ML-KEM, and an unknown value stops the service at start. Each service logs the policy in force when it starts, and the terminator logs the group each connection negotiated, so you can see who would be cut off before you switch.
+  - Dependencies: `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659) and, in `sanctum-vault`, `ctutils` 0.4.9 (RUSTSEC-2026-0385).
+  - The suite is signed with Developer ID and accepted by Apple's notary service before it is published. `sanctum haus install` and `sanctum haus update` verify its SHA-256 before anything is installed.
+
 ### Added
 
 - **Tailnet handshake check in `sanctum crypto audit` (`tailnet_pq_handshake`)**:
