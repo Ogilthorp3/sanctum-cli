@@ -175,6 +175,12 @@ def is_operator_haus() -> bool:
     )
 
 
+OPERATOR_HUB_SUITE_SKIP = (
+    "skipped on this operator hub: its engines are deployed by their own lanes "
+    "(`sanctum haus update --force` replaces them with the public suite)"
+)
+
+
 def fetch_latest_rust_release(
     *, transport: httpx.BaseTransport | None = None
 ) -> dict[str, str]:
@@ -1426,12 +1432,21 @@ def post_r2d2_heartbeat(
 def update_rust_suite_if_needed(
     *,
     dry_run: bool = False,
+    force: bool = False,
     transport: httpx.BaseTransport | None = None,
 ) -> tuple[bool, str]:
-    """Update installed Rust suite binaries + mlx.metallib to latest release if newer."""
+    """Update installed Rust suite binaries + mlx.metallib to latest release if newer.
+
+    On an operator hub each engine is deployed by its own lane, with a manifest that a
+    sentinel compares to the installed file. The public suite would replace all of them
+    at once and restart the core agents, so it is skipped there unless ``force`` is set.
+    The decision comes before any network call.
+    """
     st = load_rust_state()
     if not st.get("release_tag"):
         return True, "not installed"
+    if is_operator_haus() and not force:
+        return True, OPERATOR_HUB_SUITE_SKIP
 
     latest = fetch_latest_rust_release(transport=transport)
     cur_tag = str(st.get("release_tag") or "")
@@ -1794,11 +1809,15 @@ def haus_status(
 @app.command("update", help="Update all sanctum-rs Rust binaries and mlx.metallib to latest.")
 def haus_update(
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Check only, do not apply.")] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Replace the engines even on an operator hub."),
+    ] = False,
 ) -> None:
     if not is_rust_suite_installed():
         console.print("[yellow]Rust suite not managed here yet.[/] Run `sanctum haus install`.")
         raise typer.Exit(code=1)
-    ok, msg = update_rust_suite_if_needed(dry_run=dry_run)
+    ok, msg = update_rust_suite_if_needed(dry_run=dry_run, force=force)
     if ok:
         console.print(f"[green]✓[/] Rust suite: {msg}")
     else:

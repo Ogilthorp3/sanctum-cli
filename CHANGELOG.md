@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The plain update no longer replaces the engines of an operator hub (`sanctum update`, `sanctum haus update`)**:
+  - On a hub whose engines are deployed one by one by their own lanes, the update treated an old suite record (`~/.sanctum/state/rust-suite.json`) as a suite install. It would have downloaded the public suite, replaced every engine in `~/.sanctum/bin` under the lanes' manifests (with an older build, when the feed is behind the hub) and restarted the core agents. Found on a dry run before a release; nothing was replaced.
+  - The suite step is now skipped on an operator hub, and says so. The decision comes before any network call. `sanctum haus update --force` is the deliberate way to install the public suite there.
+  - A node that is not an operator hub updates as before.
+
 ## [1.0.15] - 2026-12-08
 
 ### Security
