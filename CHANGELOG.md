@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Tailnet handshake check in `sanctum crypto audit` (`tailnet_pq_handshake`)**:
+  - Tailscale 1.106 adds a post-quantum hybrid to the WireGuard handshake, used only when both ends of a tunnel run 1.106 or later. One stale device keeps its own tunnels classical, and until now nothing in the audit showed it. The audit reads, from `tailscale status --json`, the handshake each peer's tunnel last negotiated and names every peer still on classical WireGuard (`WARN`). A node whose own Tailscale predates 1.106 is a `WARN` too. No Tailscale, a stopped tailnet or no handshake on record is a `SKIP`, never a pass.
+  - `--probe-tailnet` first sends one ping through the tunnel (`tailscale ping --tsmp`) to each online peer with no handshake on record, so idle phones and tablets are measured as well. The default stays a passive read of the local daemon, and `--skip-network` turns the pings off.
+  - A classical tailnet peer now keeps scenario S2 (ECC broken) at `WARN`: that tunnel is what an ECC break would open.
+
 ## [1.0.14] - 2026-12-02
 
 ### Added

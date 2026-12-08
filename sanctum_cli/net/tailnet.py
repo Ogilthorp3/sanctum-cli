@@ -22,8 +22,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from sanctum_cli.net.status import RowStatus, StatusReport, StatusRow
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 # ── probe value objects (produced by the impure seams in commands.tailnet) ───
 
@@ -117,6 +121,101 @@ def classify_daemon_skew(cli_version: str | None, daemon_version: str | None) ->
     return (
         RowStatus.ATTENTION,
         f"CLI {cli} != running daemon {daemon} — realign via: {LWCR_REALIGN_CMD}",
+    )
+
+
+# ── post-quantum handshake per peer ──────────────────────────────────────────
+
+# Tailscale 1.106 added a post-quantum hybrid to the WireGuard handshake. Two nodes
+# use it only when BOTH run 1.106 or later, so one stale peer keeps its own tunnels
+# classical while the rest of the tailnet has moved on.
+PQ_HANDSHAKE_MIN_VERSION = (1, 106)
+
+# ``tailscale status --json`` reports, per peer, the handshake its tunnel last
+# negotiated: "wg-v1-ts-pqh-v1" for the hybrid, "wg-v1" for classical WireGuard, and
+# nothing until the two nodes have actually exchanged one.
+_PQ_PROTOCOL_MARK = "pqh"
+
+
+@dataclass(frozen=True)
+class PeerHandshakes:
+    """Tailnet peers sorted by the handshake their tunnel last negotiated.
+
+    ``classical`` entries carry the reported protocol, ``"name (wg-v1)"``, so an
+    unknown future protocol is shown as what it is instead of being guessed at.
+    ``unmeasured`` peers have no handshake on record: idle, offline, or never
+    contacted. ``probeable`` is the online subset of those, worth one tunnel ping.
+    """
+
+    backend_state: str
+    local_version: str
+    hybrid: tuple[str, ...]
+    classical: tuple[str, ...]
+    unmeasured: tuple[str, ...]
+    probeable: tuple[str, ...]
+
+    @property
+    def measured(self) -> int:
+        return len(self.hybrid) + len(self.classical)
+
+    @property
+    def local_predates_hybrid(self) -> bool:
+        """True only when this node's own Tailscale is known to be older than 1.106.
+
+        An unreadable version is not evidence of an old one, so it answers False.
+        """
+        local = version_tuple(self.local_version)
+        return bool(local) and local < PQ_HANDSHAKE_MIN_VERSION
+
+
+def version_tuple(text: str | None) -> tuple[int, ...]:
+    """``"1.106.4-t495fc46e0"`` → ``(1, 106, 4)``; anything unparsable → ``()``."""
+    head = (text or "").strip().split("-")[0]
+    parts: list[int] = []
+    for piece in head.split("."):
+        if not piece.isdigit():
+            break
+        parts.append(int(piece))
+    return tuple(parts)
+
+
+def _peer_stem(node: Mapping[str, Any]) -> str:
+    dns = str(node.get("DNSName") or "").strip().rstrip(".")
+    stem = dns.split(".")[0] if dns else str(node.get("HostName") or "").strip()
+    return stem or "unknown-peer"
+
+
+def classify_peer_handshakes(status: Mapping[str, Any]) -> PeerHandshakes:
+    """Sort the peers of a parsed ``tailscale status --json`` by handshake type.
+
+    Pure: it reads what the local daemon already knows and contacts nobody. A peer
+    whose ``Protocol`` is empty is *unmeasured*, never assumed safe or unsafe.
+    """
+    peers = status.get("Peer")
+    hybrid: list[str] = []
+    classical: list[str] = []
+    unmeasured: list[str] = []
+    probeable: list[str] = []
+    for node in (peers.values() if isinstance(peers, dict) else []):
+        if not isinstance(node, dict):
+            continue
+        name = _peer_stem(node)
+        protocol = str(node.get("Protocol") or "").strip()
+        if not protocol:
+            unmeasured.append(name)
+            if node.get("Online"):
+                probeable.append(name)
+        elif _PQ_PROTOCOL_MARK in protocol:
+            hybrid.append(name)
+        else:
+            classical.append(f"{name} ({protocol})")
+    return PeerHandshakes(
+        backend_state=str(status.get("BackendState") or ""),
+        local_version=str(status.get("Version") or ""),
+        hybrid=tuple(sorted(hybrid)),
+        classical=tuple(sorted(classical)),
+        unmeasured=tuple(sorted(unmeasured)),
+        probeable=tuple(sorted(probeable)),
     )
 
 
