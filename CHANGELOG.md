@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `--probe-tailnet` first sends one ping through the tunnel (`tailscale ping --tsmp`) to each online peer with no handshake on record, so idle phones and tablets are measured as well. The default stays a passive read of the local daemon, and `--skip-network` turns the pings off.
   - A classical tailnet peer now keeps scenario S2 (ECC broken) at `WARN`: that tunnel is what an ECC break would open.
 
+### Fixed
+
+- **TB5 Auto-Dock no longer takes one missed carrier read for an unplugged cable (`sanctum hive tb5 auto`)**:
+  - The daemon reads the Thunderbolt bridge's carrier every 5 seconds with an `ifconfig` call limited to 3 seconds. A single slow or failed call counted as a pulled cable: it stopped a healthy cluster, and it released the pause that `sanctum hive tb5 down` sets, so a cluster stopped by hand came back by itself minutes later. The daemon's own log showed the pattern: four "unplugged" events in three days, each with the link up again 6 to 34 seconds later.
+  - A cable now counts as unplugged after three consecutive missed reads (about 10 seconds). A miss that does not last is logged as `carrier_miss:N/3` and changes nothing: no stop, no released pause, no reset of the dock debounce. A cluster whose process died is still stopped on the first tick, for that reason.
+  - To hold the cluster down whatever the cable does, the switch remains `sanctum hive tb5 auto off`.
+
 ## [1.0.14] - 2026-12-02
 
 ### Added
