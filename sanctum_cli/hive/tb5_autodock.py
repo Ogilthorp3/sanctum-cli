@@ -81,6 +81,7 @@ __all__ = [
     "probe_bridge_carrier",
     "probe_cluster_endpoint",
     "probe_mbp_preflight",
+    "read_bridge_carrier",
     "run_autodock_loop",
     "save_autodock_state",
     "set_autodock_enabled",
@@ -273,8 +274,17 @@ def set_autodock_enabled(enabled: bool) -> dict[str, Any]:
 def latch_manual_down(*, bridge_active: bool | None = None) -> dict[str, Any]:
     """Pause auto-dock until physical cable undock when operator manually runs ``tb5 down``."""
     if bridge_active is None:
-        carrier, _ = probe_bridge_carrier(check_peer=False)
-        bridge_active = carrier
+        # One missed read must not decide this either: without the latch the daemon docks
+        # again seconds after the operator's `tb5 down`. A good read ends the question;
+        # only ``DEFAULT_CARRIER_DOWN_TICKS`` misses in a row mean the cable is out.
+        bridge_active = False
+        for attempt in range(DEFAULT_CARRIER_DOWN_TICKS):
+            carrier, _ = probe_bridge_carrier(check_peer=False)
+            if carrier:
+                bridge_active = True
+                break
+            if attempt + 1 < DEFAULT_CARRIER_DOWN_TICKS:
+                time.sleep(0.5)
     with _autodock_state_lock():
         state = load_autodock_state()
         if bridge_active:
@@ -340,6 +350,33 @@ def is_host_boot_ready(*, boot_id: int | None = None, uptime_sec: float | None =
     return uptime >= 660.0
 
 
+def read_bridge_carrier(bridge_iface: str = "bridge0") -> tuple[bool, str]:
+    """Return ``(carrier_up, why_not)`` from one ``ifconfig`` read of the bridge.
+
+    ``why_not`` is empty when the carrier is up. Otherwise it names the kind of miss:
+    ``ifconfig_timeout`` (no answer within 3 s), ``ifconfig_rc=N``, ``ifconfig_<Error>``,
+    or ``status_not_active``. Only the last one is ifconfig saying the link is down; the
+    others are a probe that failed, which says nothing about the cable.
+    """
+    try:
+        res = subprocess.run(
+            ["/sbin/ifconfig", bridge_iface],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "ifconfig_timeout"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"ifconfig_{type(exc).__name__}"
+    if res.returncode != 0:
+        return False, f"ifconfig_rc={res.returncode}"
+    if "status: active" not in res.stdout:
+        return False, "status_not_active"
+    return True, ""
+
+
 def probe_bridge_carrier(
     *,
     bridge_iface: str = "bridge0",
@@ -353,20 +390,7 @@ def probe_bridge_carrier(
     Application Firewall Stealth Mode silently drops ICMP echo packets on TB5.
     Pass ``check_peer=False`` to check physical carrier locally without touching MBP sshd.
     """
-    try:
-        res = subprocess.run(
-            ["/sbin/ifconfig", bridge_iface],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        if res.returncode != 0:
-            return False, False
-        carrier = "status: active" in res.stdout
-    except (OSError, subprocess.SubprocessError):
-        return False, False
-
+    carrier, _why_not = read_bridge_carrier(bridge_iface)
     if not carrier:
         return False, False
     if not check_peer:
@@ -765,10 +789,11 @@ class AutoDockController:
 
         self._custom_bridge_fn = probe_bridge_fn
         self._probe_bridge = probe_bridge_fn or (lambda: probe_bridge_carrier(peer_ip=self.peer_ip, check_peer=True))
+        # What kind of miss the last default carrier read was ("" after a good read, and
+        # always "" with an injected probe). It only ends up in a miss's log line.
+        self._carrier_miss_why: str = ""
         self._probe_carrier = probe_carrier_fn or (
-            (lambda: probe_bridge_fn()[0])
-            if probe_bridge_fn is not None
-            else (lambda: probe_bridge_carrier(peer_ip=self.peer_ip, check_peer=False)[0])
+            (lambda: probe_bridge_fn()[0]) if probe_bridge_fn is not None else self._read_carrier
         )
         self._probe_preflight = probe_preflight_fn or (lambda: probe_mbp_preflight(peer_host=self.peer_host))
         self._probe_endpoint = probe_endpoint_fn or probe_cluster_endpoint
@@ -805,12 +830,19 @@ class AutoDockController:
         self._carrier_misses = min(self._carrier_misses + 1, self.carrier_down_ticks)
         return self._carrier_misses >= self.carrier_down_ticks
 
+    def _read_carrier(self) -> bool:
+        """The default carrier read. Keeps the kind of miss, so the log can tell a probe
+        that timed out from a link that ifconfig reported down."""
+        carrier_up, self._carrier_miss_why = read_bridge_carrier()
+        return carrier_up
+
     def _carrier_miss_decision(self, state: dict[str, Any], default_phase: str) -> StepDecision:
         """A carrier miss that has not lasted: report it, change nothing."""
+        why = f":{self._carrier_miss_why}" if self._carrier_miss_why else ""
         return StepDecision(
             action="wait",
             phase=str(state.get("phase") or default_phase),
-            reason=f"carrier_miss:{self._carrier_misses}/{self.carrier_down_ticks}",
+            reason=f"carrier_miss:{self._carrier_misses}/{self.carrier_down_ticks}{why}",
         )
 
     def _commit_state(
