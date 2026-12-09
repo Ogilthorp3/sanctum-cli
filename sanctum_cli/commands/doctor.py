@@ -24,7 +24,7 @@ from sanctum_cli import config
 from sanctum_cli.errors import LocalError
 from sanctum_cli.providers import Provider, make_provider
 from sanctum_cli.providers.base import HealthSnapshot
-from sanctum_cli.restic import restic_env_for_repo
+from sanctum_cli.restic import removable_volume_tcc_receipt, restic_env_for_repo
 from sanctum_cli.service_user import haus_tier_present
 
 console = Console()
@@ -294,6 +294,9 @@ def _restic_check(
         return RepoRow(repo=repo, status="UNKNOWN", detail="restic probe timed out")
 
     if out.returncode != 0:
+        receipt = removable_volume_tcc_receipt(repo, out.stderr)
+        if receipt is not None and receipt.status != "FAILED":
+            return RepoRow(repo=repo, status=receipt.status, detail=receipt.detail)
         last = (out.stderr.strip().splitlines() or ["restic failed"])[-1]
         return RepoRow(repo=repo, status="FAILED", detail=last[:160])
     return RepoRow(repo=repo, status="OPERATIONAL", detail=None)

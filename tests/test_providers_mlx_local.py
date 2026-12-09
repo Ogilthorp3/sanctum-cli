@@ -116,3 +116,44 @@ def test_cost_is_zero_for_local() -> None:
     from decimal import Decimal
 
     assert p.cost(Usage(tokens_in=1_000_000, tokens_out=1_000_000)) == Decimal(0)
+
+
+def test_loopback_reads_local_council_mlx_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pathlib import Path
+
+    monkeypatch.delenv("COUNCIL_API_KEY", raising=False)
+    monkeypatch.delenv("SANCTUM_SERVER_TOKEN", raising=False)
+    tok_file = Path.home() / ".sanctum" / "secrets" / "council-mlx.token"
+    tok_file.parent.mkdir(parents=True, exist_ok=True)
+    tok_file.write_text("local-secret-tok\n", encoding="utf-8")
+
+    cfg_local = MlxLocalProviderConfig(
+        endpoint="http://127.0.0.1:8055", model="council-secure", timeout_s=2, always_available=True
+    )
+    p_local = MlxLocalProvider(cfg_local)
+    try:
+        assert p_local._client.headers.get("Authorization") == "Bearer local-secret-tok"
+    finally:
+        p_local.close()
+
+    # Non-loopback endpoints MUST NOT auto-attach the local secret file.
+    cfg_remote = MlxLocalProviderConfig(
+        endpoint="http://mlx.lan:8055", model="council-secure", timeout_s=2, always_available=True
+    )
+    p_remote = MlxLocalProvider(cfg_remote)
+    try:
+        assert "Authorization" not in p_remote._client.headers
+    finally:
+        p_remote.close()
+
+
+def test_env_token_overrides_secret_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COUNCIL_API_KEY", "env-override-tok")
+    cfg = MlxLocalProviderConfig(
+        endpoint="http://127.0.0.1:8055", model="council-secure", timeout_s=2, always_available=True
+    )
+    p = MlxLocalProvider(cfg)
+    try:
+        assert p._client.headers.get("Authorization") == "Bearer env-override-tok"
+    finally:
+        p.close()

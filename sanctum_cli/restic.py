@@ -10,7 +10,11 @@ for ``r2:`` and ``s3:``) consistently across ``backup``, ``onboard``,
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 from sanctum_cli import keychain
 from sanctum_cli.backends import b2 as _b2
@@ -93,4 +97,141 @@ def restic_env_for_repo(
         password=password,
         base_env=base_env,
         cache=cache,
+    )
+
+
+BackupReceiptStatus = Literal["OPERATIONAL", "DEGRADED", "FAILED"]
+
+_BACKUP_START_RE = re.compile(r"\[sanctum-backup [0-9-]+\] → (\S+) backup \(([^)]+)\)\s*$")
+_RECENT_SNAPS_RE = re.compile(r"\[sanctum-backup [0-9-]+\] → (\S+) recent snapshots:\s*$")
+_LOG_LINE_RE = re.compile(r"^\[sanctum-backup [0-9-]+\] (.*)$")
+_SNAP_ROW_RE = re.compile(r"^[0-9a-f]{8}\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+")
+_SNAP_COUNT_RE = re.compile(r"^(\d+)\s+snapshots\s*$")
+_MAX_LOG_TAIL_BYTES = 262_144
+
+
+@dataclass(frozen=True, slots=True)
+class RemovableVolumeBackupReceipt:
+    """Verified backup receipt parsed from FDA-signed ``SanctumBackup`` logs when
+    the interactive terminal intentionally lacks Removable-Volumes TCC grants."""
+
+    last_snapshot_iso: str
+    age_seconds: int
+    snapshot_count: int | None
+    status: BackupReceiptStatus
+    detail: str
+
+
+def removable_volume_tcc_receipt(
+    repo: str,
+    stderr: str,
+    *,
+    log_path: Path | None = None,
+    now: datetime | None = None,
+) -> RemovableVolumeBackupReceipt | None:
+    """Verify a ``/Volumes/<Vol>/...`` restic repo via ``SanctumBackup`` log receipt
+    strictly when direct CLI access fails with macOS TCC ``operation not permitted``.
+
+    Fails closed (returns ``None``) if:
+    - ``repo`` is not under ``/Volumes/<Mount>/...`` or the volume mountpoint is absent
+    - ``stderr`` is not an ``operation not permitted`` TCC denial
+    - the log is missing, unreadable, has no snapshot receipt for ``repo``, or the
+      most recent run for ``repo`` logged ``FAILED`` / ``TIMED OUT``.
+    """
+    if not repo.startswith("/Volumes/") or "operation not permitted" not in stderr.lower():
+        return None
+    parts = Path(repo).parts
+    if len(parts) < 3:
+        return None
+    mountpoint = Path(parts[0]) / parts[1] / parts[2]
+    if not mountpoint.is_dir():
+        return None
+
+    target_log = (
+        log_path
+        if log_path is not None
+        else Path.home() / ".openclaw" / "logs" / "sanctum-backup.log"
+    )
+    try:
+        with target_log.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - _MAX_LOG_TAIL_BYTES), os.SEEK_SET)
+            text = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+    local_tz = datetime.now().astimezone().tzinfo or UTC
+    target_label: str | None = None
+    in_target_snapshots = False
+    latest_dt: datetime | None = None
+    latest_count: int | None = None
+    last_run_failed = False
+
+    for raw in text.splitlines():
+        m_start = _BACKUP_START_RE.search(raw)
+        if m_start:
+            label, logged_repo = m_start.group(1), m_start.group(2)
+            in_target_snapshots = False
+            if logged_repo == repo:
+                target_label = label
+                last_run_failed = False
+            continue
+
+        m_recent = _RECENT_SNAPS_RE.search(raw)
+        if m_recent:
+            in_target_snapshots = target_label is not None and m_recent.group(1) == target_label
+            continue
+
+        m_log = _LOG_LINE_RE.match(raw)
+        if m_log:
+            in_target_snapshots = False
+            msg = m_log.group(1)
+            if target_label and (
+                f"{target_label} backup FAILED" in msg
+                or f"{target_label} backup TIMED OUT" in msg
+            ):
+                last_run_failed = True
+                latest_dt = None
+                latest_count = None
+            continue
+
+        if in_target_snapshots and not last_run_failed:
+            m_row = _SNAP_ROW_RE.match(raw.strip())
+            if m_row:
+                try:
+                    dt_local = datetime.strptime(m_row.group(1), "%Y-%m-%d %H:%M:%S").replace(
+                        tzinfo=local_tz
+                    )
+                    dt_utc = dt_local.astimezone(UTC)
+                    if latest_dt is None or dt_utc >= latest_dt:
+                        latest_dt = dt_utc
+                except ValueError:
+                    pass
+                continue
+            m_cnt = _SNAP_COUNT_RE.match(raw.strip())
+            if m_cnt:
+                latest_count = int(m_cnt.group(1))
+
+    if last_run_failed or latest_dt is None:
+        return None
+
+    ref_now = now if now is not None else datetime.now(tz=UTC)
+    age_s = max(0, int((ref_now - latest_dt).total_seconds()))
+    if age_s < 36 * 3600:
+        status: BackupReceiptStatus = "OPERATIONAL"
+        detail = "verified via SanctumBackup log (Zero-TCC terminal)"
+    elif age_s < 72 * 3600:
+        status = "DEGRADED"
+        detail = "stale snapshot in SanctumBackup log (Zero-TCC terminal)"
+    else:
+        status = "FAILED"
+        detail = "expired snapshot in SanctumBackup log (>=72h)"
+
+    return RemovableVolumeBackupReceipt(
+        last_snapshot_iso=latest_dt.isoformat(),
+        age_seconds=age_s,
+        snapshot_count=latest_count,
+        status=status,
+        detail=detail,
     )

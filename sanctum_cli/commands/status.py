@@ -24,7 +24,7 @@ from rich.table import Table
 
 from sanctum_cli import config
 from sanctum_cli.errors import LocalError
-from sanctum_cli.restic import restic_env_for_repo
+from sanctum_cli.restic import removable_volume_tcc_receipt, restic_env_for_repo
 
 console = Console()
 
@@ -134,6 +134,16 @@ def probe_backup(repo: str, password_env: dict[str, str]) -> BackupInfo:
         return BackupInfo(repo, None, None, None, "UNKNOWN", "restic timed out")
 
     if out.returncode != 0:
+        receipt = removable_volume_tcc_receipt(repo, out.stderr)
+        if receipt is not None:
+            return BackupInfo(
+                repo=repo,
+                last_snapshot_iso=receipt.last_snapshot_iso,
+                age_human=_human_age(receipt.last_snapshot_iso),
+                snapshot_count=receipt.snapshot_count,
+                status=receipt.status,
+                detail=receipt.detail,
+            )
         detail = (out.stderr.strip().splitlines() or ["restic failed"])[-1][:120]
         return BackupInfo(repo, None, None, None, "FAILED", detail)
 
@@ -429,16 +439,22 @@ def status_command(*, json_output: bool, oneline: bool) -> None:
             notes: list[str] = []
             if newer:
                 notes.append(f"CLI v{newer}")
+            from sanctum_cli.commands import haus_cmd
+
             state = hive_pulse.load_state()
-            cached_rust = str(state.get("cached_rust_tag") or "").strip()
-            rust_state_file = Path.home() / ".sanctum" / "state" / "rust-suite.json"
-            if cached_rust and rust_state_file.is_file():
-                try:
-                    cur_r = str(json.loads(rust_state_file.read_text(encoding="utf-8")).get("release_tag") or "")
-                    if cur_r and cur_r != cached_rust:
-                        notes.append(f"Rust suite {cached_rust}")
-                except (OSError, json.JSONDecodeError):
-                    pass
+            if not haus_cmd.is_operator_haus():
+                cached_rust = str(state.get("cached_rust_tag") or "").strip()
+                rust_state_file = Path.home() / ".sanctum" / "state" / "rust-suite.json"
+                if cached_rust and rust_state_file.is_file():
+                    try:
+                        cur_r = str(
+                            json.loads(rust_state_file.read_text(encoding="utf-8")).get("release_tag")
+                            or ""
+                        )
+                        if cur_r and cur_r != cached_rust:
+                            notes.append(f"Rust suite {cached_rust}")
+                    except (OSError, json.JSONDecodeError):
+                        pass
             cached_dragon = str(state.get("cached_dragon_tag") or "").strip()
             dragon_mf_path = Path.home() / ".sanctum" / "dragon" / "manifest.json"
             if cached_dragon and dragon_mf_path.is_file():

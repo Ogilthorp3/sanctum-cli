@@ -148,3 +148,39 @@ cli:
     assert b2_env["RESTIC_PASSWORD"] == "secondary-acct:secondary-pw-svc"
     assert b2_env["B2_ACCOUNT_ID"] == "sanctum:b2-account-id"
     assert b2_env["B2_ACCOUNT_KEY"] == "sanctum:b2-application-key"
+
+
+def test_probe_backup_uses_zero_tcc_receipt_on_operation_not_permitted() -> None:
+    from sanctum_cli.restic import RemovableVolumeBackupReceipt
+
+    recent_iso = (datetime.now(tz=UTC) - timedelta(hours=4)).isoformat()
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=cmd,
+            returncode=1,
+            stdout="",
+            stderr="Fatal: open /Volumes/Ark/sanctum-restic/config: operation not permitted",
+        )
+
+    fake_receipt = RemovableVolumeBackupReceipt(
+        last_snapshot_iso=recent_iso,
+        age_seconds=14400,
+        snapshot_count=88,
+        status="OPERATIONAL",
+        detail="verified via SanctumBackup log (Zero-TCC terminal)",
+    )
+    with (
+        patch("sanctum_cli.commands.status.shutil.which", return_value="/opt/homebrew/bin/restic"),
+        patch("sanctum_cli.commands.status.subprocess.run", side_effect=fake_run),
+        patch(
+            "sanctum_cli.commands.status.removable_volume_tcc_receipt",
+            return_value=fake_receipt,
+        ),
+    ):
+        info = status.probe_backup("/Volumes/Ark/sanctum-restic", {"RESTIC_PASSWORD": "pw"})
+
+    assert info.status == "OPERATIONAL"
+    assert info.snapshot_count == 88
+    assert info.age_human == "4h"
+    assert "SanctumBackup log" in (info.detail or "")

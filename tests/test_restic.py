@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from sanctum_cli import config
 from sanctum_cli.keychain import KeychainEntryMissingError
-from sanctum_cli.restic import restic_env_for_repo
+from sanctum_cli.restic import removable_volume_tcc_receipt, restic_env_for_repo
 
 
 def _repo(repo: str, *, account: str = "acct", service: str = "svc") -> config.CloudBackupRepo:
@@ -121,4 +123,61 @@ def test_restic_env_for_repo_uppercase_r2_host_fails_closed() -> None:
         restic_env_for_repo(
             _repo("s3:https://id.R2.CLOUDFLARESTORAGE.COM/my-bucket"),
             base_env={"AWS_ACCESS_KEY_ID": "x", "AWS_SECRET_ACCESS_KEY": "y"},
+        )
+
+
+def test_removable_volume_tcc_receipt_fresh_stale_and_fail_closed(tmp_path: Path) -> None:
+    log_file = tmp_path / "sanctum-backup.log"
+    now_local = datetime.now().astimezone().replace(microsecond=0)
+    snap_str = (now_local - timedelta(hours=6)).strftime("%Y-%m-%d %H:%M:%S")
+    log_file.write_text(
+        f"""\
+[sanctum-backup 20261208-050005] → Ark backup (/Volumes/FakeArk/sanctum-restic)
+snapshot 2a327c49 saved
+[sanctum-backup 20261208-050005] → Ark recent snapshots:
+2a327c49  {snap_str}  host.lan  daily   31.208 GiB
+-------------------------------------------------------------
+88 snapshots
+[sanctum-backup 20261208-050005] === Sanctum backup complete ===
+""",
+        encoding="utf-8",
+    )
+
+    with patch.object(Path, "is_dir", return_value=True):
+        rec = removable_volume_tcc_receipt(
+            "/Volumes/FakeArk/sanctum-restic",
+            "Fatal: unable to open config file: open /Volumes/FakeArk/sanctum-restic/config: operation not permitted",
+            log_path=log_file,
+            now=now_local.astimezone(UTC),
+        )
+        assert rec is not None
+        assert rec.status == "OPERATIONAL"
+        assert rec.snapshot_count == 88
+
+        # Non-TCC errors (e.g., wrong password) MUST fail closed.
+        assert (
+            removable_volume_tcc_receipt(
+                "/Volumes/FakeArk/sanctum-restic",
+                "Fatal: wrong password or no key found",
+                log_path=log_file,
+                now=now_local.astimezone(UTC),
+            )
+            is None
+        )
+
+        # If a subsequent run logged FAILED, older snapshots MUST NOT mask the failure.
+        log_file.write_text(
+            log_file.read_text(encoding="utf-8")
+            + "[sanctum-backup 20261209-050005] → Ark backup (/Volumes/FakeArk/sanctum-restic)\n"
+            + "[sanctum-backup 20261209-050010] WARN: Ark backup FAILED (rc=1)\n",
+            encoding="utf-8",
+        )
+        assert (
+            removable_volume_tcc_receipt(
+                "/Volumes/FakeArk/sanctum-restic",
+                "operation not permitted",
+                log_path=log_file,
+                now=now_local.astimezone(UTC),
+            )
+            is None
         )

@@ -1,13 +1,16 @@
 """MlxLocalProvider — talks to ``sanctum-server`` (or any OpenAI-compatible
-local server) over HTTP. No auth, no $$$ cost."""
+local server) over HTTP. Auto-attaches local bearer token on loopback when present."""
 
 from __future__ import annotations
 
 import contextlib
 import json
+import os
 import time
 from decimal import Decimal
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -27,6 +30,32 @@ if TYPE_CHECKING:
 
 
 HEALTH_TIMEOUT_S = 2.0
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _resolve_bearer_token(endpoint: str) -> str | None:
+    """Resolve optional bearer token for ``sanctum-server``.
+
+    Checks ``COUNCIL_API_KEY`` / ``SANCTUM_SERVER_TOKEN`` first. Falls back to
+    ``~/.sanctum/secrets/council-mlx.token`` strictly when ``endpoint`` targets a
+    loopback host so local credentials are never sent off-box.
+    """
+    for env_key in ("COUNCIL_API_KEY", "SANCTUM_SERVER_TOKEN"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            return val
+    host = (urlparse(endpoint).hostname or "").lower()
+    if host not in _LOOPBACK_HOSTS:
+        return None
+    token_path = Path.home() / ".sanctum" / "secrets" / "council-mlx.token"
+    try:
+        if token_path.is_file():
+            tok = token_path.read_text(encoding="utf-8").strip()
+            if tok:
+                return tok
+    except OSError:
+        return None
+    return None
 
 
 class MlxLocalProvider(Provider):
@@ -35,7 +64,13 @@ class MlxLocalProvider(Provider):
 
     def __init__(self, cfg: MlxLocalProviderConfig) -> None:
         self._cfg = cfg
-        self._client = httpx.Client(base_url=cfg.endpoint, timeout=float(cfg.timeout_s))
+        token = _resolve_bearer_token(cfg.endpoint)
+        headers = {"Authorization": f"Bearer {token}"} if token else None
+        self._client = httpx.Client(
+            base_url=cfg.endpoint,
+            timeout=float(cfg.timeout_s),
+            headers=headers,
+        )
 
     def _body(self, messages: list[Message], opts: ChatOpts) -> dict[str, Any]:
         body: dict[str, Any] = {
