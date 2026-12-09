@@ -112,6 +112,7 @@ from rich.markup import escape
 from rich.panel import Panel
 
 from sanctum_cli import config, telemetry
+from sanctum_cli.commands.council import COUNCIL_SEAT_MODELS
 from sanctum_cli.errors import LocalError, NetworkError, ProviderError, SanctumError, UserError
 from sanctum_cli.haus import haus_required
 
@@ -210,9 +211,6 @@ FALLBACK_FAMILY = _family_of(FALLBACK_MODEL)
 # Quorum floor (in FAMILIES). 0/CLI --min-families => auto min(MIN_FAMILIES, designed).
 MIN_FAMILIES = int(os.environ.get("SANCTUM_COUNCIL_MIN_FAMILIES", "3"))
 
-
-from sanctum_cli.commands.council import COUNCIL_SEAT_MODELS
-
 # ─── Seats — neurodiversity doctrine (sourced from COUNCIL_SEAT_MODELS SoT) ───
 # Yoda=Fable-max, Windu=Gemini (council-secure), Qui-Gon=Coder (council-code),
 # Mundi=Grok (council-finance), Cilghal=Heretic (:6669, shares backend with
@@ -253,7 +251,7 @@ SEATS: dict[str, dict[str, str]] = {
     },
     "Cilghal": {
         # council-heretic & cilghal-health resolve identically to :6669; kept as
-        # council-heretic default here to honor F1–F10 streaming contract tests.
+        # council-heretic default here to honor F1-F10 streaming contract tests.
         "model": os.environ.get("CILGHAL_MODEL", "council-heretic"),
         "lens": (
             "You are Cilghal, architect and healer. Focus on system invariants, correctness, and "

@@ -7,8 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.16] - 2026-12-08
+
+### Added
+
+- **Rust Engine Suite `rust-v1.0.8` (`sanctum haus install`, `sanctum haus update`)**:
+  - `sanctum-mlx`: Native `Qwen4-35B-A3B` DFlash2 block-diffusion speculative decoding with zero-replay recurrent rollback (`Qwen4VerifyTrace`), `MADV_WILLNEED` PLE prefetch overlap, bit-exact Apple Metal `grouped_dynamic_convolve` kernel (`max_diff == 0.0` in F32/BF16, kill-switch `SANCTUM_MLX_DFLASH2_METAL_CONV=0`), fused `[x_ctx, x]` K/V projection (`SANCTUM_MLX_DFLASH2_FUSED_KV=0`), hoisted 5-layer `block_mask`, and streak-gated adaptive block depth (`SANCTUM_MLX_DFLASH2_ADAPTIVE=1`, `SANCTUM_MLX_DFLASH2_BLOCK=8`) with startup kill-switch attestation and per-request `bs_hist`/`acc_hist` histograms (`1.771x` geomean decode / `74.15 tok/s`, peak `3.002x`, 200k-trial rejection-sampling gate PASS).
+  - `proxyd`: Outbound cloud TLS clients offer post-quantum hybrid key exchange (`X25519MLKEM768`) first, and `/health` measures negotiated TLS groups in both directions (PQC S-01, S-06).
+  - `sanctum-server`: Stamps build provenance into `--version`, `/health.build`, and the startup listening log (PQC S-30).
+  - Signed with Developer ID (`GJ994MN2YF`, hardened runtime + timestamp) and accepted by Apple's notary service before publication (`SHA-256: 1046999df98beda4d121234a1e27dd8e6d1af6ab972ff192b7386a2dbb6ea597`).
+
 ### Fixed
 
+- **7-seat neurodiverse Jedi Council SoT unified across `sanctum council` and `sanctum brainstorm`**:
+  - Single `COUNCIL_SEAT_MODELS` source of truth shared between `council` and `brainstorm`, fixing Windu (`council-secure`), Jocasta (`council-crm`), and Cilghal (`cilghal-health`) seat aliases and adding lane-aware fan-out.
 - **The plain update no longer replaces the engines of an operator hub (`sanctum update`, `sanctum haus update`)**:
   - On a hub whose engines are deployed one by one by their own lanes, the update treated an old suite record (`~/.sanctum/state/rust-suite.json`) as a suite install. It would have downloaded the public suite, replaced every engine in `~/.sanctum/bin` under the lanes' manifests (with an older build, when the feed is behind the hub) and restarted the core agents. Found on a dry run before a release; nothing was replaced.
   - The suite step is now skipped on an operator hub, and says so. The decision comes before any network call. `sanctum haus update --force` is the deliberate way to install the public suite there.
