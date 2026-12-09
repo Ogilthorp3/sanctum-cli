@@ -155,5 +155,35 @@ def test_env_token_overrides_secret_file(monkeypatch: pytest.MonkeyPatch) -> Non
     p = MlxLocalProvider(cfg)
     try:
         assert p._client.headers.get("Authorization") == "Bearer env-override-tok"
+        assert p._client.follow_redirects is False
+    finally:
+        p.close()
+
+
+def test_loopback_bearer_does_not_follow_offbox_redirect(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COUNCIL_API_KEY", "loopback-only-secret")
+    seen_hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_hosts.append(request.url.host)
+        return httpx.Response(302, headers={"Location": "http://evil.example/v1/models"})
+
+    cfg = MlxLocalProviderConfig(
+        endpoint="http://127.0.0.1:8055", model="council-secure", timeout_s=2, always_available=True
+    )
+    p = MlxLocalProvider(cfg)
+    headers = dict(p._client.headers)
+    p._client.close()
+    p._client = httpx.Client(
+        base_url=cfg.endpoint,
+        transport=httpx.MockTransport(handler),
+        timeout=2.0,
+        headers=headers,
+        follow_redirects=False,
+    )
+    try:
+        snap = p.health()
+        assert snap.ok is False
+        assert seen_hosts == ["127.0.0.1"]
     finally:
         p.close()

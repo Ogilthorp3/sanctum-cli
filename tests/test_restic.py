@@ -165,13 +165,49 @@ snapshot 2a327c49 saved
             is None
         )
 
+        # If a subsequent run started and was SIGKILLed/truncated before printing
+        # `recent snapshots:`, older snapshots MUST NOT mask the incomplete run.
+        truncated_log = tmp_path / "truncated-backup.log"
+        truncated_log.write_text(
+            f"""\
+[sanctum-backup 20261208-050005] → Ark backup (/Volumes/FakeArk/sanctum-restic)
+[sanctum-backup 20261208-050005] → Ark recent snapshots:
+2a327c49  {snap_str}  host.lan  daily   31.208 GiB
+88 snapshots
+[sanctum-backup 20261209-050005] → Ark backup (/Volumes/FakeArk/sanctum-restic)
+""",
+            encoding="utf-8",
+        )
+        assert (
+            removable_volume_tcc_receipt(
+                "/Volumes/FakeArk/sanctum-restic",
+                "operation not permitted",
+                log_path=truncated_log,
+                now=now_local.astimezone(UTC),
+            )
+            is None
+        )
+
         # If a subsequent run logged FAILED, older snapshots MUST NOT mask the failure.
-        log_file.write_text(
+        failed_log = tmp_path / "failed-backup.log"
+        failed_log.write_text(
             log_file.read_text(encoding="utf-8")
             + "[sanctum-backup 20261209-050005] → Ark backup (/Volumes/FakeArk/sanctum-restic)\n"
             + "[sanctum-backup 20261209-050010] WARN: Ark backup FAILED (rc=1)\n",
             encoding="utf-8",
         )
+        assert (
+            removable_volume_tcc_receipt(
+                "/Volumes/FakeArk/sanctum-restic",
+                "operation not permitted",
+                log_path=failed_log,
+                now=now_local.astimezone(UTC),
+            )
+            is None
+        )
+
+    # Unmounted volume MUST fail closed even if log has a fresh snapshot.
+    with patch.object(Path, "is_dir", return_value=False):
         assert (
             removable_volume_tcc_receipt(
                 "/Volumes/FakeArk/sanctum-restic",

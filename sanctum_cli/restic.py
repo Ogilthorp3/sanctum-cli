@@ -176,6 +176,10 @@ def removable_volume_tcc_receipt(
             if logged_repo == repo:
                 target_label = label
                 last_run_failed = False
+                # Fail closed on SIGKILL / mid-run truncation: a new run for `repo`
+                # invalidates earlier runs until its own `recent snapshots:` block commits.
+                latest_dt = None
+                latest_count = None
             continue
 
         m_recent = _RECENT_SNAPS_RE.search(raw)

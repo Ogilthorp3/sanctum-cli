@@ -70,6 +70,7 @@ class MlxLocalProvider(Provider):
             base_url=cfg.endpoint,
             timeout=float(cfg.timeout_s),
             headers=headers,
+            follow_redirects=False,
         )
 
     def _body(self, messages: list[Message], opts: ChatOpts) -> dict[str, Any]:
