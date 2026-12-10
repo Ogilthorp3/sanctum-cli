@@ -31,7 +31,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
-from sanctum_cli.mesh.types import Verdict
+from sanctum_cli.mesh.types import (
+    ExternalityGateError,
+    Verdict,
+    validate_externality_gate,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -127,16 +131,36 @@ def adopt(
     sandbox: Sandbox,
     promote: Callable[[ArtifactRef], None],
     baseline: float,
+    require_joule_line: bool = False,
 ) -> Verdict:
-    """Run the hash -> signature -> sandbox -> eval -> promote pipeline.
+    """Run the externality -> hash -> signature -> sandbox -> eval -> promote pipeline.
 
     Executes the gates in order, returning a :class:`~sanctum_cli.mesh.types.Verdict`
     the moment one fails (later gates never run) and calling ``promote`` exactly
-    once only if all four earlier gates pass. Untrusted peer artifacts run inside
+    once only if all earlier gates pass. Untrusted peer artifacts run inside
     the air-gapped VM sandbox BEFORE the local eval harness is ever invoked. On
     any failure ``promoted`` is ``False`` and ``promote`` is never called — the
     local champion stays authoritative.
     """
+    # Stage 0 — Constitutional Externality Gate (Art. II §2, VI §4, VII §4, VIII §3–6).
+    try:
+        validate_externality_gate(
+            {
+                "data_classes": list(ref.manifest.data_classes),
+                "target_domain": ref.manifest.target_domain,
+                "joule_line": dict(ref.manifest.joule_line) if ref.manifest.joule_line is not None else None,
+                "schema_sunset_at": ref.manifest.schema_sunset_at,
+            },
+            require_explicit_classes=True,
+            require_joule_line=require_joule_line,
+        )
+    except ExternalityGateError as exc:
+        return Verdict(
+            promoted=False,
+            reason=str(exc),
+            stage="externality",
+        )
+
     # Stage 1 — content hash: the bytes must reproduce the advertised id.
     if not verify_manifest.verify_hash(ref):
         return Verdict(
