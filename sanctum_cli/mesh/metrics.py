@@ -9,18 +9,32 @@ from __future__ import annotations
 
 import os
 import platform
+import shutil
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 from sanctum_cli.mesh.types import NodeMacroMetrics
 
 CommandRunner = Callable[[list[str]], str]
 
 
+def _resolve_executable(cmd: str) -> str:
+    """Resolve macOS system utilities (e.g. /usr/sbin/sysctl) under stripped LaunchAgent PATHs."""
+    if "/" in cmd or shutil.which(cmd):
+        return cmd
+    for sys_dir in ("/usr/sbin", "/sbin", "/usr/bin", "/bin"):
+        candidate = f"{sys_dir}/{cmd}"
+        if Path(candidate).is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return cmd
+
+
 def default_runner(argv: list[str]) -> str:
     """Run a subprocess command and return stdout stripped."""
-    return subprocess.check_output(argv, text=True, stderr=subprocess.DEVNULL).strip()
+    resolved = [_resolve_executable(argv[0]), *argv[1:]] if argv else argv
+    return subprocess.check_output(resolved, text=True, stderr=subprocess.DEVNULL).strip()
 
 
 def detect_country(runner: CommandRunner | None = None) -> str:

@@ -9,7 +9,9 @@ if TYPE_CHECKING:
     import pytest
 
 from sanctum_cli.mesh.metrics import (
+    _resolve_executable,
     collect_local_macro_metrics,
+    default_runner,
     detect_chip,
     detect_country,
     detect_ram_gb,
@@ -93,3 +95,21 @@ def test_collect_local_macro_metrics() -> None:
     data = metrics.to_dict()
     rebuilt = NodeMacroMetrics.from_dict(data)
     assert rebuilt == metrics
+
+
+def test_resolve_executable_finds_usr_sbin_when_path_stripped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LaunchAgents that omit /usr/sbin from PATH must still resolve /usr/sbin/sysctl."""
+    import sys
+    from pathlib import Path
+
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    if sys.platform == "darwin" and Path("/usr/sbin/sysctl").is_file():
+        assert _resolve_executable("sysctl") == "/usr/sbin/sysctl"
+        raw_mem = default_runner(["sysctl", "-n", "hw.memsize"])
+        assert int(raw_mem) > 0
+        assert detect_ram_gb() >= 8
+        assert detect_chip() != "arm"
+    else:
+        assert _resolve_executable("nonexistent-sanctum-bin-xyz") == "nonexistent-sanctum-bin-xyz"
