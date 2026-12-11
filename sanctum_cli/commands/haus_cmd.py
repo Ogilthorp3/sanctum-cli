@@ -64,12 +64,12 @@ app = typer.Typer(
 )
 
 ENV_RUST_STATE = "SANCTUM_RUST_STATE"
-DEFAULT_RUST_TAG = "rust-v1.0.8"
+DEFAULT_RUST_TAG = "rust-v1.0.9"
 DEFAULT_RUST_URL = (
     "https://github.com/Ogilthorp3/homebrew-sanctum/releases/download/"
-    "rust-v1.0.8/sanctum-rust-suite-arm64.tar.gz"
+    "rust-v1.0.9/sanctum-rust-suite-arm64.tar.gz"
 )
-DEFAULT_RUST_SHA256 = "1046999df98beda4d121234a1e27dd8e6d1af6ab972ff192b7386a2dbb6ea597"
+DEFAULT_RUST_SHA256 = "8745fbc5627f53845bd9d8aecb035291bfcdfaa57c3cb01d623ab681540fcac5"
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 ALLOWED_RELEASE_HOSTS: frozenset[str] = frozenset(
     {
@@ -1578,7 +1578,7 @@ def haus_install(
     console.print(
         Panel.fit(
             f"[bold]Sanctum Full Rust Engine Installer (Full Hub)[/]\n"
-            f"Rust Suite:  [cyan]{rust_rel['rust_tag']}[/] (32 signed sanctum-rs binaries + metallib + ablation)\n"
+            f"Rust Suite:  [cyan]{rust_rel['rust_tag']}[/] (31 signed sanctum-rs binaries + metallib + ablation)\n"
             f"Cathedral:   [bold]{chosen_tier}[/] → {hf_repo} (:1337 mTLS + :6669 ablation)\n"
             f"{coder_line}"
             f"Champion:    {dragon_rel['dragon_tag']} ({dragon_rel['dragon_adapter']})\n"

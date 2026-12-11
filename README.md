@@ -6,7 +6,7 @@ One terminal binary, `sanctum`, that is the unified front door to a Sanctum host
 
 ## Status
 
-**v1.0.16, beta. We're looking for beta users.** Installable from the public
+**v1.0.17, beta. We're looking for beta users.** Installable from the public
 Homebrew tap. A person who isn't the author can go from a fresh Mac to encrypted,
 verified cloud backups in minutes with a single command. Try it and tell us what
 broke or what you missed: [open an issue](https://github.com/Ogilthorp3/sanctum-cli/issues).
@@ -28,7 +28,7 @@ The beta-safe command set runs on any Mac:
 | `sanctum module` / `logs` / `update` | Module manifests, log tail, unified one-command update (CLI + Dragon + Yoda/Signal) | ✅ |
 | `sanctum dragon install / chat / start / update` | Install, run, and update the local Apple Silicon Dragon (`dragon-3` on `Arete-27B` for 32 GB+, 9B tier on 16 GB) | ✅ |
 | `sanctum yoda setup / status / chat / update` | Guided Yoda on Signal (`signal-cli` + OpenClaw + `@openclaw/signal` + Dragon) | ✅ |
-| `sanctum haus install / status / seats` | Full 32-binary Apple Silicon Rust engine suite (`sanctum-mlx`, `proxyd`, `presidio`, `castellan`, Memory Vault) + `$0` flat-rate subscription seat proxies | ✅ |
+| `sanctum haus install / status / seats` | Full 31-binary Apple Silicon Rust engine suite (`sanctum-mlx`, `proxyd`, `presidio`, `castellan`, Memory Vault) + `$0` flat-rate subscription seat proxies | ✅ |
 | `sanctum ui` | Local zero-cloud web dashboard (`127.0.0.1:1119`): 12 Rust services, Castellan RAM gauge, `$0` seats, local Dragon/Council chat, Gold Sovereign Seal theme | ✅ |
 | `sanctum bug-report` | Secret- & PII-redacted diagnostic report copied to clipboard + pre-filled GitHub issue | ✅ |
 | `sanctum hive join / seal / leave / stats` | Opt-in zero-PII Hive counter + cryptographic Sovereign Seal (`Seed #1` & `Founding Circle #2–#10`) + local SVG crest | ✅ |

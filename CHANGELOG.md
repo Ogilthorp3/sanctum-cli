@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.17] - 2026-12-11
+
+### Security
+
+- **Rust Engine Suite `rust-v1.0.9`: Post-Quantum Zero-Fallback, Formal JSON-Schema Decoding & Surface Reduction (`sanctum haus install`, `sanctum haus update`)**:
+  - `sanctum-triage`: Installs `aws-lc-rs` as the default `rustls` crypto provider so outbound `proxyd /stats` probes negotiate `TLS 1.3` + `X25519MLKEM768` under `SANCTUM_TLS_KX=hybrid-only`.
+  - `proxyd`, `sanctum-mlx`, `sanctum-pq-terminator`: Strict `TLS 1.3` + `SANCTUM_TLS_KX=hybrid-only` enforcement with bidirectional negotiated key-exchange telemetry on `/health` (`S-01`, `S-06`, `S-07`, `S-09`, `S-11`).
+  - `sanctum-firewalla`: Native `russh` `:2222` SSH transport negotiating `mlkem768x25519-sha256` with scoped screen-time rule ownership (`#53`, `#54`, `#55`, `#56`).
+  - Compiler `--remap-path-prefix` strips local Cargo registry and workspace source prefixes from release binaries (`S-32`), and `sanctum-dench` (`:80` plain-HTTP airlock) is retired in favor of TLS 1.3 `X25519MLKEM768` endpoints (`31` shipped binaries).
+  - Signed with Developer ID (`GJ994MN2YF`, hardened runtime + timestamp) and accepted by Apple's notary service before publication (`SHA-256: 8745fbc5627f53845bd9d8aecb035291bfcdfaa57c3cb01d623ab681540fcac5`).
+- **Fleet Satellite & Manifest-Pinned Engine Guard (`sanctum update`, `sanctum haus update`, `S-31`)**:
+  - Extends the operator-hub guard to declared fleet satellites (`instance.role: satellite`) and manifest-pinned lane installs (`sanctum-mlx.manifest.json`), refusing unforced overwrites before any network download (`sanctum haus update --force` overrides deliberately).
+- **Constitutional Externality Gate (`Art. VIII s3`, `sanctum hive swarm`)**:
+  - Enforces a parse-level externality gate rejecting work packets targeting external endpoints, unlicensed scraping, or unauthorized third-party traffic before dispatch.
+- **Fail-Closed Truncated Backup Logs & Loopback Token Redirect Guard (`sanctum doctor`, `sanctum backup`)**:
+  - Fails closed when a backup log is truncated by `SIGKILL` (no completion marker) and forbids HTTP redirects when sending local bearer tokens to loopback model servers.
+
+### Fixed
+
+- **Zero-TCC Ark Backup Receipt & Loopback `mlx_local` Probe (`sanctum doctor`, `sanctum status`)**:
+  - Reads signed `Sanctum Backup` Ark receipts without triggering Python TCC prompts, wires loopback `mlx_local` auth probes cleanly, and upgrades GitHub Actions workflows to Node 24.
+
 ## [1.0.16] - 2026-12-08
 
 ### Added
