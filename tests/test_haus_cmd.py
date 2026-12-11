@@ -406,6 +406,68 @@ def test_suite_update_leaves_an_operator_hub_alone_unless_forced(
     assert haus_cmd.load_rust_state()["release_tag"] == "rust-v1.0.3"
 
 
+@pytest.mark.parametrize("marker", ["satellite_role", "manifest_pin"])
+def test_suite_update_leaves_a_fleet_satellite_alone_unless_forced(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, marker: str
+) -> None:
+    """S-31: declared satellites and manifest-pinned installs also skip unforced suite overwrites."""
+    monkeypatch.setenv("SANCTUM_RUST_STATE", str(tmp_path / "rust-suite.json"))
+    monkeypatch.setenv("SANCTUM_DRAGON_DIR", str(tmp_path / "dragon"))
+    monkeypatch.setenv("SANCTUM_YODA_STATE", str(tmp_path / "yoda.json"))
+    monkeypatch.setenv("SANCTUM_HIVE_PULSE_URL", "https://hive.test")
+
+    root = haus_cmd.sanctum_root()
+    bin_dir = root / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    (bin_dir / "sanctum-mlx").write_bytes(b"fleet build of the brain")
+    haus_cmd.save_rust_state({"release_tag": "rust-v1.0.0", "tar_sha256": "old"})
+
+    if marker == "satellite_role":
+        (root / "instance.yaml").write_text("instance:\n  role: satellite\n", encoding="utf-8")
+    else:
+        (bin_dir / "sanctum-mlx.manifest.json").write_text('{"commit": "pinned"}\n', encoding="utf-8")
+
+    assert not haus_cmd.is_operator_haus()
+    assert haus_cmd.is_fleet_satellite_or_pinned()
+
+    tar_bytes, sha = _make_rust_tar_bytes()
+    requests: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        if request.url.path == "/latest.json":
+            return httpx.Response(
+                200,
+                json={
+                    "latest_version": "1.0.3",
+                    "rust_tag": "rust-v1.0.3",
+                    "rust_url": "https://hive.test/rust-v1.0.3.tar.gz",
+                    "rust_sha256": sha,
+                },
+            )
+        if request.url.path == "/rust-v1.0.3.tar.gz":
+            return httpx.Response(200, content=tar_bytes)
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        haus_cmd.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, "", ""),
+    )
+
+    for dry_run in (True, False):
+        ok, msg = haus_cmd.update_rust_suite_if_needed(dry_run=dry_run, transport=transport)
+        assert ok
+        assert msg == haus_cmd.SATELLITE_SUITE_SKIP
+    assert requests == []
+    assert (bin_dir / "sanctum-mlx").read_bytes() == b"fleet build of the brain"
+
+    ok, msg = haus_cmd.update_rust_suite_if_needed(force=True, transport=transport)
+    assert ok, msg
+    assert requests == ["/latest.json", "/rust-v1.0.3.tar.gz"]
+
+
 def test_first_breath_greeting_happy_and_warming_up(tmp_path: Path) -> None:
     certs_dir = tmp_path / "certs"
     certs_dir.mkdir()

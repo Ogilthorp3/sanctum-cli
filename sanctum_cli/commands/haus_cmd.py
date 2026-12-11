@@ -52,7 +52,7 @@ from rich.progress import (
 )
 from rich.table import Table
 
-from sanctum_cli import hive_pulse
+from sanctum_cli import config, hive_pulse
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.mesh.metrics import detect_chip, detect_ram_gb
 
@@ -175,8 +175,22 @@ def is_operator_haus() -> bool:
     )
 
 
+def is_fleet_satellite_or_pinned() -> bool:
+    """Protect a declared fleet satellite or manifest-pinned lane install from overwrite."""
+    root = sanctum_root()
+    return (
+        config.instance_role(root / "instance.yaml") == "satellite"
+        or (root / "bin" / "sanctum-mlx.manifest.json").is_file()
+    )
+
+
 OPERATOR_HUB_SUITE_SKIP = (
     "skipped on this operator hub: its engines are deployed by their own lanes "
+    "(`sanctum haus update --force` replaces them with the public suite)"
+)
+
+SATELLITE_SUITE_SKIP = (
+    "skipped on this fleet satellite: its engines are managed by fleet_sync / manifest lanes "
     "(`sanctum haus update --force` replaces them with the public suite)"
 )
 
@@ -1445,8 +1459,11 @@ def update_rust_suite_if_needed(
     st = load_rust_state()
     if not st.get("release_tag"):
         return True, "not installed"
-    if is_operator_haus() and not force:
-        return True, OPERATOR_HUB_SUITE_SKIP
+    if not force:
+        if is_operator_haus():
+            return True, OPERATOR_HUB_SUITE_SKIP
+        if is_fleet_satellite_or_pinned():
+            return True, SATELLITE_SUITE_SKIP
 
     latest = fetch_latest_rust_release(transport=transport)
     cur_tag = str(st.get("release_tag") or "")
