@@ -95,7 +95,7 @@ def test_externality_gate_enforces_signed_joule_line_and_schema_sunset() -> None
         require_joule_line=True,
     )
     assert valid.data_classes == ("code_artifact", "operational_metric")
-    assert NodeMacroMetrics.from_dict({"node_id": "manoir", "data_classes": ["operational_metric"]}).node_id == "manoir"
+    assert NodeMacroMetrics.from_dict({"node_id": "test-node", "data_classes": ["operational_metric"]}).node_id == "test-node"
 
 
 def test_adopt_short_circuits_at_stage_0_when_joule_line_required_but_missing() -> None:
