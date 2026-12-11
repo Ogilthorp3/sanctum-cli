@@ -142,7 +142,7 @@ def adopt(
     any failure ``promoted`` is ``False`` and ``promote`` is never called — the
     local champion stays authoritative.
     """
-    # Stage 0 — Constitutional Externality Gate (Art. II §2, VI §4, VII §4, VIII §3–6).
+    # Stage 0 — Constitutional Externality Gate (Art. II §2, VI §4, VII §4, VIII §3-6).
     try:
         validate_externality_gate(
             {

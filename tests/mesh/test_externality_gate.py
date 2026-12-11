@@ -1,7 +1,7 @@
-"""Constitutional Externality Gate tests for sanctum_cli.mesh (Art. II §2, VI §4, VII §4, VIII §3–6)."""
+"""Constitutional Externality Gate tests for sanctum_cli.mesh (Art. II §2, VI §4, VII §4, VIII §3-6)."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -60,7 +60,7 @@ def test_strict_externality_gate_rejects_missing_or_empty_data_classes() -> None
 )
 def test_externality_gate_rejects_child_protection_and_security_targets(forbidden_domain: str) -> None:
     payload = {**_base_manifest_dict(), "data_classes": ["code_artifact"], "target_domain": forbidden_domain}
-    with pytest.raises(ExternalityGateError, match="Art. VI §4"):
+    with pytest.raises(ExternalityGateError, match=r"Art\. VI §4"):
         ChampionManifest.from_dict(payload)
 
 
@@ -81,7 +81,7 @@ def test_externality_gate_enforces_signed_joule_line_and_schema_sunset() -> None
     with pytest.raises(ExternalityGateError, match="sunset expired"):
         validate_externality_gate(
             {"data_classes": ["operational_metric"], "schema_sunset_at": "2026-11-01T00:00:00Z"},
-            now_utc=datetime(2026, 12, 10, tzinfo=timezone.utc),
+            now_utc=datetime(2026, 12, 10, tzinfo=UTC),
         )
 
     valid = ChampionManifest.from_dict(
