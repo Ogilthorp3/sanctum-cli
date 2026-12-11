@@ -9,7 +9,7 @@ data.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
@@ -18,15 +18,15 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ALLOWED_MESH_DATA_CLASSES",
+    "FORBIDDEN_MESH_TARGET_DOMAINS",
+    "PROTECTED_DATA_CLASSES",
     "ArtifactKind",
     "ArtifactRef",
     "ChampionManifest",
     "ExternalityGateError",
-    "FORBIDDEN_MESH_TARGET_DOMAINS",
     "MeshAnalyticsSummary",
     "MeshIdentity",
     "NodeMacroMetrics",
-    "PROTECTED_DATA_CLASSES",
     "Verdict",
     "validate_externality_gate",
 ]
@@ -58,7 +58,7 @@ FORBIDDEN_MESH_TARGET_DOMAINS: frozenset[str] = frozenset(
 
 
 class ExternalityGateError(ValueError):
-    """Raised when a mesh packet violates the Constitutional Externality Gate (Art. II §2, VI §4, VII §4, VIII §3–6)."""
+    """Raised when a mesh packet violates the Constitutional Externality Gate (Art. II §2, VI §4, VII §4, VIII §3-6)."""
 
 
 def validate_externality_gate(
@@ -107,8 +107,8 @@ def validate_externality_gate(
             msg = f"Art. VIII §6: malformed schema_sunset_at '{sunset_raw}'"
             raise ExternalityGateError(msg) from exc
         if sunset_dt.tzinfo is None:
-            sunset_dt = sunset_dt.replace(tzinfo=timezone.utc)
-        ref_now = now_utc or datetime.now(tz=timezone.utc)
+            sunset_dt = sunset_dt.replace(tzinfo=UTC)
+        ref_now = now_utc or datetime.now(tz=UTC)
         if ref_now >= sunset_dt:
             msg = f"Art. VIII §6: packet schema extension sunset expired ({sunset_raw})"
             raise ExternalityGateError(msg)
