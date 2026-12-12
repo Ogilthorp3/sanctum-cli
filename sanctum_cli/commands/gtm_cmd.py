@@ -17,7 +17,7 @@ from rich.console import Console
 from sanctum_cli.errors import LocalError, UserError
 
 gtm_app = typer.Typer(
-    help="Saatchi x Sid Lee x Surprise & Delight GTM Atelier (lint, pulse, campaign, stunt, welcome, brief)."
+    help="Saatchi x Sid Lee x Surprise & Delight GTM Atelier (lint, pulse, campaign, stunt, welcome, brief, audit, publish)."
 )
 console = Console()
 
@@ -89,17 +89,32 @@ HASHTAG_RE = re.compile(r"(?:^|\s)#([A-Za-z][A-Za-z0-9_]*)\b")
 EMOJI_RE = re.compile("[\U0001f300-\U0001f9ff\U0001fa00-\U0001faff\U00002600-\U000027bf]")
 
 
+X_TCO_URL_LEN = 23
+
+
+def effective_x_char_count(text: str) -> int:
+    """Compute X's t.co-weighted character count (every URL counts as 23 chars)."""
+    total = len(text)
+    for match in URL_RE.finditer(text):
+        cleaned = match.group(0).rstrip(".,;:!?)")
+        if cleaned:
+            total += X_TCO_URL_LEN - len(cleaned)
+    return total
+
+
 def lint_gtm_copy(
     text: str,
     *,
     channel: str = "x",
     part: str = "post1",
     max_subsystems: int = 4,
+    max_post1_urls: int = 1,
 ) -> dict[str, Any]:
     """Run deterministic Saatchi + Sid Lee + Windu quality checks on GTM copy."""
     errors: list[str] = []
     warnings: list[str] = []
     char_count = len(text)
+    x_char_count = effective_x_char_count(text)
     lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
     first_line = lines[0] if lines else ""
 
@@ -132,15 +147,22 @@ def lint_gtm_copy(
     subsystems_hit = [name for name, pat in SUBSYSTEM_TOKENS if re.search(pat, text, re.IGNORECASE)]
 
     if channel == "x" and part == "post1":
-        if char_count > 280:
+        if char_count > 280 or x_char_count > 280:
             errors.append(
-                f"Post #1 is {char_count} chars (max 280). Over 280 triggers X 'Show more' fold."
+                f"Post #1 is {char_count} raw chars / {x_char_count} X-weighted chars (max 280). "
+                "Over 280 triggers X 'Show more' fold."
             )
         if char_count == 0:
             errors.append("Post #1 is empty.")
-        urls = URL_RE.findall(text)
-        if urls:
-            errors.append(f"Post #1 contains outbound URL ({urls[0]}). Move links to Reply #1.")
+        urls = [m.group(0).rstrip(".,;:!?)") for m in URL_RE.finditer(text)]
+        urls = [u for u in urls if u]
+        if len(urls) > max_post1_urls:
+            if max_post1_urls == 0:
+                errors.append(f"Post #1 contains outbound URL ({urls[0]}). Move links to Reply #1.")
+            else:
+                errors.append(
+                    f"Post #1 contains {len(urls)} outbound URLs ({', '.join(urls)}; max {max_post1_urls})."
+                )
         hashtags = HASHTAG_RE.findall(text)
         if hashtags:
             errors.append(f"Post #1 contains hashtag(s): #{', #'.join(hashtags)}.")
@@ -161,6 +183,7 @@ def lint_gtm_copy(
         "channel": channel,
         "part": part,
         "char_count": char_count,
+        "x_char_count": x_char_count if channel == "x" else char_count,
         "char_budget": 280 if (channel == "x" and part == "post1") else None,
         "first_line": first_line,
         "subsystems_detected": subsystems_hit,
@@ -216,6 +239,9 @@ def gtm_lint(
     part: Annotated[
         str, typer.Option("--part", help="Part: post1 | reply1 | body | dm.")
     ] = "post1",
+    max_post1_urls: Annotated[
+        int, typer.Option("--max-post1-urls", help="Max outbound URLs allowed in Post #1.")
+    ] = 1,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     if channel not in ("x", "landing", "field-note", "dm"):
@@ -223,9 +249,13 @@ def gtm_lint(
     results: list[dict[str, Any]] = []
     if post1 is not None or reply1 is not None:
         if post1 is not None:
-            results.append(lint_gtm_copy(post1, channel=channel, part="post1"))
+            results.append(
+                lint_gtm_copy(post1, channel=channel, part="post1", max_post1_urls=max_post1_urls)
+            )
         if reply1 is not None:
-            results.append(lint_gtm_copy(reply1, channel=channel, part="reply1"))
+            results.append(
+                lint_gtm_copy(reply1, channel=channel, part="reply1", max_post1_urls=max_post1_urls)
+            )
     else:
         if text is not None:
             raw = text
@@ -235,7 +265,9 @@ def gtm_lint(
             raw = file.read_text(encoding="utf-8")
         else:
             raw = sys.stdin.read()
-        results.append(lint_gtm_copy(raw, channel=channel, part=part))
+        results.append(
+            lint_gtm_copy(raw, channel=channel, part=part, max_post1_urls=max_post1_urls)
+        )
 
     overall_ok = all(bool(r["ok"]) for r in results)
     if json_output:
@@ -390,6 +422,120 @@ def gtm_audit(
 ) -> None:
     target = docs_dir if docs_dir is not None else (Path.home() / "Projects" / "sanctum-docs")
     argv = ["audit", str(target), "--scope", scope]
+    if json_output:
+        argv.append("--json")
+    rc = _delegate_or_fail(argv)
+    if rc != 0:
+        raise typer.Exit(code=rc)
+
+
+@gtm_app.command(
+    "x-auth",
+    help="Authorise X API v2 OAuth 2.0 PKCE (tweet.write + media.write) in macOS Keychain.",
+)
+def gtm_x_auth(
+    client_id: Annotated[
+        str | None,
+        typer.Option(
+            "--client-id",
+            help="X OAuth 2.0 Client ID (reuses stored keychain ID if omitted).",
+        ),
+    ] = None,
+    timeout: Annotated[int, typer.Option("--timeout", help="Seconds to wait for callback.")] = 300,
+    no_browser: Annotated[
+        bool, typer.Option("--no-browser", help="Print auth URL without opening browser.")
+    ] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    argv = ["x-auth", "--timeout", str(timeout)]
+    if client_id:
+        argv.extend(["--client-id", client_id])
+    if no_browser:
+        argv.append("--no-browser")
+    if json_output:
+        argv.append("--json")
+    rc = _delegate_or_fail(argv)
+    if rc != 0:
+        raise typer.Exit(code=rc)
+
+
+@gtm_app.command(
+    "x-check",
+    help="Verify macOS Keychain X OAuth 2.0 credentials and write scopes.",
+)
+def gtm_x_check(
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    argv = ["x-check"] + (["--json"] if json_output else [])
+    rc = _delegate_or_fail(argv)
+    if rc != 0:
+        raise typer.Exit(code=rc)
+
+
+@gtm_app.command(
+    "publish",
+    help="Lint, upload MP4/image via X API v2, publish Post #1, and chain Reply #1.",
+)
+def gtm_publish(
+    concept: Annotated[
+        str, typer.Option("--concept", help="Built-in concept (1, 2, 3, or slug).")
+    ] = "1",
+    lang: Annotated[str, typer.Option("--lang", help="en or qc.")] = "en",
+    post1: Annotated[
+        str | None, typer.Option("--post1", help="Explicit Post #1 text override.")
+    ] = None,
+    post1_file: Annotated[
+        Path | None, typer.Option("--post1-file", help="Read Post #1 text from file.")
+    ] = None,
+    reply1: Annotated[
+        str | None, typer.Option("--reply1", help="Explicit Reply #1 text override.")
+    ] = None,
+    reply1_file: Annotated[
+        Path | None, typer.Option("--reply1-file", help="Read Reply #1 text from file.")
+    ] = None,
+    no_reply: Annotated[
+        bool, typer.Option("--no-reply", help="Publish Post #1 only without chaining Reply #1.")
+    ] = False,
+    video: Annotated[
+        Path | None, typer.Option("--video", help="Path to MP4/MOV video to attach to Post #1.")
+    ] = None,
+    media: Annotated[
+        Path | None, typer.Option("--media", help="Path to video/image/GIF to attach to Post #1.")
+    ] = None,
+    max_post1_urls: Annotated[
+        int, typer.Option("--max-post1-urls", help="Max outbound URLs allowed in Post #1.")
+    ] = 1,
+    execute: Annotated[
+        bool,
+        typer.Option("--execute", help="Execute live X API v2 upload + post (omit for dry-run)."),
+    ] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    argv = [
+        "publish",
+        "--concept",
+        concept,
+        "--lang",
+        lang,
+        "--max-post1-urls",
+        str(max_post1_urls),
+    ]
+    if post1 is not None:
+        argv.extend(["--post1", post1])
+    if post1_file is not None:
+        argv.extend(["--post1-file", str(post1_file)])
+    if reply1 is not None:
+        argv.extend(["--reply1", reply1])
+    if reply1_file is not None:
+        argv.extend(["--reply1-file", str(reply1_file)])
+    if no_reply:
+        argv.append("--no-reply")
+    if video is not None:
+        argv.extend(["--video", str(video)])
+    if media is not None:
+        argv.extend(["--media", str(media)])
+    if execute:
+        argv.append("--execute")
     if json_output:
         argv.append("--json")
     rc = _delegate_or_fail(argv)

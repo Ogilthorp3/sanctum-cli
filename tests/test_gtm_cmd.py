@@ -19,17 +19,21 @@ runner = CliRunner()
 def test_lint_gtm_copy_clean_post1() -> None:
     post = (
         "A system prompt is a polite request. Not a law.\n\n"
-        "We proved our home AI OS in Lean 4: 66 theorems, zero sorry, 567 live checks.\n\n"
-        "Looking for one Mac builder to claim Seed #1."
+        "In @LeSanctum, give our home health agent shell access and 66 Lean 4 theorems kill the boot before token zero.\n\n"
+        "Looking for one Mac builder to pair for 30 minutes and claim Seed #1: https://sanctum.run"
     )
     verdict = lint_gtm_copy(post, channel="x", part="post1")
     assert verdict["ok"] is True
     assert verdict["errors"] == []
     assert verdict["char_count"] <= 280
+    assert verdict["x_char_count"] <= 280
 
 
 def test_lint_gtm_copy_rejects_em_dash_slop_url_and_tos() -> None:
-    bad = f"Thrilled to announce {EM_DASH} visit https://sanctum.run via proxyd :3456 #LocalAI"
+    bad = (
+        f"Thrilled to announce {EM_DASH} visit https://sanctum.run and "
+        "https://github.com/Ogilthorp3/sanctum-cli via proxyd :3456 #LocalAI"
+    )
     verdict = lint_gtm_copy(bad, channel="x", part="post1")
     assert verdict["ok"] is False
     joined = " | ".join(verdict["errors"])
@@ -38,6 +42,15 @@ def test_lint_gtm_copy_rejects_em_dash_slop_url_and_tos() -> None:
     assert "outbound URL" in joined
     assert "ToS/opsec" in joined
     assert "hashtag" in joined
+
+    strict_zero_url = lint_gtm_copy(
+        "Visit https://sanctum.run today.",
+        channel="x",
+        part="post1",
+        max_post1_urls=0,
+    )
+    assert strict_zero_url["ok"] is False
+    assert "outbound URL" in " | ".join(strict_zero_url["errors"])
 
 
 def test_cli_gtm_lint_json_pass_and_fail(tmp_path: Path) -> None:
