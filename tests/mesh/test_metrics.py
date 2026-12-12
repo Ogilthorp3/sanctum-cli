@@ -109,7 +109,8 @@ def test_resolve_executable_finds_usr_sbin_when_path_stripped(
         assert _resolve_executable("sysctl") == "/usr/sbin/sysctl"
         raw_mem = default_runner(["sysctl", "-n", "hw.memsize"])
         assert int(raw_mem) > 0
-        assert detect_ram_gb() >= 8
+        assert detect_ram_gb() == round(int(raw_mem) / (1024**3))
+        assert detect_ram_gb() >= 4
         assert detect_chip() != "arm"
     else:
         assert _resolve_executable("nonexistent-sanctum-bin-xyz") == "nonexistent-sanctum-bin-xyz"

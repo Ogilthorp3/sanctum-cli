@@ -84,7 +84,9 @@ class _RealEncodingClient:
         # A valid (int-able) session id so the payload builder does not choke.
         client._session_id = 0  # test seam into the real client
 
-        async def fake_post(url: str, data: dict) -> dict:
+        async def fake_post(
+            url: str, data: dict, *_args: object, **_kwargs: object
+        ) -> dict:
             actions = json.loads(data["req"])["request"]["actions"]
             self.sent_actions = actions
             action = actions[0]
