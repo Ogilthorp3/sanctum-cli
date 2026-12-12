@@ -115,13 +115,21 @@ def _print_seal_panel(
 
 @app.command("join", help="Opt into the anonymous Sanctum Hive counter and mint your Sovereign Seal.")
 def hive_join(
+    invite: Annotated[
+        str,
+        typer.Option(
+            "--invite",
+            envvar="SANCTUM_HIVE_INVITE",
+            help="Founder invite token required while Seed #1 and Founding Circle seats (#1-#10) are reserved.",
+        ),
+    ] = "",
     no_open: Annotated[
         bool,
         typer.Option("--no-open", help="Do not auto-open the Gold SVG Sovereign Crest for Seed #1 / Founding Circle."),
     ] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
-    res = hive_pulse.join_hive(event="join")
+    res = hive_pulse.join_hive(event="join", invite_token=invite or None)
     if json_output:
         print(json.dumps(res, indent=2))
         return
@@ -147,6 +155,13 @@ def hive_join(
                 and _open_crest_svg(svg_path)
             ):
                 console.print("  [bold yellow]★[/] Opened your Gold Sovereign Crest SVG.")
+    elif res.get("error") == "invite_required":
+        seat_num = res.get("reserved_seat") or 1
+        console.print(
+            f"[yellow]![/] Seat #{seat_num} (Seed #1 / Founding Circle) is protected against bot squatters.\n"
+            f"  Pass your founder invite token: [bold]sanctum hive join --invite <token>[/]"
+        )
+        return
     else:
         console.print(
             f"[yellow]![/] Opt-in saved locally, but could not reach {res.get('endpoint')}: "

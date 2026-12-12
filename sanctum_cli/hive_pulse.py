@@ -35,6 +35,7 @@ from sanctum_cli.mesh.metrics import detect_chip, detect_country, detect_os, det
 DEFAULT_HIVE_ENDPOINT = "https://hive.sanctum.run"
 ENV_HIVE_URL = "SANCTUM_HIVE_PULSE_URL"
 ENV_HIVE_STATE = "SANCTUM_HIVE_PULSE_STATE"
+ENV_HIVE_INVITE = "SANCTUM_HIVE_INVITE"
 ENV_NO_UPDATE_CHECK = "SANCTUM_NO_UPDATE_CHECK"
 
 PULSE_TIMEOUT_S = 2.0
@@ -298,6 +299,7 @@ def join_hive(
     *,
     event: str = "join",
     onboard_completed: bool = False,
+    invite_token: str | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
     """Opt into the anonymous Sanctum Hive counter and send a pulse immediately."""
@@ -309,6 +311,8 @@ def join_hive(
         event=event,
         onboard_completed=onboard_completed or bool(state.get("onboard_completed")),
     )
+    token = (invite_token if invite_token is not None else os.environ.get(ENV_HIVE_INVITE, "")).strip()
+    headers: dict[str, str] = {"X-Sanctum-Invite": token} if token else {}
     now_iso = datetime.now(UTC).isoformat()
 
     state.update(
@@ -323,7 +327,7 @@ def join_hive(
     resp_data: dict[str, Any] = {"ok": False}
     try:
         with httpx.Client(timeout=PULSE_TIMEOUT_S, transport=transport) as client:
-            r = client.post(f"{endpoint}/pulse", json=payload)
+            r = client.post(f"{endpoint}/pulse", json=payload, headers=headers)
             if r.status_code == 200:
                 resp_data = r.json()
                 state["last_pulse_iso"] = now_iso
@@ -338,6 +342,15 @@ def join_hive(
                         )
                         resp_data["seal_path"] = str(jpath)
                         resp_data["seal_svg_path"] = str(spath)
+            elif r.status_code == 403:
+                state["enabled"] = False
+                err_body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+                resp_data = {
+                    "ok": False,
+                    "error": str(err_body.get("error") or "invite_required"),
+                    "hint": str(err_body.get("hint") or ""),
+                    "reserved_seat": err_body.get("reserved_seat"),
+                }
             else:
                 resp_data = {"ok": False, "error": f"HTTP {r.status_code}"}
     except Exception as exc:

@@ -199,3 +199,36 @@ def test_hive_join_seed_one_celebration_and_crest_open_guard(
     assert res_open.exit_code == 0, res_open.output
     assert opened == [str(svg_file)]
     assert "Opened your Gold Sovereign Crest SVG" in res_open.output
+
+
+def test_hive_join_invite_token_header_and_403_handling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_file = tmp_path / "hive-pulse.json"
+    monkeypatch.setenv(hive_pulse.ENV_HIVE_STATE, str(state_file))
+    monkeypatch.setenv(hive_pulse.ENV_HIVE_URL, "https://hive.test")
+
+    seen_headers: list[str] = []
+
+    def gated_handler(request: httpx.Request) -> httpx.Response:
+        inv = request.headers.get("x-sanctum-invite", "")
+        seen_headers.append(inv)
+        if inv != "SEED1-VALID":
+            return httpx.Response(
+                403,
+                json={"ok": False, "error": "invite_required", "reserved_seat": 1},
+            )
+        return httpx.Response(200, json={"ok": True, "hive_nodes": 4, "active_7d": 4})
+
+    transport = httpx.MockTransport(gated_handler)
+
+    blocked = hive_pulse.join_hive(event="join", transport=transport)
+    assert blocked["ok"] is False
+    assert blocked["error"] == "invite_required"
+    assert blocked["reserved_seat"] == 1
+    assert hive_pulse.load_state()["enabled"] is False
+
+    allowed = hive_pulse.join_hive(event="join", invite_token="SEED1-VALID", transport=transport)
+    assert allowed["ok"] is True
+    assert seen_headers == ["", "SEED1-VALID"]
+    assert hive_pulse.load_state()["enabled"] is True
