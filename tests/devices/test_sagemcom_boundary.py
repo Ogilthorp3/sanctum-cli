@@ -84,9 +84,7 @@ class _RealEncodingClient:
         # A valid (int-able) session id so the payload builder does not choke.
         client._session_id = 0  # test seam into the real client
 
-        async def fake_post(
-            url: str, data: dict, *_args: object, **_kwargs: object
-        ) -> dict:
+        async def fake_post(url: str, data: dict) -> dict:
             actions = json.loads(data["req"])["request"]["actions"]
             self.sent_actions = actions
             action = actions[0]
@@ -106,8 +104,14 @@ class _RealEncodingClient:
                 }
             }
 
-        # Replace ONLY the network boundary; the encoding layers above run real.
-        object.__setattr__(client, "_SagemcomClient__post", fake_post)
+        # Replace ONLY the network boundary (__send on sagemcom-api >=1.4,
+        # __post on older releases); __build_request and encoding layers run real.
+        seam = (
+            "_SagemcomClient__send"
+            if hasattr(client, "_SagemcomClient__send")
+            else "_SagemcomClient__post"
+        )
+        object.__setattr__(client, seam, fake_post)
         return client
 
     # The provider only ever calls these coroutines (all on its persistent loop).
