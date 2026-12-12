@@ -6,7 +6,7 @@ One terminal binary, `sanctum`, that is the unified front door to a Sanctum host
 
 ## Status
 
-**v1.0.17, beta. We're looking for beta users.** Installable from the public
+**v1.0.18, beta. We're looking for beta users.** Installable from the public
 Homebrew tap. A person who isn't the author can go from a fresh Mac to encrypted,
 verified cloud backups in minutes with a single command. Try it and tell us what
 broke or what you missed: [open an issue](https://github.com/Ogilthorp3/sanctum-cli/issues).
@@ -36,6 +36,7 @@ The beta-safe command set runs on any Mac:
 | `sanctum hive tb5 status / bench / up / down / watch` | Thunderbolt 5 Apple Silicon Cluster Mode: pools heterogeneous Macs (e.g. 64 GB + 128 GB = 192 GB unified RAM) via native Rust `sanctum-mlx` asymmetric pipeline or 50/50 tensor sharding (`GLM-5.3` 320B-A18B + Lightning MTP), zero-touch cable auto-dock (`watch` / `install-autodock`), and safe local MLX RAM park/unpark | ✅ |
 | `sanctum crypto audit` | Live 4-scenario post-quantum & crypto-apocalypse audit (zero-RSA PKI, `X25519MLKEM768` TLS 1.3, hybrid vs classical tailnet handshake per peer, PQ SSH, FIPS 204/205 `ML-DSA` + `SLH-DSA`, S4 PSK & at-rest checks) | ✅ |
 | `sanctum linkedin export` | Zero-dependency 1st-degree LinkedIn connections -> styled `.xlsx` workbook (interactive local browser CDP or `--from-csv` `.zip`/`Connections.csv`) | ✅ |
+| `sanctum gtm lint / pulse / audit / campaign / stunt / welcome / brief` | Go-To-Market Atelier: zero-dash/zero-slop copy linter, live Hive & Lean 4 telemetry verifier, docs funnel audit, 22s constitutional sabotage demo, and Founding Circle Boarding Passes | ✅ |
 | Sigstore release signing | Keyless OIDC cosign bundles + SLSA build provenance (`release.yml`) | ✅ |
 
 Some commands need a **full Sanctum haus** (the Mini + Firewalla + council) and

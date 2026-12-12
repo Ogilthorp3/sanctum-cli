@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.18] - 2026-12-11
+
+### Added
+
+- **Founding Circle Anti-Squatter Invite Token (`sanctum hive join --invite`, `SANCTUM_HIVE_INVITE`)**:
+  - Passes paired founder invite tokens (`X-Sanctum-Invite` header and `invite_token` payload) to `hive.sanctum.run` so invited operators can mint `Seed #1` and `Founding Circle` (`#2` through `#10`) Sovereign Seals while automated bot squatters fail closed (`HTTP 403 invite_required`).
+- **Go-To-Market Atelier (`sanctum gtm`)**:
+  - Ships `sanctum gtm lint` (zero em/en dashes, zero AI filler vocabulary, `<280`-char X fold budget, and public vendor-ToS safety checks) alongside `pulse`, `audit`, `campaign`, `stunt`, `welcome`, and `brief`.
+
+### Fixed
+
+- **Apple Silicon Unified RAM Detection under Restricted `LaunchAgent` `PATH` (`sanctum hive`, `hive_pulse`)**:
+  - Resolves `/usr/sbin/sysctl` explicitly when background `launchd` environments omit `/usr/sbin` from `PATH`, preventing degraded `arm` / fallback memory reporting on Apple Silicon nodes.
+
 ## [1.0.17] - 2026-12-11
 
 ### Security
