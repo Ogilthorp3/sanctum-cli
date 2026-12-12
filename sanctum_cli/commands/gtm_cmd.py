@@ -374,3 +374,24 @@ def gtm_brief(
     rc = _delegate_or_fail(argv)
     if rc != 0:
         raise typer.Exit(code=rc)
+
+
+@gtm_app.command(
+    "audit",
+    help="Audit sanctum-docs across Saatchi funnel, Sid Lee craft, ToS safety, and fact drift.",
+)
+def gtm_audit(
+    docs_dir: Annotated[
+        Path | None,
+        typer.Argument(help="Path to sanctum-docs repo (defaults to ~/Projects/sanctum-docs)."),
+    ] = None,
+    scope: Annotated[str, typer.Option("--scope", help="funnel or all.")] = "all",
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    target = docs_dir if docs_dir is not None else (Path.home() / "Projects" / "sanctum-docs")
+    argv = ["audit", str(target), "--scope", scope]
+    if json_output:
+        argv.append("--json")
+    rc = _delegate_or_fail(argv)
+    if rc != 0:
+        raise typer.Exit(code=rc)
