@@ -65,6 +65,7 @@ from sanctum_cli.commands import (
     yoda as yoda_cmd,
 )
 from sanctum_cli.commands.crypto_cmd import crypto_app
+from sanctum_cli.commands.gtm_cmd import gtm_app
 from sanctum_cli.commands.link import link_app
 from sanctum_cli.commands.linkedin_cmd import linkedin_app
 from sanctum_cli.commands.mesh import mesh_app
@@ -87,6 +88,7 @@ app = typer.Typer(
 config_app = typer.Typer(help="Configuration commands.")
 app.add_typer(config_app, name="config")
 app.add_typer(crypto_app, name="crypto")
+app.add_typer(gtm_app, name="gtm")
 app.add_typer(linkedin_app, name="linkedin")
 
 
@@ -258,12 +260,21 @@ def brainstorm_top(
     cacert: Annotated[
         Path, typer.Option("--cacert", help="CA to verify proxyd's TLS chain.")
     ] = brainstorm_cmd.DEFAULT_CACERT,
-    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON instead of panels.")] = False,
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Emit JSON instead of panels.")
+    ] = False,
     min_families: Annotated[
-        int, typer.Option("--min-families", min=0, help="Warn/fail below N distinct own-model families; 0=auto.")
+        int,
+        typer.Option(
+            "--min-families", min=0, help="Warn/fail below N distinct own-model families; 0=auto."
+        ),
     ] = 0,
     strict: Annotated[
-        bool, typer.Option("--strict", help="Treat a duplicate-family fallback as a lost voice; exit 2 below floor.")
+        bool,
+        typer.Option(
+            "--strict",
+            help="Treat a duplicate-family fallback as a lost voice; exit 2 below floor.",
+        ),
     ] = False,
     seat_timeout: Annotated[
         int | None,
@@ -464,12 +475,11 @@ def update_top(
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
     skip_self_test: Annotated[bool, typer.Option("--skip-self-test")] = False,
     cli_only: Annotated[
-        bool, typer.Option("--cli-only", help="Only update sanctum-cli (skip Rust suite/Dragon/Yoda).")
+        bool,
+        typer.Option("--cli-only", help="Only update sanctum-cli (skip Rust suite/Dragon/Yoda)."),
     ] = False,
 ) -> None:
-    update_cmd.update_command(
-        dry_run=dry_run, skip_self_test=skip_self_test, cli_only=cli_only
-    )
+    update_cmd.update_command(dry_run=dry_run, skip_self_test=skip_self_test, cli_only=cli_only)
 
 
 @app.command(
@@ -628,7 +638,9 @@ def keys_backup_top(
     keys_backup_cmd.keys_backup_command(out=out, yes=yes)
 
 
-@keys_app.command("restore", help="Restore Keychain entries from an encrypted `keys backup` bundle.")
+@keys_app.command(
+    "restore", help="Restore Keychain entries from an encrypted `keys backup` bundle."
+)
 def keys_restore_top(
     path: Annotated[Path, typer.Argument(help="The encrypted bundle to restore from.")],
     legacy: Annotated[
@@ -908,7 +920,9 @@ def setup_top(
     ] = 0,
     install_app: Annotated[
         bool,
-        typer.Option("--install-app", help="Build a double-clickable Sanctum Setup.app in ~/Applications."),
+        typer.Option(
+            "--install-app", help="Build a double-clickable Sanctum Setup.app in ~/Applications."
+        ),
     ] = False,
 ) -> None:
     try:
