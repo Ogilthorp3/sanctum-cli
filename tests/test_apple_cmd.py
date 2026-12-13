@@ -252,7 +252,9 @@ def test_asc_bundle_capability_and_device_requests(tmp_path: Path) -> None:
 # ── APNs install & Force Flow /screen/apple helpers ───────────────────
 
 
-def test_install_apns_key_writes_config_and_probes_engine(tmp_path: Path) -> None:
+def test_install_apns_key_writes_config_and_probes_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     p8 = _write_p256_p8(tmp_path / "AuthKey_ZXCV987654.p8")
     sec_dir = tmp_path / "secrets"
 
@@ -260,13 +262,21 @@ def test_install_apns_key_writes_config_and_probes_engine(tmp_path: Path) -> Non
         assert request.url.path == "/screen/apple"
         return httpx.Response(200, json={"apns_configured": True, "apns_status": "ok"})
 
+    monkeypatch.setattr(
+        apple_dev,
+        "verify_apns_key_live",
+        lambda *_a, **_kw: {"verified": True, "env": "development", "http_code": 400, "reason": "BadDeviceToken"},
+    )
+
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         res = apple_dev.install_apns_key(
             p8_path=p8,
-            key_id="zxcv987654",
+            key_id=None,  # auto-inferred from AuthKey_ZXCV987654.p8
             team_id="TEAM123456",
             bundle_id="fyi.sanctum.screen",
             default_env="development",
+            verify_live=True,
+            remove_source=True,
             secrets_dir=sec_dir,
             service_group="nonexistent-test-group",
             base_url="http://127.0.0.1:4077",
@@ -274,6 +284,9 @@ def test_install_apns_key_writes_config_and_probes_engine(tmp_path: Path) -> Non
         )
 
     assert res.key_id == "ZXCV987654"
+    assert res.apns_verified is True
+    assert res.source_removed is True
+    assert not p8.exists()
     assert res.engine_ready is True
     assert res.engine_status == "ok"
     cfg_file = sec_dir / "apns-screen-time.json"
@@ -286,6 +299,34 @@ def test_install_apns_key_writes_config_and_probes_engine(tmp_path: Path) -> Non
     assert cfg_json["key_id"] == "ZXCV987654"
     assert cfg_json["team_id"] == "TEAM123456"
     assert cfg_json["key_path"] == str(p8_dest)
+
+
+def test_verify_apns_key_live_accepts_400_and_rejects_403(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    p8 = _write_p256_p8(tmp_path / "AuthKey_ZXCV987654.p8")
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess(
+            args=["curl"], returncode=0, stdout='{"reason":"BadDeviceToken"}\n400', stderr=""
+        ),
+    )
+    ok = apple_dev.verify_apns_key_live(p8, "ZXCV987654", "TEAM123456", "fyi.sanctum.screen")
+    assert ok["verified"] is True
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess(
+            args=["curl"], returncode=0, stdout='{"reason":"InvalidProviderToken"}\n403', stderr=""
+        ),
+    )
+    with pytest.raises(UserError, match="InvalidProviderToken"):
+        apple_dev.verify_apns_key_live(p8, "ZXCV987654", "TEAM123456", "fyi.sanctum.screen")
 
 
 def test_wait_for_canary_confirm_succeeds_on_second_poll() -> None:

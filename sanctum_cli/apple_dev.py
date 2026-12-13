@@ -34,6 +34,7 @@ ASC_API_BASE = "https://api.appstoreconnect.apple.com/v1"
 DEFAULT_FORCE_FLOW_URL = "http://127.0.0.1:4077"
 DEFAULT_BUNDLE_ID = "fyi.sanctum.screen"
 APNS_KEY_ID_RE = re.compile(r"^[A-Z0-9]{10}$")
+AUTHKEY_FILENAME_RE = re.compile(r"^AuthKey_([A-Z0-9]{10})\.p8$", re.IGNORECASE)
 TEAM_ID_RE = re.compile(r"^[A-Z0-9]{10}$")
 UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -100,6 +101,8 @@ class ApnsInstallResult:
     default_env: str
     p8_dest: str
     config_path: str
+    apns_verified: bool
+    source_removed: bool
     engine_ready: bool
     engine_status: str
 
@@ -616,22 +619,121 @@ def asc_register_device(
 # ── APNs provisioning & Force Flow /screen/apple control ──────────────
 
 
-def install_apns_key(
-    *,
+def infer_key_id_from_path(p8_path: Path) -> str | None:
+    """Extract the 10-character Apple Key ID from ``AuthKey_<ID>.p8``."""
+    match = AUTHKEY_FILENAME_RE.match(p8_path.name)
+    return match.group(1).upper() if match else None
+
+
+def find_latest_downloaded_p8(downloads_dir: Path | None = None) -> Path:
+    """Find the most recently modified ``AuthKey_*.p8`` in ``~/Downloads``."""
+    root = downloads_dir or (Path.home() / "Downloads")
+    if not root.is_dir():
+        raise UserError(f"Downloads directory not found: {root}", fix="Pass --p8 <path> explicitly.")
+    candidates = [p for p in root.glob("AuthKey_*.p8") if p.is_file() and infer_key_id_from_path(p)]
+    if not candidates:
+        raise UserError(
+            f"No AuthKey_<10-char>.p8 file found in {root}.",
+            fix="Download an APNs .p8 key from Apple Developer Portal or pass --p8 <path>.",
+        )
+    return max(candidates, key=lambda p: p.stat().st_mtime)
+
+
+def verify_apns_key_live(
     p8_path: Path,
     key_id: str,
+    team_id: str,
+    bundle_id: str,
+    *,
+    env: str = "development",
+) -> dict[str, Any]:
+    """Prove Apple APNs accepts this ``.p8`` JWT and topic using a dummy device token.
+
+    Apple returns HTTP 400 ``BadDeviceToken`` when the provider JWT and topic
+    are valid, and HTTP 403 ``InvalidProviderToken`` or HTTP 400
+    ``TopicDisallowed`` when the key is wrong or lacks APNs scope.
+    """
+    jwt = mint_es256_jwt(p8_path, key_id, team_id, audience=None)
+    host = (
+        "https://api.push.apple.com"
+        if env == "production"
+        else "https://api.sandbox.push.apple.com"
+    )
+    curl_cfg = (
+        f'header = "authorization: bearer {jwt}"\n'
+        f'header = "apns-topic: {bundle_id}"\n'
+        'header = "apns-push-type: alert"\n'
+    )
+    try:
+        proc = subprocess.run(
+            [
+                "/usr/bin/curl",
+                "-sS",
+                "--http2",
+                "-K",
+                "-",
+                "-w",
+                "\n%{http_code}",
+                "-X",
+                "POST",
+                f"{host}/3/device/{'0' * 64}",
+                "-d",
+                '{"aps":{"alert":"probe"}}',
+            ],
+            input=curl_cfg,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise LocalError("Required binary not found: /usr/bin/curl") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise NetworkError(f"APNs live verification timed out against {host}") from exc
+
+    if proc.returncode != 0:
+        raise NetworkError(f"APNs probe failed (curl rc={proc.returncode}): {proc.stderr.strip()}")
+    lines = proc.stdout.strip().splitlines()
+    code = int(lines[-1]) if lines and lines[-1].isdigit() else 0
+    body_text = "\n".join(lines[:-1]).strip()
+    reason = ""
+    try:
+        reason = str(json.loads(body_text).get("reason") or "")
+    except Exception:
+        reason = body_text[:120]
+
+    if code == 400 and reason == "BadDeviceToken":
+        return {"verified": True, "env": env, "http_code": code, "reason": reason}
+    raise UserError(
+        f"Apple APNs rejected key {key_id} for {bundle_id} ({env}): HTTP {code} {reason or 'unknown'}",
+        fix="Create a dedicated APNs-enabled .p8 key in Apple Developer Portal (not an ASC or MusicKit key).",
+    )
+
+
+def install_apns_key(
+    *,
+    p8_path: Path | None = None,
+    key_id: str | None = None,
     team_id: str | None = None,
     bundle_id: str = DEFAULT_BUNDLE_ID,
     default_env: str = "development",
+    verify_live: bool = False,
+    remove_source: bool = False,
     secrets_dir: Path | None = None,
     service_group: str = "sanctum",
     base_url: str = DEFAULT_FORCE_FLOW_URL,
     client: httpx.Client | None = None,
 ) -> ApnsInstallResult:
     """Validate an APNs ``.p8`` key, install it with 0640 sanctum perms, and verify live."""
-    kid = key_id.strip().upper()
-    if not APNS_KEY_ID_RE.match(kid):
-        raise UserError(f"APNs key_id must be 10 alphanumeric characters, got {key_id!r}")
+    src_p8 = (p8_path or find_latest_downloaded_p8()).expanduser().resolve()
+    validate_p8_key(src_p8)
+
+    resolved_kid = (key_id or infer_key_id_from_path(src_p8) or "").strip().upper()
+    if not APNS_KEY_ID_RE.match(resolved_kid):
+        raise UserError(
+            f"APNs key_id must be 10 alphanumeric characters, got {key_id!r}",
+            fix="Name the file AuthKey_<10-CHAR>.p8 or pass --key-id <10-CHAR>.",
+        )
     resolved_team = (team_id or detect_team_id() or "").strip().upper()
     if not TEAM_ID_RE.match(resolved_team):
         raise UserError(
@@ -641,18 +743,23 @@ def install_apns_key(
     if env_clean not in ("development", "production"):
         raise UserError("env must be 'development' or 'production'")
 
-    src_p8 = p8_path.expanduser().resolve()
-    validate_p8_key(src_p8)
+    apns_verified = False
+    if verify_live:
+        verify_apns_key_live(
+            src_p8, resolved_kid, resolved_team, bundle_id.strip(), env=env_clean
+        )
+        apns_verified = True
 
     sec_root = secrets_dir or default_secrets_dir()
     sec_root.mkdir(parents=True, exist_ok=True)
-    p8_dest = sec_root / f"AuthKey_{kid}.p8"
-    if src_p8 != p8_dest.resolve():
+    p8_dest = sec_root / f"AuthKey_{resolved_kid}.p8"
+    copied = src_p8 != p8_dest.resolve()
+    if copied:
         shutil.copy2(src_p8, p8_dest)
     cfg_dest = sec_root / "apns-screen-time.json"
     cfg_payload = {
         "team_id": resolved_team,
-        "key_id": kid,
+        "key_id": resolved_kid,
         "bundle_id": bundle_id.strip(),
         "default_env": env_clean,
         "key_path": str(p8_dest),
@@ -671,6 +778,11 @@ def install_apns_key(
             with contextlib.suppress(PermissionError):
                 os.chown(target, -1, gid)
 
+    source_removed = False
+    if remove_source and copied:
+        src_p8.unlink(missing_ok=True)
+        source_removed = True
+
     engine_ready = False
     engine_status = "unreachable"
     try:
@@ -681,12 +793,14 @@ def install_apns_key(
         engine_status = f"probe_error: {type(exc).__name__}"
 
     return ApnsInstallResult(
-        key_id=kid,
+        key_id=resolved_kid,
         team_id=resolved_team,
         bundle_id=bundle_id.strip(),
         default_env=env_clean,
         p8_dest=str(p8_dest),
         config_path=str(cfg_dest),
+        apns_verified=apns_verified,
+        source_removed=source_removed,
         engine_ready=engine_ready,
         engine_status=engine_status,
     )

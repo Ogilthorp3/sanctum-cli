@@ -280,10 +280,16 @@ def asc_devices_cmd(
 # ── APNs subcommands ──────────────────────────────────────────────────
 
 
-@apns_app.command("setup", help="Validate and install an Apple APNs .p8 key for Force Flow.")
+@apns_app.command("setup", help="Validate, live-verify with Apple APNs, and install a .p8 key.")
 def apns_setup_cmd(
-    key_id: Annotated[str, typer.Option("--key-id", help="10-char Apple APNs Key ID.")],
-    p8: Annotated[Path, typer.Option("--p8", help="Path to downloaded AuthKey_<ID>.p8.")],
+    key_id: Annotated[
+        str | None,
+        typer.Option("--key-id", help="10-char APNs Key ID (auto-inferred from AuthKey_<ID>.p8)."),
+    ] = None,
+    p8: Annotated[
+        Path | None,
+        typer.Option("--p8", help="Path to AuthKey_<ID>.p8 (defaults to newest in ~/Downloads)."),
+    ] = None,
     team_id: Annotated[
         str | None, typer.Option("--team-id", help="10-char Apple Team ID (auto-detected).")
     ] = None,
@@ -293,6 +299,13 @@ def apns_setup_cmd(
     env: Annotated[
         str, typer.Option("--env", help="Default APNs env: development or production.")
     ] = "development",
+    verify: Annotated[
+        bool, typer.Option("--verify/--no-verify", help="Verify JWT directly against Apple APNs.")
+    ] = True,
+    move: Annotated[
+        bool,
+        typer.Option("--move/--keep-source", help="Delete source .p8 after Vault install."),
+    ] = False,
     base_url: Annotated[
         str, typer.Option("--base-url", help="Force Flow URL.")
     ] = apple_dev.DEFAULT_FORCE_FLOW_URL,
@@ -305,6 +318,8 @@ def apns_setup_cmd(
             team_id=team_id,
             bundle_id=bundle_id,
             default_env=env,
+            verify_live=verify,
+            remove_source=move,
             base_url=base_url,
         )
     except SanctumError as exc:
@@ -314,7 +329,8 @@ def apns_setup_cmd(
         typer.echo(json.dumps(res.__dict__, indent=2))
         return
     console.print(
-        f"Installed APNs key {res.key_id} (team {res.team_id}, env {res.default_env}) "
+        f"Installed APNs key {res.key_id} (team {res.team_id}, env {res.default_env}, "
+        f"apple_verified={res.apns_verified}, source_removed={res.source_removed}) "
         f"-> {res.config_path}; Force Flow status: {res.engine_status}"
     )
 
