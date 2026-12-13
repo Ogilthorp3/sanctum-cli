@@ -1,0 +1,257 @@
+"""``sanctum browser`` CLI (Door 1: Sanctum Portal Browser, zero macOS TCC)."""
+
+from __future__ import annotations
+
+import json
+import sys
+from typing import Annotated
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from sanctum_cli import browser_lane
+from sanctum_cli.errors import SanctumError, UserError
+
+browser_app = typer.Typer(
+    help="Isolated, allowlisted Portal Browser lanes backed by agent-browser (zero macOS TCC)."
+)
+
+console = Console()
+err_console = Console(stderr=True)
+
+
+def _fail(exc: SanctumError) -> None:
+    err_console.print(f"[red]error:[/red] {exc.message}")
+    if exc.fix:
+        err_console.print(f"[yellow]fix:[/yellow] {exc.fix}")
+    raise typer.Exit(code=int(exc.exit_code)) from exc
+
+
+@browser_app.command("doctor", help="Audit agent-browser readiness, quarantine dir, and audit log.")
+def doctor_cmd(
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    report = browser_lane.browser_doctor()
+    if json_output:
+        typer.echo(json.dumps(report, indent=2))
+        return
+    table = Table(title="Sanctum Portal Browser Doctor (Door 1)")
+    table.add_column("#", justify="right")
+    table.add_column("Check")
+    table.add_column("Status")
+    table.add_column("Detail")
+    rows = [
+        ("macOS TCC Grants", "OK", "0 required (isolated Chromium via agent-browser)"),
+        (
+            "agent-browser CLI",
+            "OK" if report["agent_browser_ok"] else "MISSING",
+            str(report["agent_browser_bin"] or "not found"),
+        ),
+        ("Built-in Lanes", "OK", ", ".join(sorted(report["builtin_lanes"].keys()))),
+        ("Quarantine Root", "OK", str(report["browser_root"])),
+        (
+            "Fail-Closed Audit",
+            "OK" if report["audit_log_exists"] else "READY",
+            str(report["audit_log"]),
+        ),
+    ]
+    for idx, (label, status_str, detail) in enumerate(rows, start=1):
+        table.add_row(str(idx), label, status_str, detail)
+    console.print(table)
+
+
+@browser_app.command("lanes", help="List built-in Portal Browser lanes and allowed domains.")
+def lanes_cmd(
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    if json_output:
+        typer.echo(json.dumps({k: list(v) for k, v in browser_lane.LANE_POLICIES.items()}, indent=2))
+        return
+    table = Table(title="Sanctum Portal Browser Lanes")
+    table.add_column("#", justify="right")
+    table.add_column("Lane")
+    table.add_column("Allowed Domains")
+    for idx, (lane, domains) in enumerate(sorted(browser_lane.LANE_POLICIES.items()), start=1):
+        table.add_row(str(idx), lane, ", ".join(domains))
+    console.print(table)
+
+
+@browser_app.command("open", help="Open an allowlisted HTTPS URL inside an isolated lane.")
+def open_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name (e.g. apple-dev, github, cloudflare).")],
+    url: Annotated[str, typer.Argument(help="Target https:// URL inside the lane allowlist.")],
+    headed: Annotated[
+        bool, typer.Option("--headed/--headless", help="Show Chromium window for human 2FA.")
+    ] = True,
+    persist: Annotated[
+        bool,
+        typer.Option("--persist/--ephemeral", help="Keep profile on disk (default: ephemeral)."),
+    ] = False,
+    allow_domain: Annotated[
+        list[str] | None,
+        typer.Option("--allow-domain", help="Extra allowed domain (repeatable)."),
+    ] = None,
+    idle_seconds: Annotated[
+        int, typer.Option("--idle-seconds", help="Auto-shutdown idle timeout in seconds.")
+    ] = browser_lane.DEFAULT_IDLE_TIMEOUT_SECONDS,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    try:
+        res = browser_lane.open_lane_url(
+            lane,
+            url,
+            extra_domains=allow_domain,
+            headed=headed,
+            ephemeral=not persist,
+            idle_seconds=idle_seconds,
+        )
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    if json_output:
+        typer.echo(json.dumps(browser_lane.result_to_dict(res), indent=2))
+        return
+    console.print(
+        f"Opened lane '{res.lane}' (session={res.session}, ephemeral={res.ephemeral}, "
+        f"downloads={res.download_dir})"
+    )
+
+
+@browser_app.command("snapshot", help="Capture accessibility refs (@eN) from an open lane.")
+def snapshot_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    interactive: Annotated[
+        bool, typer.Option("--interactive/--full", help="Interactive elements only (-i).")
+    ] = True,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    argv = ["snapshot", "-i"] if interactive else ["snapshot"]
+    if json_output:
+        argv.append("--json")
+    try:
+        res = browser_lane.run_lane_action(
+            lane, "snapshot", argv, audit_detail={"interactive": interactive}
+        )
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    typer.echo(res.stdout)
+
+
+@browser_app.command("click", help="Click an element ref (@eN) in an open lane.")
+def click_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    ref: Annotated[str, typer.Argument(help="Element ref or selector (e.g. @e3).")],
+) -> None:
+    try:
+        res = browser_lane.run_lane_action(lane, "click", ["click", ref], audit_detail={"ref": ref})
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    if res.stdout:
+        typer.echo(res.stdout)
+
+
+@browser_app.command("fill", help="Fill an input ref (@eN) without logging the value.")
+def fill_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    ref: Annotated[str, typer.Argument(help="Element ref or selector (e.g. @e2).")],
+    value: Annotated[str | None, typer.Argument(help="Text to enter (or use --stdin).")] = None,
+    use_stdin: Annotated[bool, typer.Option("--stdin", help="Read text from stdin.")] = False,
+) -> None:
+    try:
+        text = sys.stdin.read().rstrip("\r\n") if use_stdin else (value or "")
+        if not text:
+            raise UserError("Provide a value or pipe text with --stdin.")
+        res = browser_lane.run_lane_action(
+            lane, "fill", ["fill", ref, text], audit_detail={"ref": ref, "value_len": len(text)}
+        )
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    if res.stdout:
+        typer.echo(res.stdout)
+
+
+@browser_app.command("check", help="Check a checkbox ref (@eN) in an open lane.")
+def check_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    ref: Annotated[str, typer.Argument(help="Checkbox ref (e.g. @e5).")],
+) -> None:
+    try:
+        res = browser_lane.run_lane_action(lane, "check", ["check", ref], audit_detail={"ref": ref})
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    if res.stdout:
+        typer.echo(res.stdout)
+
+
+@browser_app.command("select", help="Select a dropdown option in an open lane.")
+def select_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    ref: Annotated[str, typer.Argument(help="Select element ref.")],
+    option: Annotated[str, typer.Argument(help="Option value or label.")],
+) -> None:
+    try:
+        res = browser_lane.run_lane_action(
+            lane, "select", ["select", ref, option], audit_detail={"ref": ref}
+        )
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    if res.stdout:
+        typer.echo(res.stdout)
+
+
+@browser_app.command("download", help="Click a download ref and quarantine the file inside the lane.")
+def download_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    ref: Annotated[str, typer.Argument(help="Download link/button ref.")],
+    filename: Annotated[str, typer.Argument(help="Safe target filename inside lane quarantine.")],
+) -> None:
+    try:
+        _res, dest = browser_lane.download_in_lane(lane, ref, filename)
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    console.print(f"Downloaded to quarantine: {dest}")
+
+
+@browser_app.command("downloads", help="List quarantined downloads for a lane.")
+def downloads_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    try:
+        items = browser_lane.list_lane_downloads(lane)
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    if json_output:
+        typer.echo(json.dumps(items, indent=2))
+        return
+    if not items:
+        console.print(f"No quarantined downloads in lane '{lane}'.")
+        return
+    table = Table(title=f"Quarantined Downloads ({lane})")
+    table.add_column("#", justify="right")
+    table.add_column("File")
+    table.add_column("Bytes", justify="right")
+    table.add_column("Path")
+    for idx, item in enumerate(items, start=1):
+        table.add_row(str(idx), str(item["name"]), str(item["size"]), str(item["path"]))
+    console.print(table)
+
+
+@browser_app.command("close", help="Close an open lane browser and discard ephemeral session state.")
+def close_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+) -> None:
+    try:
+        browser_lane.run_lane_action(lane, "close", ["close"])
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    console.print(f"Closed lane '{lane}'.")
