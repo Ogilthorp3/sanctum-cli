@@ -178,8 +178,8 @@ def disarm_cmd(
 @hands_app.command("tree", help="Read the Accessibility UI tree of the currently armed target app.")
 def tree_cmd(
     max_nodes: Annotated[
-        int, typer.Option("--max-nodes", help="Maximum AX nodes to return (1 to 200).")
-    ] = 80,
+        int, typer.Option("--max-nodes", help="Maximum AX nodes to return (1 to 400).")
+    ] = 120,
     socket_path: Annotated[
         Path | None, typer.Option("--socket", help="Override Unix domain socket path.")
     ] = None,
@@ -206,6 +206,7 @@ def tree_cmd(
     table.add_column("Ref")
     table.add_column("Role")
     table.add_column("Title")
+    table.add_column("Value")
     for idx, node in enumerate(nodes, start=1):
         if isinstance(node, dict):
             table.add_row(
@@ -213,6 +214,7 @@ def tree_cmd(
                 str(node.get("ref", "")),
                 str(node.get("role", "")),
                 str(node.get("title", "")),
+                str(node.get("value", "")),
             )
     console.print(table)
 
@@ -220,7 +222,7 @@ def tree_cmd(
 @hands_app.command("act", help="Perform an allowlisted AX action (click, set_value, focus) on a ref.")
 def act_cmd(
     ref: Annotated[str, typer.Argument(help="AX element ref from sanctum hands tree.")],
-    action: Annotated[str, typer.Argument(help="Action: click, set_value, or focus.")],
+    action: Annotated[str, typer.Argument(help="Action: click, press, set_value, focus, or select.")],
     value: Annotated[str | None, typer.Option("--value", help="Value for set_value.")] = None,
     use_stdin: Annotated[bool, typer.Option("--stdin", help="Read value from stdin.")] = False,
     socket_path: Annotated[

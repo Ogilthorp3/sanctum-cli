@@ -19,7 +19,7 @@ from sanctum_cli.errors import LocalError, NetworkError, ProviderError, SanctumE
 
 HANDS_BUNDLE_ID = "haus.sanctum.hands"
 INSTALLED_APP_PATH = Path("/Library/Application Support/Sanctum/Hands/Sanctum Hands.app")
-VALID_ACTIONS = frozenset({"click", "set_value", "focus"})
+VALID_ACTIONS = frozenset({"click", "press", "set_value", "focus", "select"})
 
 
 def default_socket_path() -> Path:
@@ -198,13 +198,13 @@ def hands_disarm(
 
 def hands_tree(
     *,
-    max_nodes: int = 80,
+    max_nodes: int = 120,
     socket_path: Path | None = None,
     token_path: Path | None = None,
     timeout: float = 10.0,
 ) -> dict[str, Any]:
-    if max_nodes < 1 or max_nodes > 200:
-        raise UserError("max_nodes must be between 1 and 200.")
+    if max_nodes < 1 or max_nodes > 400:
+        raise UserError("max_nodes must be between 1 and 400.")
     token = read_hands_token(token_path)
     return _uds_request(
         "POST",
