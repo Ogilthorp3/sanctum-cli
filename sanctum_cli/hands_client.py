@@ -124,12 +124,17 @@ def _uds_request(
 
 def _fix_hint_for_error(code: str) -> str:
     hints = {
-        "no_active_lease": "Arm a Touch ID lease first with: sanctum hands arm <bundle-id>",
+        "lease_required": "Arm a Touch ID lease first with: sanctum hands arm <bundle-id>",
         "lease_expired": "Re-arm a fresh Touch ID lease with: sanctum hands arm <bundle-id>",
         "lease_revoked": "Lease was disarmed. Re-arm with: sanctum hands arm <bundle-id>",
+        "lease_caller_mismatch": "Only the caller that armed the lease may use it.",
         "denylisted_bundle": "That bundle is permanently denylisted by HandsLaw.lean.",
         "not_allowlisted": "Only compiled signed-identity allowlisted apps may be armed.",
-        "secure_field_forbidden": "Password and secure fields are permanently blocked.",
+        "target_pid_drift": "Target process changed PID. Re-arm a fresh lease.",
+        "target_identity_drift": "Target code signature changed. Re-arm after inspecting the app.",
+        "ax_element_pid_escape": "Refused AX element outside the armed target PID.",
+        "secure_field_blocked": "Password and secure fields are permanently blocked.",
+        "audit_log_unavailable": "Audit log could not be written; Sanctum Hands failed closed.",
         "biometric_denied": "Touch ID prompt was cancelled or rejected.",
         "caller_unauthorized": "Verify ~/.sanctum/secrets/sanctum-hands.token matches the daemon.",
     }

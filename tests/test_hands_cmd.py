@@ -135,7 +135,7 @@ class _FakeHandsUdsServer:
 
         if method == "POST" and path == "/hands/tree":
             if not self.armed:
-                self._send(conn, 403, {"error": "no_active_lease"})
+                self._send(conn, 403, {"error": "lease_required"})
                 return
             self._send(
                 conn,
@@ -152,7 +152,7 @@ class _FakeHandsUdsServer:
 
         if method == "POST" and path == "/hands/act":
             if not self.armed:
-                self._send(conn, 403, {"error": "no_active_lease"})
+                self._send(conn, 403, {"error": "lease_required"})
                 return
             self._send(conn, 200, {"ok": True, "lease_id": "lease-1", "detail": "clicked e1"})
             return
@@ -213,7 +213,7 @@ def test_uds_lifecycle_arm_tree_act_disarm(
     # 1. Idle status & idle tree refusal
     health = hands_client.hands_health(socket_path=sock)
     assert health["lease_state"] == "locked"
-    with pytest.raises(ProviderError, match="no_active_lease"):
+    with pytest.raises(ProviderError, match="lease_required"):
         hands_client.hands_tree(socket_path=sock, token_path=tok)
 
     # 2. Denylisted System Settings refused
