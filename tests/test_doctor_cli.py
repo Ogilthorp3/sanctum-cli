@@ -164,6 +164,9 @@ def test_doctor_json_emits_machine_readable(
     labels = [a["label"] for a in payload["agents"]]
     assert "haus.sanctum.proxy" in labels
     assert "com.apple.something-else" not in labels
+    assert "doors" in payload
+    assert "browser" in payload["doors"]
+    assert "hands" in payload["doors"]
 
 
 def test_doctor_failed_provider_degrades_overall(

@@ -176,3 +176,47 @@ def test_cli_open_and_doctor_json(
     doc = runner.invoke(app, ["browser", "lanes", "--json"])
     assert doc.exit_code == 0, doc.output
     assert "apple-dev" in json.loads(doc.stdout)
+
+
+def test_browser_status_audit_and_clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "browser"
+    audit_path = tmp_path / "browser-audit.jsonl"
+    monkeypatch.setattr(browser_lane, "default_browser_root", lambda: root)
+    monkeypatch.setattr(browser_lane, "default_browser_audit_log", lambda: audit_path)
+
+    dl = browser_lane.lane_download_dir("apple-dev", root=root)
+    (dl / "AuthKey_TEST123456.p8").write_text("dummy", encoding="utf-8")
+    browser_lane._save_lane_meta(
+        "apple-dev",
+        allowed_domains=["developer.apple.com"],
+        ephemeral=True,
+        download_dir=dl,
+        idle_seconds=600,
+        root=root,
+    )
+    browser_lane.append_audit_event(
+        lane="apple-dev", action="open", decision="allow", audit_log=audit_path
+    )
+    browser_lane.append_audit_event(
+        lane="apple-dev", action="open", decision="refused", detail={"reason": "bad"}, audit_log=audit_path
+    )
+
+    st = runner.invoke(app, ["browser", "status", "--json"])
+    assert st.exit_code == 0, st.output
+    sdata = json.loads(st.stdout)
+    assert sdata["audit_total"] == 2
+    assert sdata["audit_refusals"] == 1
+    assert sdata["lanes"][0]["downloads"] == 1
+
+    aud = runner.invoke(app, ["browser", "audit", "--refusals", "--json"])
+    assert aud.exit_code == 0, aud.output
+    adata = json.loads(aud.stdout)
+    assert len(adata) == 1
+    assert adata[0]["decision"] == "refused"
+
+    cl = runner.invoke(app, ["browser", "clean", "apple-dev", "--json"])
+    assert cl.exit_code == 0, cl.output
+    cdata = json.loads(cl.stdout)
+    assert cdata["cleaned_lanes"] == ["apple-dev"]
+    assert cdata["removed_files"] >= 2
+    assert not (dl / "AuthKey_TEST123456.p8").exists()

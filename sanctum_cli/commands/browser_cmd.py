@@ -255,3 +255,90 @@ def close_cmd(
         _fail(exc)
         return
     console.print(f"Closed lane '{lane}'.")
+
+
+@browser_app.command("status", help="Show recorded Portal Browser lanes, downloads, and audit counts.")
+def status_cmd(
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    data = browser_lane.browser_status()
+    if json_output:
+        typer.echo(json.dumps(data, indent=2))
+        return
+    console.print(
+        f"Portal Browser: lanes={len(data['lanes'])} "
+        f"audit_events={data['audit_total']} refusals={data['audit_refusals']}"
+    )
+    lanes = data["lanes"]
+    if not lanes:
+        return
+    table = Table(title="Recorded Portal Browser Lanes")
+    table.add_column("#", justify="right")
+    table.add_column("Lane")
+    table.add_column("Ephemeral")
+    table.add_column("Downloads", justify="right")
+    table.add_column("Updated")
+    for idx, item in enumerate(lanes, start=1):
+        table.add_row(
+            str(idx),
+            str(item["lane"]),
+            "yes" if item["ephemeral"] else "no",
+            str(item["downloads"]),
+            str(item["updated_at"])[:19],
+        )
+    console.print(table)
+
+
+@browser_app.command("audit", help="Inspect recent Door 1 fail-closed JSONL audit entries.")
+def audit_cmd(
+    tail: Annotated[int, typer.Option("--tail", help="Number of recent entries to display.")] = 20,
+    refusals: Annotated[
+        bool, typer.Option("--refusals", help="Show only refused/denied events.")
+    ] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    rows = browser_lane.read_browser_audit(tail=tail, refusals_only=refusals)
+    if json_output:
+        typer.echo(json.dumps(rows, indent=2))
+        return
+    if not rows:
+        console.print("No matching Door 1 audit records.")
+        return
+    table = Table(title="Sanctum Portal Browser Audit Log")
+    table.add_column("#", justify="right")
+    table.add_column("Timestamp")
+    table.add_column("Lane")
+    table.add_column("Action")
+    table.add_column("Decision")
+    for idx, r in enumerate(rows, start=1):
+        table.add_row(
+            str(idx),
+            str(r.get("ts", ""))[:19],
+            str(r.get("lane", "")),
+            str(r.get("action", "")),
+            str(r.get("decision", "")),
+        )
+    console.print(table)
+
+
+@browser_app.command(
+    "clean", help="Delete quarantined downloads, lane state, and saved profiles for one or all lanes."
+)
+def clean_cmd(
+    lane: Annotated[
+        str | None, typer.Argument(help="Optional lane name (omit to clean all lanes).")
+    ] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    try:
+        data = browser_lane.clean_browser_lane(lane)
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    if json_output:
+        typer.echo(json.dumps(data, indent=2))
+        return
+    lanes_str = ", ".join(data["cleaned_lanes"]) or "none"
+    console.print(
+        f"Cleaned lanes ({lanes_str}); removed {data['removed_files']} file(s) inside {data['browser_root']}."
+    )

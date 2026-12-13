@@ -253,6 +253,45 @@ def act_cmd(
     console.print(f"OK: {data.get('detail', action)} (lease={data.get('lease_id')})")
 
 
+@hands_app.command("audit", help="Inspect recent Door 2 fail-closed JSONL audit records and policy hashes.")
+def audit_cmd(
+    tail: Annotated[int, typer.Option("--tail", help="Number of recent entries to display.")] = 20,
+    refusals: Annotated[
+        bool, typer.Option("--refusals", help="Show only denied/refused events.")
+    ] = False,
+    audit_log: Annotated[
+        Path | None, typer.Option("--audit-log", help="Override audit log path.")
+    ] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    rows = hands_client.read_hands_audit(
+        tail=tail, refusals_only=refusals, audit_log=audit_log
+    )
+    if json_output:
+        typer.echo(json.dumps(rows, indent=2))
+        return
+    if not rows:
+        console.print("No matching Door 2 audit records.")
+        return
+    table = Table(title="Sanctum Hands Audit Log")
+    table.add_column("#", justify="right")
+    table.add_column("Timestamp")
+    table.add_column("Action")
+    table.add_column("Target")
+    table.add_column("Decision / Policy")
+    for idx, r in enumerate(rows, start=1):
+        pol = str(r.get("policySha256", ""))[:8]
+        dec = str(r.get("decision", ""))
+        table.add_row(
+            str(idx),
+            str(r.get("ts", ""))[:19],
+            str(r.get("action", "")),
+            str(r.get("targetBundle", "") or "-"),
+            f"{dec} ({pol})" if pol else dec,
+        )
+    console.print(table)
+
+
 @hands_app.command(
     "kill",
     help="2am kill switch: bootout LaunchAgent, SIGKILL, reset Accessibility TCC, remove socket.",

@@ -7,6 +7,7 @@ never relies on the daemon being responsive.
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -294,6 +295,35 @@ def hands_kill(
         "socket_path": str(sock),
         "steps": steps,
     }
+
+
+def read_hands_audit(
+    *,
+    tail: int = 20,
+    refusals_only: bool = False,
+    audit_log: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Read recent fail-closed Door 2 JSONL audit entries."""
+    log_path = audit_log or default_audit_log_path()
+    if not log_path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    for raw_line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        decision = str(obj.get("decision") or "")
+        if refusals_only and not decision.startswith("deny"):
+            continue
+        rows.append(obj)
+    limit = max(1, min(tail, 500))
+    return rows[-limit:]
 
 
 def hands_doctor(

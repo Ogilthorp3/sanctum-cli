@@ -626,15 +626,40 @@ def infer_key_id_from_path(p8_path: Path) -> str | None:
 
 
 def find_latest_downloaded_p8(downloads_dir: Path | None = None) -> Path:
-    """Find the most recently modified ``AuthKey_*.p8`` in ``~/Downloads``."""
-    root = downloads_dir or (Path.home() / "Downloads")
-    if not root.is_dir():
-        raise UserError(f"Downloads directory not found: {root}", fix="Pass --p8 <path> explicitly.")
-    candidates = [p for p in root.glob("AuthKey_*.p8") if p.is_file() and infer_key_id_from_path(p)]
+    """Find the most recently modified ``AuthKey_*.p8`` in Door 1 quarantine or ``~/Downloads``."""
+    search_dirs: list[Path]
+    if downloads_dir is not None:
+        if not downloads_dir.is_dir():
+            raise UserError(
+                f"Downloads directory not found: {downloads_dir}",
+                fix="Pass --p8 <path> explicitly.",
+            )
+        search_dirs = [downloads_dir]
+    else:
+        search_dirs = [
+            d
+            for d in (
+                Path.home() / ".sanctum" / "browser" / "downloads" / "apple-dev",
+                Path.home() / "Downloads",
+            )
+            if d.is_dir()
+        ]
+        if not search_dirs:
+            raise UserError(
+                "No downloads directory found.",
+                fix="Pass --p8 <path> explicitly.",
+            )
+
+    candidates: list[Path] = []
+    for root in search_dirs:
+        candidates.extend(
+            p for p in root.glob("AuthKey_*.p8") if p.is_file() and infer_key_id_from_path(p)
+        )
     if not candidates:
+        searched = ", ".join(str(d) for d in search_dirs)
         raise UserError(
-            f"No AuthKey_<10-char>.p8 file found in {root}.",
-            fix="Download an APNs .p8 key from Apple Developer Portal or pass --p8 <path>.",
+            f"No AuthKey_<10-char>.p8 file found in {searched}.",
+            fix="Download an APNs .p8 key via sanctum browser or Safari, or pass --p8 <path>.",
         )
     return max(candidates, key=lambda p: p.stat().st_mtime)
 

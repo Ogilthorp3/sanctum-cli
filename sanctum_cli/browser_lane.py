@@ -557,5 +557,135 @@ def browser_doctor(*, root: Path | None = None, audit_log: Path | None = None) -
     }
 
 
+def read_browser_audit(
+    *,
+    tail: int = 20,
+    refusals_only: bool = False,
+    audit_log: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Read recent JSONL audit records from the fail-closed Door 1 log."""
+    log_path = audit_log or default_browser_audit_log()
+    if not log_path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    for raw_line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if refusals_only and str(obj.get("decision") or "") == "allow":
+            continue
+        rows.append(obj)
+    limit = max(1, min(tail, 500))
+    return rows[-limit:]
+
+
+def browser_status(
+    *,
+    root: Path | None = None,
+    audit_log: Path | None = None,
+) -> dict[str, Any]:
+    """Summarize recorded Portal Browser lanes, quarantined files, and audit counts."""
+    b_root = root or default_browser_root()
+    lanes_dir = b_root / "lanes"
+    dl_root = b_root / "downloads"
+    recorded: list[dict[str, Any]] = []
+    if lanes_dir.is_dir():
+        for lf in sorted(lanes_dir.glob("*.json")):
+            try:
+                meta = json.loads(lf.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(meta, dict):
+                continue
+            lane_name = str(meta.get("lane") or lf.stem)
+            dl_dir = dl_root / lane_name
+            dl_count = sum(1 for p in dl_dir.iterdir() if p.is_file()) if dl_dir.is_dir() else 0
+            recorded.append(
+                {
+                    "lane": lane_name,
+                    "session": str(meta.get("session") or f"sanctum-{lane_name}"),
+                    "ephemeral": bool(meta.get("ephemeral", True)),
+                    "updated_at": str(meta.get("updated_at") or ""),
+                    "downloads": dl_count,
+                    "allowed_domains": list(meta.get("allowed_domains") or []),
+                }
+            )
+    all_rows = read_browser_audit(tail=500, refusals_only=False, audit_log=audit_log)
+    refusals = sum(1 for r in all_rows if str(r.get("decision") or "") != "allow")
+    return {
+        "door": "sanctum-browser",
+        "tcc_grants_required": 0,
+        "browser_root": str(b_root),
+        "lanes": recorded,
+        "audit_total": len(all_rows),
+        "audit_refusals": refusals,
+    }
+
+
+def clean_browser_lane(
+    lane: str | None = None,
+    *,
+    root: Path | None = None,
+    audit_log: Path | None = None,
+) -> dict[str, Any]:
+    """Remove quarantined downloads, lane metadata, and saved profiles inside browser root."""
+    b_root = (root or default_browser_root()).resolve()
+    targets: list[str]
+    if lane is not None:
+        targets = [validate_lane_name(lane)]
+    else:
+        found: set[str] = set()
+        for sub in ("downloads", "profiles", "lanes"):
+            d = b_root / sub
+            if d.is_dir():
+                for child in d.iterdir():
+                    name = child.stem if sub == "lanes" else child.name
+                    if LANE_NAME_RE.match(name):
+                        found.add(name)
+        targets = sorted(found)
+
+    removed_files = 0
+    cleaned_lanes: list[str] = []
+    for name in targets:
+        lane_touched = False
+        for rel in (Path("downloads") / name, Path("profiles") / name):
+            target_dir = (b_root / rel).resolve()
+            if b_root not in target_dir.parents or target_dir.is_symlink():
+                continue
+            if target_dir.is_dir():
+                for p in target_dir.rglob("*"):
+                    if p.is_file() or p.is_symlink():
+                        removed_files += 1
+                shutil.rmtree(target_dir)
+                lane_touched = True
+        sf = (b_root / "lanes" / f"{name}.json").resolve()
+        if b_root in sf.parents and sf.is_file() and not sf.is_symlink():
+            sf.unlink()
+            removed_files += 1
+            lane_touched = True
+        if lane_touched:
+            cleaned_lanes.append(name)
+
+    append_audit_event(
+        lane=lane or "all",
+        action="clean",
+        decision="allow",
+        detail={"cleaned_lanes": cleaned_lanes, "removed_files": removed_files},
+        audit_log=audit_log,
+    )
+    return {
+        "ok": True,
+        "cleaned_lanes": cleaned_lanes,
+        "removed_files": removed_files,
+        "browser_root": str(b_root),
+    }
+
+
 def result_to_dict(res: BrowserActionResult) -> dict[str, Any]:
     return asdict(res)

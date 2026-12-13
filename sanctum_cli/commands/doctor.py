@@ -392,6 +392,61 @@ def render_full(report: Report) -> None:
         console.print(t)
         console.print()
 
+    _render_tcc_doors(_collect_tcc_doors())
+
+
+def _collect_tcc_doors() -> dict[str, dict[str, object]]:
+    """Fast, subprocess-free probe of Door 1 (Portal Browser) and Door 2 (Sanctum Hands)."""
+    from sanctum_cli import browser_lane, hands_client
+
+    ab_bin = shutil.which("agent-browser")
+    b_log = browser_lane.default_browser_audit_log()
+    h_doc = hands_client.hands_doctor()
+    health = h_doc.get("health") or {}
+    hands_state = "OPERATIONAL" if h_doc["daemon_reachable"] else (
+        "REPORTING" if not h_doc["installed_app_exists"] else "DEGRADED"
+    )
+    hands_detail = (
+        f"lease={health.get('lease_state', '?')} ax_trusted={health.get('ax_trusted', '?')} "
+        f"policy={str(health.get('policy_sha256', ''))[:12]}"
+        if h_doc["daemon_reachable"]
+        else ("staged (not installed)" if not h_doc["installed_app_exists"] else "socket offline")
+    )
+    return {
+        "browser": {
+            "status": "OPERATIONAL" if ab_bin else "REPORTING",
+            "tcc_grants": 0,
+            "binary": ab_bin or "missing",
+            "audit_log_exists": b_log.is_file(),
+            "detail": f"0 TCC · agent-browser={'ok' if ab_bin else 'missing'}",
+        },
+        "hands": {
+            "status": hands_state,
+            "installed": bool(h_doc["installed_app_exists"]),
+            "daemon_reachable": bool(h_doc["daemon_reachable"]),
+            "lease_state": str(health.get("lease_state", "offline")),
+            "ax_trusted": bool(health.get("ax_trusted", False)),
+            "policy_sha256": str(health.get("policy_sha256", "")),
+            "detail": hands_detail,
+        },
+    }
+
+
+def _render_tcc_doors(doors: dict[str, dict[str, object]]) -> None:
+    t = Table(title="Two-Door TCC", show_header=True, header_style="bold")
+    t.add_column("#", justify="right")
+    t.add_column("door")
+    t.add_column("status", justify="right")
+    t.add_column("detail")
+    for idx, (name, key) in enumerate(
+        (("Door 1 · sanctum browser", "browser"), ("Door 2 · Sanctum Hands", "hands")), start=1
+    ):
+        info = doors.get(key) or {}
+        st = str(info.get("status") or "UNKNOWN")
+        t.add_row(str(idx), name, _color(st), str(info.get("detail") or ""))  # type: ignore[arg-type]
+    console.print(t)
+    console.print()
+
 
 def _abbrev(s: str, n: int) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
@@ -500,6 +555,7 @@ def doctor_command(
             "agents": [_dataclass_dict(a) for a in report.agents],
             "providers": [_dataclass_dict(p) for p in report.providers],
             "repos": [_dataclass_dict(r) for r in report.repos],
+            "doors": _collect_tcc_doors(),
         }
         print(_json.dumps(payload, indent=2))
         return

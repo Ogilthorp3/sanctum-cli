@@ -254,3 +254,36 @@ def test_cli_doctor_status_and_kill_dry_run(
     kdata = json.loads(kill.output)
     assert kdata["dry_run"] is True
     assert any("tccutil reset Accessibility haus.sanctum.hands" in s["command"] for s in kdata["steps"])
+
+
+def test_hands_audit_filters_refusals(tmp_path: Path) -> None:
+    log_path = tmp_path / "hands-audit.jsonl"
+    rows = [
+        {
+            "ts": "2026-12-13T21:00:00Z",
+            "action": "arm",
+            "targetBundle": "com.apple.dt.Xcode",
+            "decision": "allow",
+            "policySha256": "abc123456789",
+        },
+        {
+            "ts": "2026-12-13T21:00:05Z",
+            "action": "arm",
+            "targetBundle": "com.apple.Safari",
+            "decision": "deny:not_allowlisted",
+            "policySha256": "abc123456789",
+        },
+    ]
+    log_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    all_res = runner.invoke(app, ["hands", "audit", "--audit-log", str(log_path), "--json"])
+    assert all_res.exit_code == 0, all_res.output
+    assert len(json.loads(all_res.output)) == 2
+
+    ref_res = runner.invoke(
+        app, ["hands", "audit", "--refusals", "--audit-log", str(log_path), "--json"]
+    )
+    assert ref_res.exit_code == 0, ref_res.output
+    parsed = json.loads(ref_res.output)
+    assert len(parsed) == 1
+    assert parsed[0]["decision"] == "deny:not_allowlisted"

@@ -7,7 +7,8 @@ import datetime
 import json
 import plistlib
 import stat
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -18,9 +19,6 @@ from typer.testing import CliRunner
 from sanctum_cli import apple_dev
 from sanctum_cli.cli import app
 from sanctum_cli.errors import ProviderError, UserError
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 runner = CliRunner()
 
@@ -414,3 +412,14 @@ def test_cli_apple_doctor_and_apns_commands_json(monkeypatch: pytest.MonkeyPatch
     assert res_push.exit_code == 0, res_push.output
     parsed_push = json.loads(res_push.stdout)
     assert parsed_push["canary_after"]["canary"]["status"] == "confirmed"
+
+
+def test_find_latest_p8_discovers_door1_quarantine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    q_dir = tmp_path / ".sanctum" / "browser" / "downloads" / "apple-dev"
+    q_dir.mkdir(parents=True)
+    p8 = _write_p256_p8(q_dir / "AuthKey_QRTN123456.p8")
+    found = apple_dev.find_latest_downloaded_p8()
+    assert found == p8
