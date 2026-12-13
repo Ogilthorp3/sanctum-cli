@@ -27,7 +27,7 @@ LANE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")  # ip-allow: RFC 6598 CGNAT block for egress guard
 
-DEFAULT_IDLE_TIMEOUT_SECONDS = 600
+DEFAULT_IDLE_TIMEOUT_SECONDS = 180
 MAX_IDLE_TIMEOUT_SECONDS = 1800
 
 CHROME_HOST_BLOCK_RULES = (

@@ -169,6 +169,7 @@ def test_cli_open_and_doctor_json(
     assert payload["ephemeral"] is True
     assert captured_env["AGENT_BROWSER_CONTENT_BOUNDARIES"] == "1"
     assert captured_env["AGENT_BROWSER_NO_AUTO_DIALOG"] == "1"
+    assert captured_env["AGENT_BROWSER_IDLE_TIMEOUT_MS"] == "180000"
     assert "developer.apple.com" in captured_env["AGENT_BROWSER_ALLOWED_DOMAINS"]
     assert "*.ts.net ~NOTFOUND" in captured_env["AGENT_BROWSER_ARGS"]
     assert "AGENT_BROWSER_PROFILE" not in captured_env
