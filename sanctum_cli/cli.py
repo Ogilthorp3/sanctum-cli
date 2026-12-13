@@ -64,6 +64,7 @@ from sanctum_cli.commands import wizard as wizard_cmd
 from sanctum_cli.commands import (
     yoda as yoda_cmd,
 )
+from sanctum_cli.commands.apple_cmd import apple_app
 from sanctum_cli.commands.crypto_cmd import crypto_app
 from sanctum_cli.commands.gtm_cmd import gtm_app
 from sanctum_cli.commands.link import link_app
@@ -86,6 +87,7 @@ app = typer.Typer(
 )
 
 config_app = typer.Typer(help="Configuration commands.")
+app.add_typer(apple_app, name="apple")
 app.add_typer(config_app, name="config")
 app.add_typer(crypto_app, name="crypto")
 app.add_typer(gtm_app, name="gtm")
