@@ -1,0 +1,256 @@
+"""Unit and Unix-domain-socket integration tests for ``sanctum hands`` (Door 2)."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import threading
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from sanctum_cli import hands_client
+from sanctum_cli.cli import app
+from sanctum_cli.errors import LocalError, ProviderError
+
+runner = CliRunner()
+
+
+class _FakeHandsUdsServer:
+    """Minimal POSIX AF_UNIX HTTP server mimicking Sanctum Hands."""
+
+    def __init__(self, sock_path: Path, expected_token: str) -> None:
+        self.sock_path = sock_path
+        self.expected_token = expected_token
+        self.armed = False
+        self.requests: list[tuple[str, str, dict[str, Any]]] = []
+        self._stop = threading.Event()
+        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock_path.unlink(missing_ok=True)
+        self._sock.bind(str(self.sock_path))
+        self.sock_path.chmod(0o600)
+        self._sock.listen(8)
+        self._sock.settimeout(0.2)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2.0)
+        self._sock.close()
+        self.sock_path.unlink(missing_ok=True)
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with conn:
+                self._handle(conn)
+
+    def _handle(self, conn: socket.socket) -> None:
+        raw = b""
+        conn.settimeout(1.0)
+        while b"\r\n\r\n" not in raw:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            raw += chunk
+        if b"\r\n\r\n" not in raw:
+            return
+        head, body = raw.split(b"\r\n\r\n", 1)
+        lines = head.decode("utf-8", errors="replace").split("\r\n")
+        method, path, *_ = lines[0].split(" ")
+        headers: dict[str, str] = {}
+        for line in lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+        cl = int(headers.get("content-length", "0") or "0")
+        while len(body) < cl:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            body += chunk
+        req_json = json.loads(body.decode("utf-8")) if body else {}
+        self.requests.append((method, path, req_json))
+
+        if method == "GET" and path == "/health":
+            payload: dict[str, Any] = {
+                "status": "ok",
+                "bundle_id": "haus.sanctum.hands",
+                "transport": "unix_domain_socket",
+                "policy_sha256": "abc123def4567890",
+                "ax_trusted": True,
+                "lease_state": "armed" if self.armed else "locked",
+                "remaining_seconds": 55 if self.armed else 0,
+            }
+            if self.armed:
+                payload["active_lease"] = {
+                    "lease_id": "lease-1",
+                    "target_bundle": "com.apple.dt.Xcode",
+                    "target_pid": 4242,
+                    "target_cdhash_prefix": "deadbeef12345678",
+                    "remaining_seconds": 55,
+                }
+            self._send(conn, 200, payload)
+            return
+
+        if headers.get("authorization") != f"Bearer {self.expected_token}":
+            self._send(conn, 401, {"error": "caller_unauthorized"})
+            return
+
+        if method == "POST" and path == "/hands/arm":
+            bundle = req_json.get("bundle_id")
+            if bundle == "com.apple.systempreferences":
+                self._send(conn, 403, {"error": "denylisted_bundle"})
+                return
+            self.armed = True
+            self._send(
+                conn,
+                200,
+                {
+                    "ok": True,
+                    "lease_id": "lease-1",
+                    "target_bundle": bundle,
+                    "target_pid": 4242,
+                    "ttl_seconds": req_json.get("ttl_seconds", 60),
+                },
+            )
+            return
+
+        if method == "POST" and path == "/hands/disarm":
+            self.armed = False
+            self._send(conn, 200, {"ok": True, "lease_state": "revoked"})
+            return
+
+        if method == "POST" and path == "/hands/tree":
+            if not self.armed:
+                self._send(conn, 403, {"error": "no_active_lease"})
+                return
+            self._send(
+                conn,
+                200,
+                {
+                    "ok": True,
+                    "lease_id": "lease-1",
+                    "target_bundle": "com.apple.dt.Xcode",
+                    "target_pid": 4242,
+                    "nodes": [{"ref": "e1", "role": "AXButton", "title": "Build"}],
+                },
+            )
+            return
+
+        if method == "POST" and path == "/hands/act":
+            if not self.armed:
+                self._send(conn, 403, {"error": "no_active_lease"})
+                return
+            self._send(conn, 200, {"ok": True, "lease_id": "lease-1", "detail": "clicked e1"})
+            return
+
+        self._send(conn, 404, {"error": "not_found"})
+
+    @staticmethod
+    def _send(conn: socket.socket, code: int, payload: dict[str, Any]) -> None:
+        raw = json.dumps(payload).encode()
+        resp = (
+            f"HTTP/1.1 {code} OK\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Content-Length: {len(raw)}\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode() + raw
+        conn.sendall(resp)
+
+
+@pytest.fixture()
+def fake_hands(tmp_path: Path) -> tuple[Path, Path, _FakeHandsUdsServer]:
+    # macOS sun_path limit is 104 bytes; keep socket under /tmp.
+    sock_path = Path(f"/tmp/sh-cli-{os.getpid()}-{uuid.uuid4().hex[:6]}.sock")
+    token_path = tmp_path / "hands.token"
+    token = "a" * 64
+    token_path.write_text(token + "\n", encoding="utf-8")
+    token_path.chmod(0o600)
+    srv = _FakeHandsUdsServer(sock_path, token)
+    srv.start()
+    try:
+        yield sock_path, token_path, srv
+    finally:
+        srv.stop()
+
+
+def test_read_token_refuses_world_readable(tmp_path: Path) -> None:
+    tok = tmp_path / "bad.token"
+    tok.write_text("b" * 64, encoding="utf-8")
+    tok.chmod(0o644)
+    with pytest.raises(LocalError, match="world-readable"):
+        hands_client.read_hands_token(tok)
+
+
+def test_read_token_refuses_symlink(tmp_path: Path) -> None:
+    real = tmp_path / "real.token"
+    real.write_text("c" * 64, encoding="utf-8")
+    real.chmod(0o600)
+    link = tmp_path / "link.token"
+    link.symlink_to(real)
+    with pytest.raises(LocalError, match="not a regular file"):
+        hands_client.read_hands_token(link)
+
+
+def test_uds_lifecycle_arm_tree_act_disarm(
+    fake_hands: tuple[Path, Path, _FakeHandsUdsServer],
+) -> None:
+    sock, tok, _srv = fake_hands
+
+    # 1. Idle status & idle tree refusal
+    health = hands_client.hands_health(socket_path=sock)
+    assert health["lease_state"] == "locked"
+    with pytest.raises(ProviderError, match="no_active_lease"):
+        hands_client.hands_tree(socket_path=sock, token_path=tok)
+
+    # 2. Denylisted System Settings refused
+    with pytest.raises(ProviderError, match="denylisted_bundle"):
+        hands_client.hands_arm("com.apple.systempreferences", socket_path=sock, token_path=tok)
+
+    # 3. Arm allowlisted app -> tree -> act -> disarm
+    armed = hands_client.hands_arm("com.apple.dt.Xcode", ttl_seconds=45, socket_path=sock, token_path=tok)
+    assert armed["lease_id"] == "lease-1"
+    tree = hands_client.hands_tree(socket_path=sock, token_path=tok)
+    assert tree["nodes"][0]["ref"] == "e1"
+    act = hands_client.hands_act("e1", "click", socket_path=sock, token_path=tok)
+    assert act["detail"] == "clicked e1"
+    disarmed = hands_client.hands_disarm(socket_path=sock, token_path=tok)
+    assert disarmed["lease_state"] == "revoked"
+
+
+def test_cli_doctor_status_and_kill_dry_run(
+    fake_hands: tuple[Path, Path, _FakeHandsUdsServer],
+) -> None:
+    sock, tok, _srv = fake_hands
+
+    doc = runner.invoke(
+        app,
+        ["hands", "doctor", "--socket", str(sock), "--token-file", str(tok), "--json"],
+    )
+    assert doc.exit_code == 0, doc.output
+    data = json.loads(doc.output)
+    assert data["daemon_reachable"] is True
+    assert data["socket_mode_safe"] is True
+    assert data["token_ok"] is True
+
+    kill = runner.invoke(
+        app,
+        ["hands", "kill", "--dry-run", "--socket", str(sock), "--json"],
+    )
+    assert kill.exit_code == 0, kill.output
+    kdata = json.loads(kill.output)
+    assert kdata["dry_run"] is True
+    assert any("tccutil reset Accessibility haus.sanctum.hands" in s["command"] for s in kdata["steps"])

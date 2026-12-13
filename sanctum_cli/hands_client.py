@@ -1,0 +1,350 @@
+"""Door 2 client: Sanctum Hands (``haus.sanctum.hands``) over Unix domain socket.
+
+Talks exclusively over a ``0600`` local ``AF_UNIX`` socket (never TCP), enforces
+owner-only token file permissions, and provides an independent kill switch that
+never relies on the daemon being responsive.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from sanctum_cli.errors import LocalError, NetworkError, ProviderError, SanctumError, UserError
+
+HANDS_BUNDLE_ID = "haus.sanctum.hands"
+INSTALLED_APP_PATH = Path("/Library/Application Support/Sanctum/Hands/Sanctum Hands.app")
+VALID_ACTIONS = frozenset({"click", "set_value", "focus"})
+
+
+def default_socket_path() -> Path:
+    env = os.environ.get("SANCTUM_HANDS_SOCKET")
+    return Path(env) if env else Path.home() / ".sanctum" / "run" / "sanctum-hands.sock"
+
+
+def default_token_path() -> Path:
+    env = os.environ.get("SANCTUM_HANDS_TOKEN_FILE")
+    return Path(env) if env else Path.home() / ".sanctum" / "secrets" / "sanctum-hands.token"
+
+
+def default_audit_log_path() -> Path:
+    env = os.environ.get("SANCTUM_HANDS_AUDIT_LOG")
+    return Path(env) if env else Path.home() / ".openclaw" / "logs" / "sanctum-hands-access.jsonl"
+
+
+def read_hands_token(token_path: Path | None = None) -> str:
+    """Read the local Bearer token, refusing symlinks or world-readable files."""
+    path = token_path or default_token_path()
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise LocalError(
+            f"Sanctum Hands token not found at {path}.",
+            fix="Install Sanctum Hands via scripts/install-hands.sh to provision a 0600 token.",
+        ) from exc
+
+    if not stat.S_ISREG(st.st_mode):
+        raise LocalError(
+            f"Sanctum Hands token path is not a regular file: {path}",
+            fix="Replace symlinks or special files with a 0600 regular token file.",
+        )
+    if (st.st_mode & 0o004) != 0:
+        raise LocalError(
+            f"Refusing world-readable token file {path} (mode {oct(stat.S_IMODE(st.st_mode))}).",
+            fix=f"Run: chmod 600 {path}",
+        )
+
+    token = path.read_text(encoding="utf-8").strip()
+    if len(token) < 32:
+        raise LocalError(
+            f"Sanctum Hands token at {path} is shorter than 32 characters.",
+            fix="Regenerate a 32-byte hex token with openssl rand -hex 32.",
+        )
+    return token
+
+
+def _uds_request(
+    method: str,
+    endpoint: str,
+    *,
+    payload: dict[str, Any] | None = None,
+    socket_path: Path | None = None,
+    token: str | None = None,
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    sock = socket_path or default_socket_path()
+    if not sock.exists():
+        raise NetworkError(
+            f"Sanctum Hands socket not found at {sock}.",
+            fix="Start the haus.sanctum.hands LaunchAgent or install Sanctum Hands first.",
+        )
+
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+
+    transport = httpx.HTTPTransport(uds=str(sock))
+    try:
+        with httpx.Client(transport=transport, timeout=timeout) as client:
+            resp = client.request(
+                method,
+                f"http://hands.local{endpoint}",
+                headers=headers,
+                json=payload,
+            )
+    except httpx.HTTPError as exc:
+        raise NetworkError(
+            f"Failed to reach Sanctum Hands over {sock}: {exc}",
+            fix="Check launchctl print gui/$(id -u)/haus.sanctum.hands or run sanctum hands doctor.",
+        ) from exc
+
+    try:
+        data: Any = resp.json()
+    except ValueError as exc:
+        raise ProviderError(
+            f"Sanctum Hands returned non-JSON response (HTTP {resp.status_code})."
+        ) from exc
+
+    if not isinstance(data, dict):
+        raise ProviderError(f"Unexpected Sanctum Hands response shape (HTTP {resp.status_code}).")
+
+    if resp.status_code >= 400:
+        err_code = str(data.get("error") or f"http_{resp.status_code}")
+        raise ProviderError(
+            f"Sanctum Hands denied {method} {endpoint} (HTTP {resp.status_code}): {err_code}",
+            fix=_fix_hint_for_error(err_code),
+        )
+    return data
+
+
+def _fix_hint_for_error(code: str) -> str:
+    hints = {
+        "no_active_lease": "Arm a Touch ID lease first with: sanctum hands arm <bundle-id>",
+        "lease_expired": "Re-arm a fresh Touch ID lease with: sanctum hands arm <bundle-id>",
+        "lease_revoked": "Lease was disarmed. Re-arm with: sanctum hands arm <bundle-id>",
+        "denylisted_bundle": "That bundle is permanently denylisted by HandsLaw.lean.",
+        "not_allowlisted": "Only compiled signed-identity allowlisted apps may be armed.",
+        "secure_field_forbidden": "Password and secure fields are permanently blocked.",
+        "biometric_denied": "Touch ID prompt was cancelled or rejected.",
+        "caller_unauthorized": "Verify ~/.sanctum/secrets/sanctum-hands.token matches the daemon.",
+    }
+    return hints.get(code, "Run sanctum hands doctor to inspect daemon state and audit log.")
+
+
+def hands_health(
+    *,
+    socket_path: Path | None = None,
+    timeout: float = 2.0,
+) -> dict[str, Any]:
+    return _uds_request("GET", "/health", socket_path=socket_path, timeout=timeout)
+
+
+def hands_arm(
+    bundle_id: str,
+    *,
+    ttl_seconds: int = 60,
+    pid: int | None = None,
+    socket_path: Path | None = None,
+    token_path: Path | None = None,
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    cleaned = bundle_id.strip()
+    if not cleaned:
+        raise UserError("bundle_id must not be empty.")
+    if ttl_seconds < 10 or ttl_seconds > 180:
+        raise UserError("ttl_seconds must be between 10 and 180 seconds.")
+    token = read_hands_token(token_path)
+    body: dict[str, Any] = {"bundle_id": cleaned, "ttl_seconds": ttl_seconds}
+    if pid is not None:
+        if pid <= 0:
+            raise UserError("pid must be a positive integer.")
+        body["pid"] = pid
+    return _uds_request(
+        "POST",
+        "/hands/arm",
+        payload=body,
+        socket_path=socket_path,
+        token=token,
+        timeout=timeout,
+    )
+
+
+def hands_disarm(
+    *,
+    socket_path: Path | None = None,
+    token_path: Path | None = None,
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    token = read_hands_token(token_path)
+    return _uds_request(
+        "POST",
+        "/hands/disarm",
+        payload={},
+        socket_path=socket_path,
+        token=token,
+        timeout=timeout,
+    )
+
+
+def hands_tree(
+    *,
+    max_nodes: int = 80,
+    socket_path: Path | None = None,
+    token_path: Path | None = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    if max_nodes < 1 or max_nodes > 200:
+        raise UserError("max_nodes must be between 1 and 200.")
+    token = read_hands_token(token_path)
+    return _uds_request(
+        "POST",
+        "/hands/tree",
+        payload={"max_nodes": max_nodes},
+        socket_path=socket_path,
+        token=token,
+        timeout=timeout,
+    )
+
+
+def hands_act(
+    ref: str,
+    action: str,
+    *,
+    value: str | None = None,
+    socket_path: Path | None = None,
+    token_path: Path | None = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    if not ref.strip():
+        raise UserError("Element ref must not be empty.")
+    if action not in VALID_ACTIONS:
+        raise UserError(
+            f"Unsupported action '{action}'.",
+            fix=f"Choose one of: {', '.join(sorted(VALID_ACTIONS))}",
+        )
+    token = read_hands_token(token_path)
+    body: dict[str, Any] = {"ref": ref.strip(), "action": action}
+    if value is not None:
+        body["value"] = value
+    return _uds_request(
+        "POST",
+        "/hands/act",
+        payload=body,
+        socket_path=socket_path,
+        token=token,
+        timeout=timeout,
+    )
+
+
+def hands_kill(
+    *,
+    socket_path: Path | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Independent 2am kill switch: bootout LaunchAgent, SIGKILL, reset TCC, unlink socket."""
+    sock = socket_path or default_socket_path()
+    uid = os.getuid()
+    commands = [
+        ["/bin/launchctl", "bootout", f"gui/{uid}/{HANDS_BUNDLE_ID}"],
+        ["/usr/bin/pkill", "-9", "-x", "SanctumHands"],
+        ["/usr/bin/tccutil", "reset", "Accessibility", HANDS_BUNDLE_ID],
+    ]
+    steps: list[dict[str, Any]] = []
+    for cmd in commands:
+        if dry_run:
+            steps.append({"command": " ".join(cmd), "status": "dry_run"})
+            continue
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10)
+        steps.append(
+            {
+                "command": " ".join(cmd),
+                "returncode": proc.returncode,
+                "status": "ok" if proc.returncode == 0 else "noop_or_already_stopped",
+            }
+        )
+
+    socket_removed = False
+    if dry_run:
+        steps.append({"command": f"rm -f {sock}", "status": "dry_run"})
+    else:
+        if sock.exists() or sock.is_symlink():
+            sock.unlink(missing_ok=True)
+            socket_removed = True
+        steps.append(
+            {
+                "command": f"rm -f {sock}",
+                "status": "removed" if socket_removed else "already_absent",
+            }
+        )
+
+    return {
+        "ok": True,
+        "dry_run": dry_run,
+        "bundle_id": HANDS_BUNDLE_ID,
+        "socket_path": str(sock),
+        "steps": steps,
+    }
+
+
+def hands_doctor(
+    *,
+    socket_path: Path | None = None,
+    token_path: Path | None = None,
+    audit_log: Path | None = None,
+    installed_app_path: Path | None = None,
+) -> dict[str, Any]:
+    """Inspect Sanctum Hands installation, permissions, socket safety, and live health."""
+    sock = socket_path or default_socket_path()
+    tok = token_path or default_token_path()
+    audit = audit_log or default_audit_log_path()
+    app_path = installed_app_path or INSTALLED_APP_PATH
+
+    token_ok = False
+    token_detail = "missing"
+    try:
+        read_hands_token(tok)
+        token_ok = True
+        token_detail = f"0600 regular file ({tok})"
+    except SanctumError as exc:
+        token_detail = exc.message
+
+    sock_exists = sock.exists()
+    sock_mode_safe = False
+    if sock_exists:
+        try:
+            st = os.lstat(sock)
+            sock_mode_safe = stat.S_ISSOCK(st.st_mode) and (st.st_mode & 0o077) == 0
+        except OSError:
+            sock_mode_safe = False
+
+    health: dict[str, Any] | None = None
+    daemon_reachable = False
+    health_error: str | None = None
+    if sock_exists:
+        try:
+            health = hands_health(socket_path=sock, timeout=1.5)
+            daemon_reachable = True
+        except SanctumError as exc:
+            health_error = exc.message
+
+    return {
+        "bundle_id": HANDS_BUNDLE_ID,
+        "installed_app_path": str(app_path),
+        "installed_app_exists": app_path.exists(),
+        "socket_path": str(sock),
+        "socket_exists": sock_exists,
+        "socket_mode_safe": sock_mode_safe,
+        "token_path": str(tok),
+        "token_ok": token_ok,
+        "token_detail": token_detail,
+        "audit_log_path": str(audit),
+        "audit_log_exists": audit.exists(),
+        "daemon_reachable": daemon_reachable,
+        "health": health,
+        "health_error": health_error,
+    }
