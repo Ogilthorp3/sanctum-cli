@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Rust Engine Suite `rust-v1.0.10`: Zero Home-Path Mach-O Gate & Workspace TLS 1.3 Pin (`sanctum haus install`, `sanctum haus update`, `S-32`)**:
+  - Advances `DEFAULT_RUST_TAG` to `rust-v1.0.10` (`sanctum-rs@ab895e1` + `sanctum-vault@3e1c5aa`, `31` signed `arm64` Mach-O binaries, Apple notary submission `0ce7b4d6-908a-4d01-a502-b72accf06c4a`, `SHA-256: 1c88aefda6e499d394ae4524d7c6c153aa7457741ea6acfdd88262ba01a62d95`).
+  - Drops all remaining Rust `/Users/` path strings across every shipped binary (`0` forbidden hits enforced by `pack-rust-suite.sh` fail-closed gate) and pins `.use_rustls_tls()` in `sanctum-triage` against `hybrid-only` TLS 1.3 `X25519MLKEM768` listeners.
+- **Portal Browser Default Idle Window Tightening (`sanctum browser`, `S-20`)**:
+  - Lowers `DEFAULT_IDLE_TIMEOUT_SECONDS` from `600` seconds to `180` seconds so idle portal sessions close promptly.
+
 ## [1.0.18] - 2026-12-11
 
 ### Added
