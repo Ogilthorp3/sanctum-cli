@@ -114,21 +114,26 @@ def status_cmd(
     active = data.get("active_lease")
     if isinstance(active, dict):
         host_part = f" host={active['allowed_host']}" if active.get("allowed_host") else ""
+        chat_part = f" chat={active['allowed_chat']!r}" if active.get("allowed_chat") else ""
         console.print(
             f"Active lease: id={active.get('lease_id')} target={active.get('target_bundle')} "
-            f"pid={active.get('target_pid')}{host_part} cdhash={active.get('target_cdhash_prefix')}"
+            f"pid={active.get('target_pid')}{host_part}{chat_part} cdhash={active.get('target_cdhash_prefix')}"
         )
 
 
 @hands_app.command("arm", help="Request a Touch ID biometric lease for one allowlisted app.")
 def arm_cmd(
-    bundle_id: Annotated[str, typer.Argument(help="Allowlisted bundle ID (e.g. com.apple.Safari).")],
+    bundle_id: Annotated[str, typer.Argument(help="Allowlisted bundle ID (e.g. com.apple.Safari, net.whatsapp.WhatsApp).")],
     ttl: Annotated[
         int, typer.Option("--ttl", help="Lease duration in seconds (10 to 180, default 60).")
     ] = 60,
     host: Annotated[
         str | None,
         typer.Option("--host", help="Exact HTTPS host required when arming com.apple.Safari."),
+    ] = None,
+    chat: Annotated[
+        str | None,
+        typer.Option("--chat", help="Exact chat name required when arming net.whatsapp.WhatsApp."),
     ] = None,
     pid: Annotated[int | None, typer.Option("--pid", help="Optional exact target PID.")] = None,
     socket_path: Annotated[
@@ -145,6 +150,7 @@ def arm_cmd(
             ttl_seconds=ttl,
             pid=pid,
             host=host,
+            chat=chat,
             socket_path=socket_path,
             token_path=token_path,
         )
@@ -155,9 +161,10 @@ def arm_cmd(
         typer.echo(json.dumps(data, indent=2))
         return
     host_part = f", host={data['allowed_host']}" if data.get("allowed_host") else ""
+    chat_part = f", chat={data['allowed_chat']!r}" if data.get("allowed_chat") else ""
     console.print(
         f"Armed lease {data.get('lease_id')} on {data.get('target_bundle')} "
-        f"(pid={data.get('target_pid')}{host_part}, ttl={data.get('ttl_seconds')}s)"
+        f"(pid={data.get('target_pid')}{host_part}{chat_part}, ttl={data.get('ttl_seconds')}s)"
     )
 
 
@@ -331,6 +338,40 @@ def safari_on_cmd(
         typer.echo(json.dumps(res, indent=2))
         return
     console.print(f"Safari enabled (removed flag {res['flag_path']}).")
+
+
+@hands_app.command(
+    "whatsapp-off",
+    help="Config-flag kill switch: immediately block WhatsApp leases without code changes or sudo.",
+)
+def whatsapp_off_cmd(
+    flag_path: Annotated[
+        Path | None, typer.Option("--flag-path", help="Override kill-switch flag path.")
+    ] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    res = hands_client.set_whatsapp_enabled(enabled=False, flag_path=flag_path)
+    if json_output:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    console.print(f"WhatsApp disabled via config flag: {res['flag_path']}")
+
+
+@hands_app.command(
+    "whatsapp-on",
+    help="Remove the WhatsApp config-flag kill switch so chat-locked WhatsApp leases can be armed.",
+)
+def whatsapp_on_cmd(
+    flag_path: Annotated[
+        Path | None, typer.Option("--flag-path", help="Override kill-switch flag path.")
+    ] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    res = hands_client.set_whatsapp_enabled(enabled=True, flag_path=flag_path)
+    if json_output:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    console.print(f"WhatsApp enabled (removed flag {res['flag_path']}).")
 
 
 @hands_app.command(

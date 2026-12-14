@@ -54,6 +54,22 @@ def set_safari_enabled(*, enabled: bool, flag_path: Path | None = None) -> dict[
     return {"ok": True, "safari_enabled": enabled, "flag_path": str(path)}
 
 
+def default_whatsapp_flag_path() -> Path:
+    return Path.home() / ".sanctum" / "config" / "hands-disable-whatsapp"
+
+
+def set_whatsapp_enabled(*, enabled: bool, flag_path: Path | None = None) -> dict[str, Any]:
+    """Toggle the config-flag WhatsApp kill switch without touching code or sudo."""
+    path = flag_path or default_whatsapp_flag_path()
+    if enabled:
+        path.unlink(missing_ok=True)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("disabled\n", encoding="utf-8")
+        path.chmod(0o600)
+    return {"ok": True, "whatsapp_enabled": enabled, "flag_path": str(path)}
+
+
 def read_hands_token(token_path: Path | None = None) -> str:
     """Read the local Bearer token, refusing symlinks or world-readable files."""
     path = token_path or default_token_path()
@@ -154,6 +170,9 @@ def _fix_hint_for_error(code: str) -> str:
         "web_origin_mismatch": "Active Safari tab origin drifted; lease was revoked. Re-arm with Touch ID on the target page.",
         "safari_chrome_escape": "Safari actions are confined strictly inside AXWebArea (toolbar/tabs/address bar blocked).",
         "safari_disabled_by_flag": "Safari access is disabled by config flag. Run: sanctum hands safari-on",
+        "chat_target_required": "Pass --chat <exact-chat-name> when arming WhatsApp (e.g. --chat \"ShapesXR Board\").",
+        "chat_target_mismatch": "Active WhatsApp chat did not match armed --chat; lease was revoked. Open that chat and re-arm with Touch ID.",
+        "whatsapp_disabled_by_flag": "WhatsApp access is disabled by config flag. Run: sanctum hands whatsapp-on",
         "action_budget_exceeded": "Lease action cap exhausted and revoked. Re-arm with Touch ID if needed.",
         "secure_field_blocked": "Password and secure fields are permanently blocked.",
         "audit_log_unavailable": "Audit log could not be written; Sanctum Hands failed closed.",
@@ -177,6 +196,7 @@ def hands_arm(
     ttl_seconds: int = 60,
     pid: int | None = None,
     host: str | None = None,
+    chat: str | None = None,
     socket_path: Path | None = None,
     token_path: Path | None = None,
     timeout: float = 60.0,
@@ -194,6 +214,8 @@ def hands_arm(
         body["pid"] = pid
     if host is not None and host.strip():
         body["host"] = host.strip()
+    if chat is not None and chat.strip():
+        body["chat"] = chat.strip()
     return _uds_request(
         "POST",
         "/hands/arm",

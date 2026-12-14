@@ -326,3 +326,46 @@ def test_hands_arm_passes_exact_host_and_safari_flag_toggle(
     assert on.exit_code == 0, on.output
     assert not flag.exists()
     assert json.loads(on.output)["safari_enabled"] is True
+
+
+def test_hands_arm_passes_exact_chat_and_whatsapp_flag_toggle(
+    fake_hands: tuple[Path, Path, _FakeHandsUdsServer],
+    tmp_path: Path,
+) -> None:
+    sock, tok, srv = fake_hands
+    res = runner.invoke(
+        app,
+        [
+            "hands",
+            "arm",
+            "net.whatsapp.WhatsApp",
+            "--chat",
+            "ShapesXR Board",
+            "--ttl",
+            "90",
+            "--socket",
+            str(sock),
+            "--token-file",
+            str(tok),
+            "--json",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    arm_calls = [req for m, p, req in srv.requests if m == "POST" and p == "/hands/arm"]
+    assert arm_calls[-1]["chat"] == "ShapesXR Board"
+    assert arm_calls[-1]["bundle_id"] == "net.whatsapp.WhatsApp"
+
+    flag = tmp_path / "hands-disable-whatsapp"
+    off = runner.invoke(app, ["hands", "whatsapp-off", "--flag-path", str(flag), "--json"])
+    assert off.exit_code == 0, off.output
+    assert flag.exists()
+    assert json.loads(off.output)["whatsapp_enabled"] is False
+
+    on = runner.invoke(app, ["hands", "whatsapp-on", "--flag-path", str(flag), "--json"])
+    assert on.exit_code == 0, on.output
+    assert not flag.exists()
+    assert json.loads(on.output)["whatsapp_enabled"] is True
+
+    assert "--chat" in hands_client._fix_hint_for_error("chat_target_required")
+    assert "revoked" in hands_client._fix_hint_for_error("chat_target_mismatch")
+    assert "whatsapp-on" in hands_client._fix_hint_for_error("whatsapp_disabled_by_flag")
