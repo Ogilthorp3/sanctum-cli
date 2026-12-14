@@ -113,18 +113,23 @@ def status_cmd(
     )
     active = data.get("active_lease")
     if isinstance(active, dict):
+        host_part = f" host={active['allowed_host']}" if active.get("allowed_host") else ""
         console.print(
             f"Active lease: id={active.get('lease_id')} target={active.get('target_bundle')} "
-            f"pid={active.get('target_pid')} cdhash={active.get('target_cdhash_prefix')}"
+            f"pid={active.get('target_pid')}{host_part} cdhash={active.get('target_cdhash_prefix')}"
         )
 
 
 @hands_app.command("arm", help="Request a Touch ID biometric lease for one allowlisted app.")
 def arm_cmd(
-    bundle_id: Annotated[str, typer.Argument(help="Allowlisted bundle ID (e.g. com.apple.dt.Xcode).")],
+    bundle_id: Annotated[str, typer.Argument(help="Allowlisted bundle ID (e.g. com.apple.Safari).")],
     ttl: Annotated[
         int, typer.Option("--ttl", help="Lease duration in seconds (10 to 180, default 60).")
     ] = 60,
+    host: Annotated[
+        str | None,
+        typer.Option("--host", help="Exact HTTPS host required when arming com.apple.Safari."),
+    ] = None,
     pid: Annotated[int | None, typer.Option("--pid", help="Optional exact target PID.")] = None,
     socket_path: Annotated[
         Path | None, typer.Option("--socket", help="Override Unix domain socket path.")
@@ -139,6 +144,7 @@ def arm_cmd(
             bundle_id,
             ttl_seconds=ttl,
             pid=pid,
+            host=host,
             socket_path=socket_path,
             token_path=token_path,
         )
@@ -148,9 +154,10 @@ def arm_cmd(
     if json_output:
         typer.echo(json.dumps(data, indent=2))
         return
+    host_part = f", host={data['allowed_host']}" if data.get("allowed_host") else ""
     console.print(
         f"Armed lease {data.get('lease_id')} on {data.get('target_bundle')} "
-        f"(pid={data.get('target_pid')}, ttl={data.get('ttl_seconds')}s)"
+        f"(pid={data.get('target_pid')}{host_part}, ttl={data.get('ttl_seconds')}s)"
     )
 
 
@@ -290,6 +297,40 @@ def audit_cmd(
             f"{dec} ({pol})" if pol else dec,
         )
     console.print(table)
+
+
+@hands_app.command(
+    "safari-off",
+    help="Config-flag kill switch: immediately block Safari leases without code changes or sudo.",
+)
+def safari_off_cmd(
+    flag_path: Annotated[
+        Path | None, typer.Option("--flag-path", help="Override kill-switch flag path.")
+    ] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    res = hands_client.set_safari_enabled(enabled=False, flag_path=flag_path)
+    if json_output:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    console.print(f"Safari disabled via config flag: {res['flag_path']}")
+
+
+@hands_app.command(
+    "safari-on",
+    help="Remove the Safari config-flag kill switch so origin-locked Safari leases can be armed.",
+)
+def safari_on_cmd(
+    flag_path: Annotated[
+        Path | None, typer.Option("--flag-path", help="Override kill-switch flag path.")
+    ] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    res = hands_client.set_safari_enabled(enabled=True, flag_path=flag_path)
+    if json_output:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    console.print(f"Safari enabled (removed flag {res['flag_path']}).")
 
 
 @hands_app.command(

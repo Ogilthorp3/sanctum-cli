@@ -287,3 +287,42 @@ def test_hands_audit_filters_refusals(tmp_path: Path) -> None:
     parsed = json.loads(ref_res.output)
     assert len(parsed) == 1
     assert parsed[0]["decision"] == "deny:not_allowlisted"
+
+
+def test_hands_arm_passes_exact_host_and_safari_flag_toggle(
+    fake_hands: tuple[Path, Path, _FakeHandsUdsServer],
+    tmp_path: Path,
+) -> None:
+    sock, tok, srv = fake_hands
+    res = runner.invoke(
+        app,
+        [
+            "hands",
+            "arm",
+            "com.apple.Safari",
+            "--host",
+            "developer.apple.com",
+            "--ttl",
+            "90",
+            "--socket",
+            str(sock),
+            "--token-file",
+            str(tok),
+            "--json",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    arm_calls = [req for m, p, req in srv.requests if m == "POST" and p == "/hands/arm"]
+    assert arm_calls[-1]["host"] == "developer.apple.com"
+    assert arm_calls[-1]["bundle_id"] == "com.apple.Safari"
+
+    flag = tmp_path / "hands-disable-safari"
+    off = runner.invoke(app, ["hands", "safari-off", "--flag-path", str(flag), "--json"])
+    assert off.exit_code == 0, off.output
+    assert flag.exists()
+    assert json.loads(off.output)["safari_enabled"] is False
+
+    on = runner.invoke(app, ["hands", "safari-on", "--flag-path", str(flag), "--json"])
+    assert on.exit_code == 0, on.output
+    assert not flag.exists()
+    assert json.loads(on.output)["safari_enabled"] is True

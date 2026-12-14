@@ -38,6 +38,22 @@ def default_audit_log_path() -> Path:
     return Path(env) if env else Path.home() / ".openclaw" / "logs" / "sanctum-hands-access.jsonl"
 
 
+def default_safari_flag_path() -> Path:
+    return Path.home() / ".sanctum" / "config" / "hands-disable-safari"
+
+
+def set_safari_enabled(*, enabled: bool, flag_path: Path | None = None) -> dict[str, Any]:
+    """Toggle Mothma's config-flag Safari kill switch without touching code or sudo."""
+    path = flag_path or default_safari_flag_path()
+    if enabled:
+        path.unlink(missing_ok=True)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("disabled\n", encoding="utf-8")
+        path.chmod(0o600)
+    return {"ok": True, "safari_enabled": enabled, "flag_path": str(path)}
+
+
 def read_hands_token(token_path: Path | None = None) -> str:
     """Read the local Bearer token, refusing symlinks or world-readable files."""
     path = token_path or default_token_path()
@@ -134,6 +150,11 @@ def _fix_hint_for_error(code: str) -> str:
         "target_pid_drift": "Target process changed PID. Re-arm a fresh lease.",
         "target_identity_drift": "Target code signature changed. Re-arm after inspecting the app.",
         "ax_element_pid_escape": "Refused AX element outside the armed target PID.",
+        "web_host_required": "Pass --host <exact-https-domain> when arming Safari (e.g. --host developer.apple.com).",
+        "web_origin_mismatch": "Active Safari tab origin drifted; lease was revoked. Re-arm with Touch ID on the target page.",
+        "safari_chrome_escape": "Safari actions are confined strictly inside AXWebArea (toolbar/tabs/address bar blocked).",
+        "safari_disabled_by_flag": "Safari access is disabled by config flag. Run: sanctum hands safari-on",
+        "action_budget_exceeded": "Lease action cap exhausted and revoked. Re-arm with Touch ID if needed.",
         "secure_field_blocked": "Password and secure fields are permanently blocked.",
         "audit_log_unavailable": "Audit log could not be written; Sanctum Hands failed closed.",
         "biometric_denied": "Touch ID prompt was cancelled or rejected.",
@@ -155,6 +176,7 @@ def hands_arm(
     *,
     ttl_seconds: int = 60,
     pid: int | None = None,
+    host: str | None = None,
     socket_path: Path | None = None,
     token_path: Path | None = None,
     timeout: float = 60.0,
@@ -170,6 +192,8 @@ def hands_arm(
         if pid <= 0:
             raise UserError("pid must be a positive integer.")
         body["pid"] = pid
+    if host is not None and host.strip():
+        body["host"] = host.strip()
     return _uds_request(
         "POST",
         "/hands/arm",
