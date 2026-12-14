@@ -7,12 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.19] - 2026-12-14
+
 ### Added
 
-- **Frictionless Zero-TCC Apple Signing Certificate Renewal (`sanctum apple certs status`, `sanctum apple certs renew`, `sanctum browser upload`, `S-23`)**:
-  - Mints `Apple Development` automatically via App Store Connect REST API v1 and renews `Developer ID Application` end-to-end inside Door 1 (`sanctum browser` `apple-dev` lane, `0` macOS TCC grants, `0` `NSOpenPanel` dialogs) after a one-time persisted Apple Developer sign-in.
-  - Adds fail-closed `sanctum browser upload` refusing symlinks, sensitive directories (`~/.ssh`, `~/.sanctum/secrets`, Keychains), secret extensions (`.key`, `.pem`, `.p8`, `.p12`), and files containing private-key PEM markers (`decision: "refused"` logged to `0600` Door 1 JSONL audit).
-  - Imports renewed identities into `login.keychain-db`, verifies non-interactive `codesign --verify --strict` on a Mach-O canary, retires replaced expiring `Developer ID Application` copies locally so notarization single-identity gates hold, and zero-shreds temporary private keys.
+- **Two-Door macOS TCC Isolation (`sanctum browser` + `sanctum hands` + `sanctum doctor`)**:
+  - **Door 1 (`sanctum browser`)**: Ships isolated Portal Browser lanes (`apple-dev`, `github`, `cloudflare`, `google`) with `0` macOS TCC grants, per-lane `0700` profiles and download folders, `*.ts.net` and private-IP guards, `180` s idle auto-close, `0600` JSONL audit (`status`, `audit`, `clean`), and fail-closed `sanctum browser upload`.
+  - **Door 2 (`sanctum hands`)**: Ships Unix-socket client for the root-owned Touch ID Accessibility broker (`arm`, `tree`, `act`, `disarm`, `kill`, `audit`), including `--host <exact-https-domain>` origin-locked Safari leases (`safari-off` / `safari-on` config switch) and Two-Door `sanctum doctor` probes.
+- **Apple Developer, APNs, and Zero-Picker Certificate Renewal (`sanctum apple`, `S-23`)**:
+  - Ships `sanctum apple doctor`, `developer`, `asc`, `apns` (auto-inferred Key ID + live Apple JWT verification + `--move`), `screen`, `certs status`, and `certs renew`.
+  - `sanctum apple certs renew` mints `Apple Development` automatically via App Store Connect REST API v1 and renews `Developer ID Application` end to end inside the isolated Door 1 `apple-dev` lane after a single sign-in, verifying a strict `codesign` Mach-O canary, retiring replaced expiring copies locally, and zero-shredding temporary keys and CSRs.
+- **GTM X Publishing (`sanctum gtm x-auth`, `x-check`, `publish`)**:
+  - Adds direct X API v2 OAuth publishing with `t.co` URL length budgeting and pre-publish `sanctum gtm lint` enforcement.
 
 ### Fixed
 
