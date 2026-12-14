@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import grp
+import hashlib
 import json
 import os
 import plistlib
@@ -21,13 +22,19 @@ import subprocess
 import tempfile
 import time
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 
+from sanctum_cli import browser_lane
 from sanctum_cli.errors import LocalError, NetworkError, ProviderError, UserError
 
 ASC_API_BASE = "https://api.appstoreconnect.apple.com/v1"
@@ -1038,4 +1045,744 @@ def collect_doctor_report(*, base_url: str = DEFAULT_FORCE_FLOW_URL) -> dict[str
             "paired_devices": (apple_live.get("devices") if apple_live else []),
         },
         "physical_devices": [asdict(d) for d in devices],
+    }
+
+
+# ── Frictionless Apple Signing Certificate Status & Renewal (S-23) ────
+
+CERT_PEM_BLOCK_RE = re.compile(
+    r"(SHA-1 hash:\s*([0-9A-F]{40}).*?-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)",
+    re.S,
+)
+XCODE_CODESIGN_ALLOCATE = Path(
+    "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/codesign_allocate"
+)
+
+
+def _parse_openssl_utc(raw_line: str) -> datetime:
+    val = raw_line.split("=", 1)[-1].strip()
+    for fmt in ("%b %d %H:%M:%S %Y %Z", "%b  %d %H:%M:%S %Y %Z"):
+        with contextlib.suppress(ValueError):
+            return datetime.strptime(val.replace("GMT", "UTC"), fmt).replace(tzinfo=UTC)
+    return parsedate_to_datetime(val).astimezone(UTC)
+
+
+def _load_keychain_cert_pems() -> dict[str, str]:
+    by_sha1: dict[str, str] = {}
+    for prefix in ("Apple Development", "Developer ID Application", "Apple Distribution"):
+        proc = _run(
+            ["/usr/bin/security", "find-certificate", "-a", "-Z", "-c", prefix, "-p"],
+            timeout=15,
+        )
+        if proc.returncode != 0:
+            continue
+        for full_match, sha1 in CERT_PEM_BLOCK_RE.findall(proc.stdout):
+            idx = full_match.find("-----BEGIN CERTIFICATE-----")
+            if idx >= 0:
+                by_sha1[sha1.upper()] = full_match[idx:]
+    return by_sha1
+
+
+def _cert_not_after_utc(pem: str) -> datetime | None:
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/openssl", "x509", "-noout", "-enddate"],
+            input=pem,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    for ln in proc.stdout.splitlines():
+        if ln.startswith("notAfter="):
+            return _parse_openssl_utc(ln)
+    return None
+
+
+def collect_signing_cert_posture(
+    *,
+    team_id: str | None = None,
+    min_days: int = 90,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Return enriched Keychain code-signing identities, expiry runway, and Gate 3 readiness."""
+    ref_now = now or datetime.now(UTC)
+    resolved_team = team_id or detect_team_id()
+    identities = list_signing_identities()
+    pems = _load_keychain_cert_pems()
+    rows: list[dict[str, Any]] = []
+
+    for ident in identities:
+        sha1 = ident.sha1.upper()
+        pem = pems.get(sha1)
+        end_dt = _cert_not_after_utc(pem) if pem else None
+        days_left = int((end_dt - ref_now).total_seconds() // 86400) if end_dt else None
+        rows.append(
+            {
+                "sha1": sha1,
+                "name": ident.name,
+                "kind": ident.kind,
+                "team_or_member_id": ident.team_or_member_id,
+                "not_after": end_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if end_dt else None,
+                "days_left": days_left,
+            }
+        )
+
+    dev_ids = [
+        r
+        for r in rows
+        if r["kind"] == "developer_id"
+        and (not resolved_team or r["team_or_member_id"] == resolved_team)
+    ]
+    apple_devs = [r for r in rows if r["kind"] == "apple_development"]
+    single_dev_id = len(dev_ids) == 1
+    apple_dev_fresh = any((r["days_left"] or 0) > min_days for r in apple_devs)
+    dev_id_fresh = bool(dev_ids) and all((r["days_left"] or 0) > min_days for r in dev_ids)
+
+    return {
+        "checked_at": ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "team_id": resolved_team,
+        "min_days": min_days,
+        "single_developer_id_ok": single_dev_id,
+        "apple_development_fresh": apple_dev_fresh,
+        "developer_id_fresh": dev_id_fresh,
+        "renewed_ok": single_dev_id and apple_dev_fresh and dev_id_fresh,
+        "identities": rows,
+    }
+
+
+def zero_shred_file(path: Path | None) -> None:
+    """Overwrite file bytes with zeros, fsync, and unlink (best-effort, symlink-safe)."""
+    if path is None:
+        return
+    try:
+        lst = os.lstat(path)
+    except OSError:
+        return
+    if stat.S_ISLNK(lst.st_mode):
+        with contextlib.suppress(OSError):
+            path.unlink()
+        return
+    if not stat.S_ISREG(lst.st_mode):
+        return
+    try:
+        size = lst.st_size
+        if size > 0:
+            fd = os.open(str(path), os.O_WRONLY)
+            try:
+                chunk = b"\x00" * min(65536, size)
+                remaining = size
+                while remaining > 0:
+                    n = os.write(fd, chunk[:remaining])
+                    if n <= 0:
+                        break
+                    remaining -= n
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    except OSError:
+        pass
+    with contextlib.suppress(OSError):
+        path.unlink()
+
+
+def generate_signing_csr(
+    work_dir: Path,
+    *,
+    email: str,
+    common_name: str,
+    label: str = "signing",
+) -> tuple[Path, Path]:
+    """Create a mode-0600 RSA-2048 private key and PKCS#10 CSR inside a mode-0700 directory."""
+    clean_email = email.strip()
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", clean_email):
+        raise UserError(f"Invalid email address for CSR: {email!r}")
+    safe_cn = re.sub(r"[^A-Za-z0-9 ._-]", "", common_name).strip() or "Sanctum Signing"
+    safe_label = re.sub(r"[^a-z0-9-]", "", label.lower()) or "signing"
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.chmod(0o700)
+    stamp = f"{int(time.time())}-{os.getpid()}"
+    key_path = work_dir / f"apple-{safe_label}-{stamp}.key.pem"
+    csr_path = work_dir / f"apple-{safe_label}-{stamp}.certSigningRequest"
+
+    for target in (key_path, csr_path):
+        fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+
+    proc = _run(
+        [
+            "/usr/bin/openssl",
+            "req",
+            "-new",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            str(key_path),
+            "-out",
+            str(csr_path),
+            "-subj",
+            f"/emailAddress={clean_email}/CN={safe_cn}/C=CA",
+        ],
+        timeout=20,
+    )
+    if proc.returncode != 0:
+        zero_shred_file(key_path)
+        zero_shred_file(csr_path)
+        raise LocalError(f"openssl req failed: {(proc.stderr or proc.stdout).strip()[:240]}")
+
+    key_path.chmod(0o600)
+    csr_path.chmod(0o600)
+    return key_path, csr_path
+
+
+def _cert_sha1_from_file(cer_path: Path) -> str:
+    raw = cer_path.read_bytes()
+    if b"-----BEGIN CERTIFICATE-----" in raw:
+        b64 = b"".join(
+            ln.strip()
+            for ln in raw.splitlines()
+            if ln.strip() and not ln.strip().startswith(b"-----")
+        )
+        der = base64.b64decode(b64)
+    else:
+        der = raw
+    if not der or der[0] != 0x30:
+        raise LocalError(f"Downloaded certificate {cer_path.name} is not valid X.509 DER/PEM.")
+    return hashlib.sha1(der).hexdigest().upper()
+
+
+def default_login_keychain() -> Path:
+    return Path.home() / "Library" / "Keychains" / "login.keychain-db"
+
+
+def import_and_verify_signing_cert(
+    key_path: Path,
+    cer_path: Path,
+    *,
+    keychain: Path | None = None,
+) -> str:
+    """Import 0600 private key + .cer into login keychain and verify non-interactive codesign."""
+    kc = keychain or default_login_keychain()
+    sha1 = _cert_sha1_from_file(cer_path)
+
+    trusted_tools = [
+        "/usr/bin/codesign",
+        "/usr/bin/security",
+        "/usr/bin/productbuild",
+    ]
+    if XCODE_CODESIGN_ALLOCATE.is_file():
+        trusted_tools.append(str(XCODE_CODESIGN_ALLOCATE))
+
+    import_key_cmd = ["/usr/bin/security", "import", str(key_path), "-k", str(kc)]
+    for tool in trusted_tools:
+        import_key_cmd.extend(["-T", tool])
+
+    k_proc = _run(import_key_cmd, timeout=20)
+    if k_proc.returncode != 0:
+        raise LocalError(
+            f"Keychain private-key import failed: {(k_proc.stderr or k_proc.stdout).strip()[:240]}"
+        )
+
+    c_proc = _run(["/usr/bin/security", "import", str(cer_path), "-k", str(kc)], timeout=20)
+    if c_proc.returncode != 0 and "already exists" not in (c_proc.stderr + c_proc.stdout).lower():
+        raise LocalError(
+            f"Keychain certificate import failed: {(c_proc.stderr or c_proc.stdout).strip()[:240]}"
+        )
+
+    # Verify non-interactive codesign + strict verification on a scratch Mach-O copy.
+    with tempfile.TemporaryDirectory(prefix="sanctum-codesign-canary-") as td:
+        canary = Path(td) / "canary-echo"
+        shutil.copyfile("/bin/echo", canary)
+        canary.chmod(0o755)
+        sign_proc = _run(
+            [
+                "/usr/bin/codesign",
+                "--force",
+                "--options",
+                "runtime",
+                "--timestamp=none",
+                "-s",
+                sha1,
+                str(canary),
+            ],
+            timeout=15,
+        )
+        if sign_proc.returncode != 0:
+            raise LocalError(
+                f"codesign canary failed for imported cert {sha1[:10]}: "
+                f"{(sign_proc.stderr or sign_proc.stdout).strip()[:240]}"
+            )
+        ver_proc = _run(["/usr/bin/codesign", "--verify", "--strict", str(canary)], timeout=10)
+        if ver_proc.returncode != 0:
+            raise LocalError(
+                f"codesign --verify failed for imported cert {sha1[:10]}: "
+                f"{(ver_proc.stderr or ver_proc.stdout).strip()[:240]}"
+            )
+    return sha1
+
+
+def retire_local_keychain_cert(sha1: str, *, keychain: Path | None = None) -> bool:
+    """Remove an expiring certificate locally from login.keychain-db (never revokes on Apple)."""
+    kc = keychain or default_login_keychain()
+    clean_sha1 = sha1.strip().upper()
+    if not re.fullmatch(r"[0-9A-F]{40}", clean_sha1):
+        raise UserError(f"Expected 40-char hex SHA-1 fingerprint, got {sha1!r}")
+    proc = _run(
+        ["/usr/bin/security", "delete-certificate", "-Z", clean_sha1, str(kc)],
+        timeout=15,
+    )
+    return proc.returncode == 0
+
+
+def _mint_cert_via_asc_api(
+    cfg: AscConfig,
+    csr_path: Path,
+    out_cer: Path,
+    *,
+    cert_types: tuple[str, ...],
+) -> tuple[str, str]:
+    csr_pem = csr_path.read_text(encoding="utf-8")
+    csr_b64 = "".join(
+        ln.strip() for ln in csr_pem.splitlines() if ln.strip() and not ln.startswith("-----")
+    )
+    last_exc: Exception | None = None
+    for ctype in cert_types:
+        try:
+            resp = asc_request(
+                cfg,
+                "POST",
+                "certificates",
+                payload={
+                    "data": {
+                        "type": "certificates",
+                        "attributes": {
+                            "certificateType": ctype,
+                            "csrContent": csr_b64,
+                        },
+                    }
+                },
+            )
+            data = resp.get("data") or {}
+            attrs = data.get("attributes") or {}
+            cer_bytes = base64.b64decode(str(attrs.get("certificateContent") or ""))
+            out_cer.write_bytes(cer_bytes)
+            out_cer.chmod(0o600)
+            return str(data.get("id") or ""), ctype
+        except Exception as exc:
+            last_exc = exc
+    raise ProviderError(f"ASC API certificate mint failed: {last_exc}")
+
+
+def _strip_content_boundaries(raw: str) -> str:
+    lines = [
+        ln
+        for ln in raw.splitlines()
+        if not ln.startswith("--- AGENT_BROWSER_PAGE_CONTENT ")
+        and not ln.startswith("--- END_AGENT_BROWSER_PAGE_CONTENT ")
+    ]
+    return "\n".join(lines).strip()
+
+
+def _browser_eval_json(lane: str, js_expr: str) -> Any:
+    res = browser_lane.run_lane_action(
+        lane,
+        "eval",
+        ["eval", js_expr],
+        audit_detail={"op": "apple_cert_portal_probe"},
+    )
+    raw = _strip_content_boundaries(res.stdout)
+    if not raw:
+        return None
+    try:
+        val = json.loads(raw)
+        if isinstance(val, str):
+            with contextlib.suppress(json.JSONDecodeError):
+                return json.loads(val)
+        return val
+    except json.JSONDecodeError:
+        return raw
+
+
+def _mint_cert_via_portal_browser(
+    csr_path: Path,
+    out_cer: Path,
+    *,
+    cert_kind: str,
+    persist: bool = True,
+    login_timeout_s: int = 300,
+    on_waiting_login: Callable[[str], None] | None = None,
+) -> Path:
+    """Drive https://developer.apple.com/account/resources/certificates/add in Door 1 (0 TCC)."""
+    lane = "apple-dev"
+    account_url = "https://developer.apple.com/account"
+    add_url = "https://developer.apple.com/account/resources/certificates/add"
+    dl_dir = browser_lane.lane_download_dir(lane)
+    pre_existing = {p.name: p.stat().st_mtime for p in dl_dir.glob("*.cer") if p.is_file()}
+
+    # Open /account first so Apple Developer's SPA bootstraps the team session token before /certificates/add.
+    browser_lane.open_lane_url(
+        lane,
+        account_url,
+        headed=True,
+        ephemeral=not persist,
+        idle_seconds=max(600, login_timeout_s),
+    )
+    notified_login = False
+    bootstrapped_account = False
+    empty_add_polls = 0
+    try:
+        # 1. Wait until user completes sign-in (if needed) and radio options appear on /certificates/add
+        probe_js = (
+            "JSON.stringify({"
+            "href: String(location.href || ''),"
+            "host: String(location.hostname || ''),"
+            "signedIn: Boolean(document.body && document.body.innerText && "
+            "document.body.innerText.includes('Certificates, IDs & Profiles') || "
+            "document.body.innerText.includes('Certificates, Identifiers & Profiles')),"
+            "radios: document.querySelectorAll('input[type=\"radio\"]').length,"
+            "files: document.querySelectorAll('input[type=\"file\"]').length"
+            "})"
+        )
+        deadline = time.monotonic() + max(30, login_timeout_s)
+        while time.monotonic() < deadline:
+            state = _browser_eval_json(lane, probe_js)
+            if isinstance(state, dict):
+                href = str(state.get("href") or "")
+                radios = int(state.get("radios") or 0)
+                signed_in = bool(state.get("signedIn"))
+                if "developer.apple.com/account/resources/certificates/add" in href and radios > 0:
+                    break
+                if (
+                    "developer.apple.com/account" in href
+                    and "/certificates/add" not in href
+                    and "idmsa.apple.com" not in href
+                    and signed_in
+                ):
+                    if not bootstrapped_account:
+                        bootstrapped_account = True
+                        time.sleep(1.5)
+                    browser_lane.open_lane_url(
+                        lane,
+                        add_url,
+                        headed=True,
+                        ephemeral=not persist,
+                        idle_seconds=max(600, login_timeout_s),
+                    )
+                    empty_add_polls = 0
+                    time.sleep(2.0)
+                    continue
+                if "developer.apple.com/account/resources/certificates/add" in href and radios == 0:
+                    empty_add_polls += 1
+                    if empty_add_polls >= 4:
+                        # Re-bootstrap /account session context then return to /certificates/add
+                        browser_lane.open_lane_url(
+                            lane,
+                            account_url,
+                            headed=True,
+                            ephemeral=not persist,
+                            idle_seconds=max(600, login_timeout_s),
+                        )
+                        empty_add_polls = 0
+                        time.sleep(2.0)
+                        continue
+                if (
+                    "idmsa.apple.com" in href or "account.apple.com" in href or not signed_in
+                ) and not notified_login:
+                    notified_login = True
+                    if on_waiting_login:
+                        on_waiting_login(
+                            "Sign in once to Apple Developer in the Sanctum Portal Browser window; "
+                            "certificate renewal will continue automatically."
+                        )
+            time.sleep(1.5)
+        else:
+            raise LocalError(
+                "Timed out waiting for Apple Developer certificate creation form in Portal Browser."
+            )
+
+        # 2. Select certificate radio option and click Continue
+        want_phrase = (
+            "Developer ID Application" if cert_kind == "developer_id" else "Apple Development"
+        )
+        select_js = f"""
+        JSON.stringify((() => {{
+          const want = {json.dumps(want_phrase)};
+          const radios = Array.from(document.querySelectorAll('input[type="radio"]'));
+          const candidates = [];
+          for (const r of radios) {{
+            if (r.disabled) continue;
+            let txt = '';
+            let lbl = null;
+            if (r.id) {{
+              lbl = document.querySelector('label[for="' + CSS.escape(r.id) + '"]');
+              if (lbl) txt += ' ' + lbl.innerText;
+            }}
+            const wrap = r.closest('li, tr, label, div');
+            if (wrap) txt += ' ' + wrap.innerText;
+            const norm = txt.replace(/\\s+/g, ' ').trim();
+            if (norm.includes(want) && !(want === 'Developer ID Application' && norm.includes('Developer ID Installer'))) {{
+              candidates.push({{el: r, lbl: lbl, text: norm, g2: norm.includes('G2') || String(r.value).includes('G2')}});
+            }}
+          }}
+          if (!candidates.length) return {{ok: false, reason: 'radio_not_found', count: radios.length}};
+          candidates.sort((a, b) => Number(b.g2) - Number(a.g2));
+          const chosen = candidates[0].el;
+          if (candidates[0].lbl) candidates[0].lbl.click();
+          chosen.click();
+          return {{ok: true, selected: candidates[0].text.slice(0, 120)}};
+        }})())
+        """
+        sel_res = _browser_eval_json(lane, select_js)
+        if not (isinstance(sel_res, dict) and sel_res.get("ok")):
+            raise LocalError(f"Failed selecting {want_phrase} on Apple portal: {sel_res}")
+
+        click_cont1_js = """
+        JSON.stringify((() => {
+          const btns = Array.from(document.querySelectorAll('#action-continue, button, a[role="button"], input[type="submit"]'));
+          const cont = btns.find(b => !b.disabled && !b.classList.contains('tb-btn--disabled') && /^continue$/i.test((b.innerText || b.value || '').trim()));
+          if (!cont) return {ok: false};
+          cont.click();
+          return {ok: true};
+        })())
+        """
+        for _ in range(20):
+            time.sleep(0.3)
+            c1 = _browser_eval_json(lane, click_cont1_js)
+            if isinstance(c1, dict) and c1.get("ok"):
+                break
+        else:
+            raise LocalError("Timed out waiting for Continue button to enable after selecting certificate type.")
+
+        # 3. Wait for <input type="file">, upload validated public CSR via CDP, and click Continue
+        for _ in range(30):
+            fcount = _browser_eval_json(
+                lane, "document.querySelectorAll('input[type=\"file\"]').length"
+            )
+            if isinstance(fcount, int) and fcount > 0:
+                break
+            if isinstance(fcount, str) and fcount.isdigit() and int(fcount) > 0:
+                break
+            time.sleep(0.5)
+        else:
+            raise LocalError("Timed out waiting for CSR file upload input on Apple portal.")
+
+        browser_lane.upload_in_lane(lane, 'input[type="file"]', csr_path)
+        _browser_eval_json(
+            lane,
+            "(() => { const fi = document.querySelector('input[type=\"file\"]'); "
+            "if (fi) { fi.dispatchEvent(new Event('input', {bubbles: true})); "
+            "fi.dispatchEvent(new Event('change', {bubbles: true})); } return true; })()",
+        )
+
+        click_cont2_js = """
+        JSON.stringify((() => {
+          const btns = Array.from(document.querySelectorAll('#action-continue, button, a[role="button"], input[type="submit"]'));
+          const cont = btns.find(b => !b.disabled && !b.classList.contains('tb-btn--disabled') && /^(continue|generate)$/i.test((b.innerText || b.value || '').trim()));
+          if (!cont) return {ok: false};
+          cont.click();
+          return {ok: true};
+        })())
+        """
+        for _ in range(20):
+            time.sleep(0.5)
+            c2 = _browser_eval_json(lane, click_cont2_js)
+            if isinstance(c2, dict) and c2.get("ok"):
+                break
+        else:
+            raise LocalError("Timed out waiting for enabled Continue button after CSR upload.")
+
+        # 4. Wait for Download button/link, trigger download into Door 1 quarantine, and collect .cer
+        click_dl_js = """
+        JSON.stringify((() => {
+          const els = Array.from(document.querySelectorAll('a, button, [role="button"]'));
+          const dl = els.find(e => !e.disabled && (
+            /^download$/i.test((e.innerText || '').trim()) ||
+            (e.getAttribute && String(e.getAttribute('download') || '').endsWith('.cer'))
+          ));
+          if (!dl) return {ok: false};
+          dl.click();
+          return {ok: true, tag: dl.tagName};
+        })())
+        """
+        dl_clicked = False
+        for _ in range(40):
+            time.sleep(0.5)
+            dres = _browser_eval_json(lane, click_dl_js)
+            if isinstance(dres, dict) and dres.get("ok"):
+                dl_clicked = True
+                break
+        if not dl_clicked:
+            raise LocalError("Timed out waiting for Download button on Apple portal.")
+
+        downloaded: Path | None = None
+        for _ in range(40):
+            time.sleep(0.5)
+            for cand in sorted(dl_dir.glob("*.cer"), key=lambda p: p.stat().st_mtime, reverse=True):
+                if not cand.is_file():
+                    continue
+                st = cand.stat()
+                if st.st_size >= 200 and (
+                    cand.name not in pre_existing or st.st_mtime > pre_existing[cand.name]
+                ):
+                    downloaded = cand
+                    break
+            if downloaded is not None:
+                break
+        if downloaded is None:
+            raise LocalError(
+                f"Certificate download did not appear in quarantine directory {dl_dir}."
+            )
+
+        shutil.copyfile(downloaded, out_cer)
+        out_cer.chmod(0o600)
+        zero_shred_file(downloaded)
+        return out_cer
+    finally:
+        with contextlib.suppress(Exception):
+            browser_lane.run_lane_action(lane, "close", ["close"])
+
+
+def renew_apple_signing_certificates(
+    *,
+    team_id: str | None = None,
+    min_days: int = 90,
+    email: str | None = None,
+    common_name: str = "Bertrand Nepveu",
+    persist_browser: bool = True,
+    retire_expiring: bool = True,
+    login_timeout_s: int = 300,
+    on_progress: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Frictionlessly renew Apple Development + Developer ID Application certificates (0 TCC)."""
+    before = collect_signing_cert_posture(team_id=team_id, min_days=min_days)
+    resolved_team = before["team_id"]
+    accounts = list_xcode_accounts()
+    resolved_email = email or (accounts[0] if accounts else "sanctum@example.com")
+    asc_cfg, _ = load_asc_config()
+
+    work_dir = Path.home() / ".sanctum" / "private-state" / "apple-csr"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.chmod(0o700)
+    # Sweep any stale CSR/key left behind by a previously SIGKILL-interrupted run.
+    for leftover in list(work_dir.glob("apple-*")):
+        zero_shred_file(leftover)
+
+    actions: list[dict[str, Any]] = []
+    retired_sha1s: list[str] = []
+
+    # 1. Apple Development
+    if not before["apple_development_fresh"]:
+        if on_progress:
+            on_progress("Renewing Apple Development certificate...")
+        key_p, csr_p = generate_signing_csr(
+            work_dir, email=resolved_email, common_name=common_name, label="dev"
+        )
+        cer_p = work_dir / f"{csr_p.stem}.cer"
+        try:
+            via = "portal_browser"
+            if asc_cfg is not None:
+                try:
+                    _mint_cert_via_asc_api(
+                        asc_cfg, csr_p, cer_p, cert_types=("DEVELOPMENT", "MAC_APP_DEVELOPMENT")
+                    )
+                    via = "asc_api"
+                except ProviderError:
+                    _mint_cert_via_portal_browser(
+                        csr_p,
+                        cer_p,
+                        cert_kind="apple_development",
+                        persist=persist_browser,
+                        login_timeout_s=login_timeout_s,
+                        on_waiting_login=on_progress,
+                    )
+            else:
+                _mint_cert_via_portal_browser(
+                    csr_p,
+                    cer_p,
+                    cert_kind="apple_development",
+                    persist=persist_browser,
+                    login_timeout_s=login_timeout_s,
+                    on_waiting_login=on_progress,
+                )
+            new_sha1 = import_and_verify_signing_cert(key_p, cer_p)
+            actions.append({"kind": "apple_development", "sha1": new_sha1, "via": via})
+        finally:
+            zero_shred_file(key_p)
+            zero_shred_file(csr_p)
+            zero_shred_file(cer_p)
+
+    # 2. Developer ID Application
+    if not before["developer_id_fresh"]:
+        if on_progress:
+            on_progress("Renewing Developer ID Application certificate...")
+        key_p, csr_p = generate_signing_csr(
+            work_dir, email=resolved_email, common_name=common_name, label="devid"
+        )
+        cer_p = work_dir / f"{csr_p.stem}.cer"
+        try:
+            via = "portal_browser"
+            minted_asc = False
+            if asc_cfg is not None:
+                try:
+                    _mint_cert_via_asc_api(
+                        asc_cfg,
+                        csr_p,
+                        cer_p,
+                        cert_types=("DEVELOPER_ID_APPLICATION_G2", "DEVELOPER_ID_APPLICATION"),
+                    )
+                    via = "asc_api"
+                    minted_asc = True
+                except ProviderError:
+                    minted_asc = False
+            if not minted_asc:
+                _mint_cert_via_portal_browser(
+                    csr_p,
+                    cer_p,
+                    cert_kind="developer_id",
+                    persist=persist_browser,
+                    login_timeout_s=login_timeout_s,
+                    on_waiting_login=on_progress,
+                )
+            new_devid_sha1 = import_and_verify_signing_cert(key_p, cer_p)
+            actions.append({"kind": "developer_id", "sha1": new_devid_sha1, "via": via})
+        finally:
+            zero_shred_file(key_p)
+            zero_shred_file(csr_p)
+            zero_shred_file(cer_p)
+
+    # 3. Retire older expiring Developer ID Application certs locally so single-Developer-ID Gate 3 holds
+    mid = collect_signing_cert_posture(team_id=resolved_team, min_days=min_days)
+    if retire_expiring:
+        fresh_dev_ids = [
+            r
+            for r in mid["identities"]
+            if r["kind"] == "developer_id"
+            and (not resolved_team or r["team_or_member_id"] == resolved_team)
+            and (r["days_left"] or 0) > min_days
+        ]
+        stale_dev_ids = [
+            r
+            for r in mid["identities"]
+            if r["kind"] == "developer_id"
+            and (not resolved_team or r["team_or_member_id"] == resolved_team)
+            and (r["days_left"] or 0) <= min_days
+        ]
+        if fresh_dev_ids and stale_dev_ids:
+            for stale in stale_dev_ids:
+                if retire_local_keychain_cert(stale["sha1"]):
+                    retired_sha1s.append(stale["sha1"])
+
+    after = collect_signing_cert_posture(team_id=resolved_team, min_days=min_days)
+    return {
+        "ok": bool(after["renewed_ok"]),
+        "team_id": resolved_team,
+        "minted": actions,
+        "retired_local_sha1s": retired_sha1s,
+        "posture": after,
     }

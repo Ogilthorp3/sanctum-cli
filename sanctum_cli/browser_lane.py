@@ -8,13 +8,16 @@ download-quarantine, content-boundary, and fail-closed audit guardrails.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
+import sys
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,14 +32,50 @@ CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")  # ip-allow: RFC 6598 CGNAT bl
 
 DEFAULT_IDLE_TIMEOUT_SECONDS = 180
 MAX_IDLE_TIMEOUT_SECONDS = 1800
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
-CHROME_HOST_BLOCK_RULES = (
-    "MAP localhost ~NOTFOUND, "
-    "MAP *.localhost ~NOTFOUND, "
-    "MAP *.local ~NOTFOUND, "
-    "MAP *.ts.net ~NOTFOUND, "
-    "MAP *.internal ~NOTFOUND"
+ALLOWED_UPLOAD_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".certsigningrequest",
+        ".csr",
+        ".txt",
+        ".json",
+        ".csv",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".pdf",
+        ".zip",
+    }
 )
+
+FORBIDDEN_UPLOAD_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".key",
+        ".pem",
+        ".p8",
+        ".p12",
+        ".pfx",
+        ".kdbx",
+        ".age",
+        ".sops",
+        ".env",
+        ".db",
+        ".sqlite",
+        ".der",
+    }
+)
+
+FORBIDDEN_UPLOAD_MARKERS: tuple[bytes, ...] = (
+    b"PRIVATE KEY-----",
+    b"AGE-SECRET-KEY-",
+    b"OPENSSH PRIVATE KEY",
+)
+
+# NOTE: agent-browser splits AGENT_BROWSER_ARGS on commas, so --host-resolver-rules
+# must carry a single comma-free rule (AGENT_BROWSER_ALLOWED_DOMAINS + validate_url_for_lane
+# already block localhost, *.local, *.internal, RFC1918, CGNAT, and DNS rebinding).
+CHROME_HOST_BLOCK_RULES = "MAP *.ts.net ~NOTFOUND"
 
 LANE_POLICIES: dict[str, tuple[str, ...]] = {
     "apple-dev": (
@@ -297,8 +336,16 @@ def build_agent_browser_env(
     """Construct strict environment variables for Vercel ``agent-browser``."""
     clamped_idle = max(30, min(idle_seconds, MAX_IDLE_TIMEOUT_SECONDS))
     env = dict(os.environ)
+    ab_domains: list[str] = []
+    for dom in allowed_domains:
+        clean_dom = dom.strip().lower().rstrip(".")
+        if clean_dom and clean_dom not in ab_domains:
+            ab_domains.append(clean_dom)
+        sub_pat = f"*.{clean_dom}"
+        if clean_dom and sub_pat not in ab_domains:
+            ab_domains.append(sub_pat)
     env["AGENT_BROWSER_SESSION"] = f"sanctum-{lane}"
-    env["AGENT_BROWSER_ALLOWED_DOMAINS"] = ",".join(allowed_domains)
+    env["AGENT_BROWSER_ALLOWED_DOMAINS"] = ",".join(ab_domains)
     env["AGENT_BROWSER_DOWNLOAD_PATH"] = str(download_dir)
     env["AGENT_BROWSER_CONTENT_BOUNDARIES"] = "1"
     env["AGENT_BROWSER_NO_AUTO_DIALOG"] = "1"
@@ -409,6 +456,17 @@ def open_lane_url(
         raise LocalError(
             f"agent-browser open failed (rc={proc.returncode}): {(proc.stderr or proc.stdout).strip()[:300]}"
         )
+    if headed and sys.platform == "darwin" and not os.environ.get("PYTEST_CURRENT_TEST"):
+        ab_browsers = Path.home() / ".agent-browser" / "browsers"
+        if ab_browsers.is_dir():
+            apps = sorted(ab_browsers.glob("*/Google Chrome for Testing.app"), reverse=True)
+            if apps:
+                subprocess.run(
+                    ["/usr/bin/open", "-a", str(apps[0])],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
     return BrowserActionResult(
         lane=clean_lane,
         session=f"sanctum-{clean_lane}",
@@ -478,6 +536,89 @@ def run_lane_action(
         allowed_domains=allowed,
         ephemeral=ephemeral,
     )
+
+
+def validate_safe_upload_file(file_path: Path) -> tuple[Path, int, str]:
+    """Fail-closed guard preventing private keys, secrets, symlinks, or special files from uploading."""
+    expanded = file_path.expanduser()
+    try:
+        lst = os.lstat(expanded)
+    except OSError as exc:
+        raise UserError(f"Upload file does not exist: {expanded}") from exc
+    if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+        raise UserError(f"Upload file must be a regular non-symlink file: {expanded}")
+
+    resolved = expanded.resolve()
+    home = Path.home().resolve()
+    forbidden_roots = (
+        home / ".ssh",
+        home / ".gnupg",
+        home / ".aws",
+        home / ".config" / "gcloud",
+        home / ".sanctum" / "secrets",
+        home / "Library" / "Keychains",
+        Path("/etc").resolve(),
+    )
+    for froot in forbidden_roots:
+        if resolved == froot or froot in resolved.parents:
+            raise UserError(f"Refusing to upload file from sensitive directory: {froot}")
+
+    name_lower = resolved.name.lower()
+    suffixes = [s.lower() for s in resolved.suffixes]
+    if any(s in FORBIDDEN_UPLOAD_SUFFIXES for s in suffixes) or name_lower.startswith(".env"):
+        raise UserError(f"Refusing to upload private key or secret file extension: {resolved.name}")
+    ext = resolved.suffix.lower()
+    if ext not in ALLOWED_UPLOAD_SUFFIXES:
+        raise UserError(
+            f"Unsupported upload extension {ext!r} for {resolved.name}.",
+            fix=f"Allowed extensions: {', '.join(sorted(ALLOWED_UPLOAD_SUFFIXES))}",
+        )
+
+    if lst.st_size <= 0 or lst.st_size > MAX_UPLOAD_BYTES:
+        raise UserError(f"Upload file size {lst.st_size} bytes is outside 1..{MAX_UPLOAD_BYTES} bounds.")
+
+    raw = resolved.read_bytes()
+    upper_probe = raw[:262_144].upper()
+    for marker in FORBIDDEN_UPLOAD_MARKERS:
+        if marker in upper_probe:
+            raise UserError(
+                f"Refusing to upload {resolved.name}: detected private key material inside file bytes."
+            )
+
+    digest = hashlib.sha256(raw).hexdigest()
+    return resolved, len(raw), digest
+
+
+def upload_in_lane(
+    lane: str,
+    ref: str,
+    file_path: Path,
+    *,
+    root: Path | None = None,
+    audit_log: Path | None = None,
+) -> tuple[BrowserActionResult, Path]:
+    """Attach a strictly validated non-secret local file to a file input inside an isolated lane."""
+    clean_lane = validate_lane_name(lane)
+    try:
+        resolved, size, sha256_hex = validate_safe_upload_file(file_path)
+    except UserError as exc:
+        append_audit_event(
+            lane=clean_lane,
+            action="upload",
+            decision="refused",
+            detail={"filename": file_path.name, "reason": exc.message},
+            audit_log=audit_log,
+        )
+        raise
+    res = run_lane_action(
+        clean_lane,
+        "upload",
+        ["upload", ref, str(resolved)],
+        audit_detail={"ref": ref, "filename": resolved.name, "bytes": size, "sha256": sha256_hex},
+        root=root,
+        audit_log=audit_log,
+    )
+    return res, resolved
 
 
 def download_in_lane(

@@ -423,3 +423,114 @@ def test_find_latest_p8_discovers_door1_quarantine(
     p8 = _write_p256_p8(q_dir / "AuthKey_QRTN123456.p8")
     found = apple_dev.find_latest_downloaded_p8()
     assert found == p8
+
+
+def test_certs_status_and_frictionless_renew_flow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    old_devid_sha = "6311997AD7BC26A16571F443DB9B68D1EA13AA9F"
+    new_devid_sha = "9999888877776666555544443333222211110000"
+    dev_sha = "ABABBE55614427AB7DD7243E8E8B51A1C7923724"
+
+    state = {"minted_devid": False, "retired": []}
+
+    def fake_posture(*, team_id: str | None = None, min_days: int = 90, now: datetime | None = None) -> dict[str, Any]:
+        _ = now
+        t = team_id or "TEAM123456"
+        rows = [
+            {
+                "sha1": dev_sha,
+                "name": "Apple Development: Created via API (KEY9876543)",
+                "kind": "apple_development",
+                "team_or_member_id": "KEY9876543",
+                "not_after": "2027-12-14T03:50:03Z",
+                "days_left": 364,
+            }
+        ]
+        if old_devid_sha not in state["retired"]:
+            rows.append(
+                {
+                    "sha1": old_devid_sha,
+                    "name": f"Developer ID Application: Example Developer ({t})",
+                    "kind": "developer_id",
+                    "team_or_member_id": t,
+                    "not_after": "2027-02-01T22:12:15Z",
+                    "days_left": 49,
+                }
+            )
+        if state["minted_devid"]:
+            rows.append(
+                {
+                    "sha1": new_devid_sha,
+                    "name": f"Developer ID Application: Example Developer ({t})",
+                    "kind": "developer_id",
+                    "team_or_member_id": t,
+                    "not_after": "2031-12-14T04:00:00Z",
+                    "days_left": 1825,
+                }
+            )
+        dev_ids = [r for r in rows if r["kind"] == "developer_id"]
+        single_ok = len(dev_ids) == 1
+        dev_id_fresh = bool(dev_ids) and all(r["days_left"] > min_days for r in dev_ids)
+        return {
+            "checked_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "team_id": t,
+            "min_days": min_days,
+            "single_developer_id_ok": single_ok,
+            "apple_development_fresh": True,
+            "developer_id_fresh": dev_id_fresh,
+            "renewed_ok": single_ok and dev_id_fresh,
+            "identities": rows,
+        }
+
+    monkeypatch.setattr(apple_dev, "collect_signing_cert_posture", fake_posture)
+    monkeypatch.setattr(apple_dev, "list_xcode_accounts", lambda: ["founder@example.test"])
+    monkeypatch.setattr(apple_dev, "load_asc_config", lambda: (None, "not_configured"))
+
+    # Before renew: --verify-renewed exits 1 because Developer ID has 49d <= 90d
+    st_before = runner.invoke(app, ["apple", "certs", "status", "--verify-renewed"])
+    assert st_before.exit_code == 1
+
+    def fake_gen_csr(work_dir: Path, *, email: str, common_name: str, label: str = "signing") -> tuple[Path, Path]:
+        _ = (email, common_name)
+        work_dir.mkdir(parents=True, exist_ok=True)
+        kp = work_dir / f"{label}.key.pem"
+        cp = work_dir / f"{label}.certSigningRequest"
+        kp.write_bytes(b"PRIVATE-KEY-BYTES")
+        cp.write_bytes(b"CSR-BYTES")
+        kp.chmod(0o600)
+        cp.chmod(0o600)
+        return kp, cp
+
+    def fake_portal_mint(csr_path: Path, out_cer: Path, **_kw: Any) -> Path:
+        assert csr_path.is_file()
+        out_cer.write_bytes(b"\x30\x82\x01\x0a" + b"X" * 260)
+        out_cer.chmod(0o600)
+        return out_cer
+
+    def fake_import(key_path: Path, cer_path: Path, **_kw: Any) -> str:
+        assert key_path.is_file() and cer_path.is_file()
+        state["minted_devid"] = True
+        return new_devid_sha
+
+    def fake_retire(sha1: str, **_kw: Any) -> bool:
+        state["retired"].append(sha1)
+        return True
+
+    monkeypatch.setattr(apple_dev, "generate_signing_csr", fake_gen_csr)
+    monkeypatch.setattr(apple_dev, "_mint_cert_via_portal_browser", fake_portal_mint)
+    monkeypatch.setattr(apple_dev, "import_and_verify_signing_cert", fake_import)
+    monkeypatch.setattr(apple_dev, "retire_local_keychain_cert", fake_retire)
+
+    ren = runner.invoke(app, ["apple", "certs", "renew", "--json"])
+    assert ren.exit_code == 0, ren.output
+    data = json.loads(ren.stdout)
+    assert data["ok"] is True
+    assert data["minted"] == [{"kind": "developer_id", "sha1": new_devid_sha, "via": "portal_browser"}]
+    assert data["retired_local_sha1s"] == [old_devid_sha]
+    # Verify zero-shred left zero key/CSR/cer files on disk
+    csr_dir = tmp_path / ".sanctum" / "private-state" / "apple-csr"
+    assert list(csr_dir.iterdir()) == []

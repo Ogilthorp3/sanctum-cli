@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path  # noqa: TC003 — Typer resolves Path at runtime
 from typing import Annotated
 
 import typer
@@ -203,6 +204,26 @@ def select_cmd(
         return
     if res.stdout:
         typer.echo(res.stdout)
+
+
+@browser_app.command("upload", help="Attach a validated non-secret file (e.g. CSR) to a file input.")
+def upload_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    ref: Annotated[str, typer.Argument(help="File input ref or selector (e.g. input[type='file']).")],
+    file_path: Annotated[Path, typer.Argument(help="Path to non-secret regular file (e.g. .certSigningRequest).")],
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    try:
+        res, resolved = browser_lane.upload_in_lane(lane, ref, file_path)
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    if json_output:
+        payload = browser_lane.result_to_dict(res)
+        payload["uploaded_file"] = str(resolved)
+        typer.echo(json.dumps(payload, indent=2))
+        return
+    console.print(f"Uploaded {resolved.name} into lane '{lane}' ({ref}).")
 
 
 @browser_app.command("download", help="Click a download ref and quarantine the file inside the lane.")

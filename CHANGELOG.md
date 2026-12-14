@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Frictionless Zero-TCC Apple Signing Certificate Renewal (`sanctum apple certs status`, `sanctum apple certs renew`, `sanctum browser upload`, `S-23`)**:
+  - Mints `Apple Development` automatically via App Store Connect REST API v1 and renews `Developer ID Application` end-to-end inside Door 1 (`sanctum browser` `apple-dev` lane, `0` macOS TCC grants, `0` `NSOpenPanel` dialogs) after a one-time persisted Apple Developer sign-in.
+  - Adds fail-closed `sanctum browser upload` refusing symlinks, sensitive directories (`~/.ssh`, `~/.sanctum/secrets`, Keychains), secret extensions (`.key`, `.pem`, `.p8`, `.p12`), and files containing private-key PEM markers (`decision: "refused"` logged to `0600` Door 1 JSONL audit).
+  - Imports renewed identities into `login.keychain-db`, verifies non-interactive `codesign --verify --strict` on a Mach-O canary, retires replaced expiring `Developer ID Application` copies locally so notarization single-identity gates hold, and zero-shreds temporary private keys.
+
+### Fixed
+
+- **Portal Browser Subdomain Allowlist, Comma-Safe Launch Args, and Foreground Activation (`sanctum browser`)**:
+  - Expands validated domain entries into `domain,*.domain` for `AGENT_BROWSER_ALLOWED_DOMAINS`, keeps `AGENT_BROWSER_ARGS` comma-free so `agent-browser` never splits `--host-resolver-rules` into blank tabs, and brings `Google Chrome for Testing` to the foreground on headed macOS launches.
+
 ### Security
 
 - **Rust Engine Suite `rust-v1.0.10`: Zero Home-Path Mach-O Gate & Workspace TLS 1.3 Pin (`sanctum haus install`, `sanctum haus update`, `S-32`)**:

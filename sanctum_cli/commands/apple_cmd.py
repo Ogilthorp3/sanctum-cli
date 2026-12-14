@@ -19,10 +19,14 @@ apple_app = typer.Typer(
 asc_app = typer.Typer(help="App Store Connect REST API v1 helpers (bundle IDs, devices, auth).")
 apns_app = typer.Typer(help="Apple Push Notification (APNs) key install and live canary checks.")
 st_app = typer.Typer(help="Build, sign, install, and pair the SanctumScreen iOS app.")
+certs_app = typer.Typer(
+    help="Inspect and frictionlessly renew Apple Development and Developer ID signing certificates."
+)
 
 apple_app.add_typer(asc_app, name="asc")
 apple_app.add_typer(apns_app, name="apns")
 apple_app.add_typer(st_app, name="screen-time")
+apple_app.add_typer(certs_app, name="certs")
 
 console = Console()
 err_console = Console(stderr=True)
@@ -516,3 +520,124 @@ def st_pair_cmd(
         f"Device: {paired.get('device')} | Pairing code: {paired.get('pairing_code')} "
         f"(expires in {paired.get('expires_in')}s)"
     )
+
+
+# ── Code-signing certificate posture & zero-TCC renewal (S-23) ────────
+
+
+def _print_cert_posture(posture: dict[str, Any]) -> None:
+    gate_str = "PASS" if posture["single_developer_id_ok"] else "FAIL"
+    ren_str = "YES" if posture["renewed_ok"] else "NO"
+    console.print(
+        f"Apple Signing Posture ({posture['checked_at']}) | team={posture['team_id'] or 'unset'} | "
+        f"single_dev_id={gate_str} | renewed={ren_str} (min_days={posture['min_days']})"
+    )
+    identities = posture["identities"]
+    if not identities:
+        console.print("No valid code-signing identities found in login Keychain.")
+        return
+    table = Table(title="Keychain Code-Signing Identities")
+    table.add_column("#", justify="right")
+    table.add_column("SHA-1")
+    table.add_column("Kind")
+    table.add_column("Expires (UTC)")
+    table.add_column("Identity")
+    for idx, item in enumerate(identities, start=1):
+        days = f"{item['days_left']}d" if item["days_left"] is not None else "?d"
+        exp = f"{item['not_after'] or 'unknown'} ({days})"
+        table.add_row(str(idx), str(item["sha1"])[:10], str(item["kind"]), exp, str(item["name"]))
+    console.print(table)
+
+
+@certs_app.command("status", help="Inspect Keychain code-signing expiry runway and single-DevID gate.")
+def certs_status_cmd(
+    team_id: Annotated[
+        str | None, typer.Option("--team-id", help="Apple Team ID (auto-detected).")
+    ] = None,
+    min_days: Annotated[
+        int, typer.Option("--min-days", help="Minimum days remaining required for renewed status.")
+    ] = 90,
+    verify_renewed: Annotated[
+        bool,
+        typer.Option("--verify-renewed", help="Exit non-zero unless both certs exceed --min-days."),
+    ] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    try:
+        posture = apple_dev.collect_signing_cert_posture(team_id=team_id, min_days=min_days)
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    if json_output:
+        typer.echo(json.dumps(posture, indent=2))
+    else:
+        _print_cert_posture(posture)
+    if verify_renewed and not posture["renewed_ok"]:
+        raise typer.Exit(code=1)
+
+
+@certs_app.command(
+    "renew",
+    help="Frictionlessly renew Apple Development + Developer ID certs (ASC API + Door 1 browser).",
+)
+def certs_renew_cmd(
+    team_id: Annotated[
+        str | None, typer.Option("--team-id", help="Apple Team ID (auto-detected).")
+    ] = None,
+    min_days: Annotated[
+        int, typer.Option("--min-days", help="Renew certificates with <= this many days left.")
+    ] = 90,
+    email: Annotated[
+        str | None, typer.Option("--email", help="CSR email (defaults to Xcode Apple ID).")
+    ] = None,
+    name: Annotated[
+        str, typer.Option("--name", help="CSR Common Name.")
+    ] = "Bertrand Nepveu",
+    persist: Annotated[
+        bool,
+        typer.Option(
+            "--persist/--ephemeral",
+            help="Persist isolated apple-dev Portal Browser profile in 0700 dir (default: persist).",
+        ),
+    ] = True,
+    retire_expiring: Annotated[
+        bool,
+        typer.Option(
+            "--retire-expiring/--keep-expiring",
+            help="Delete replaced expiring Developer ID cert from login Keychain (never revokes on Apple).",
+        ),
+    ] = True,
+    timeout: Annotated[
+        int, typer.Option("--timeout", help="Seconds to wait for Apple Developer sign-in.")
+    ] = 300,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    def _progress(msg: str) -> None:
+        if not json_output:
+            err_console.print(f"[cyan]sanctum apple certs:[/cyan] {msg}")
+
+    try:
+        result = apple_dev.renew_apple_signing_certificates(
+            team_id=team_id,
+            min_days=min_days,
+            email=email,
+            common_name=name,
+            persist_browser=persist,
+            retire_expiring=retire_expiring,
+            login_timeout_s=timeout,
+            on_progress=_progress,
+        )
+    except SanctumError as exc:
+        _fail(exc)
+        return
+
+    if json_output:
+        typer.echo(json.dumps(result, indent=2))
+    else:
+        for m in result["minted"]:
+            console.print(f"Minted and verified {m['kind']} ({m['sha1'][:10]}) via {m['via']}.")
+        for r_sha in result["retired_local_sha1s"]:
+            console.print(f"Retired expiring local Keychain Developer ID ({r_sha[:10]}).")
+        _print_cert_posture(result["posture"])
+    if not result["ok"]:
+        raise typer.Exit(code=1)
