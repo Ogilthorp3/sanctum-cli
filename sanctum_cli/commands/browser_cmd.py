@@ -175,6 +175,115 @@ def fill_cmd(
         typer.echo(res.stdout)
 
 
+@browser_app.command("type", help="Type into an input ref (@eN) with real keystrokes without logging the value.")
+def type_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    ref: Annotated[str, typer.Argument(help="Element ref or selector (e.g. @e2).")],
+    value: Annotated[str | None, typer.Argument(help="Text to type (or use --stdin).")] = None,
+    use_stdin: Annotated[bool, typer.Option("--stdin", help="Read text from stdin.")] = False,
+) -> None:
+    try:
+        text = sys.stdin.read().rstrip("\r\n") if use_stdin else (value or "")
+        if not text:
+            raise UserError("Provide a value or pipe text with --stdin.")
+        res = browser_lane.run_lane_action(
+            lane, "type", ["type", ref, text], audit_detail={"ref": ref, "value_len": len(text)}
+        )
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    if res.stdout:
+        typer.echo(res.stdout)
+
+
+@browser_app.command("press", help="Send a keyboard key (e.g. Enter, Tab, Escape) in an open lane.")
+def press_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    key: Annotated[str, typer.Argument(help="Key name (e.g. Enter, Tab, Escape).")],
+) -> None:
+    try:
+        res = browser_lane.run_lane_action(lane, "press", ["press", key], audit_detail={"key": key})
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    if res.stdout:
+        typer.echo(res.stdout)
+
+
+@browser_app.command("wait", help="Wait for an element, text, load state, or milliseconds in an open lane.")
+def wait_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    target: Annotated[str | None, typer.Argument(help="Selector/ref or milliseconds (e.g. 1500).")] = None,
+    text: Annotated[str | None, typer.Option("--text", help="Wait until visible text appears.")] = None,
+    load: Annotated[str | None, typer.Option("--load", help="Wait for load state (load|domcontentloaded|networkidle).")] = None,
+) -> None:
+    try:
+        if text:
+            argv = ["wait", "--text", text]
+            detail = {"mode": "text"}
+        elif load:
+            argv = ["wait", "--load", load]
+            detail = {"mode": "load", "state": load}
+        elif target:
+            argv = ["wait", target]
+            detail = {"mode": "target", "target": target}
+        else:
+            raise UserError("Provide a selector/milliseconds target, --text, or --load.")
+        res = browser_lane.run_lane_action(lane, "wait", argv, audit_detail=detail)
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    if res.stdout:
+        typer.echo(res.stdout)
+
+
+@browser_app.command("get", help="Read page metadata (url, title, text, value) from an open lane.")
+def get_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    what: Annotated[str, typer.Argument(help="Property: url, title, text, or value.")],
+    ref: Annotated[str | None, typer.Argument(help="Optional element ref/selector (required for text/value).")] = None,
+) -> None:
+    allowed_whats = {"url", "title", "text", "value"}
+    prop = what.strip().lower()
+    try:
+        if prop not in allowed_whats:
+            raise UserError(f"Unsupported get property {what!r}; expected one of: {', '.join(sorted(allowed_whats))}.")
+        argv = ["get", prop] + ([ref] if ref else [])
+        res = browser_lane.run_lane_action(lane, "get", argv, audit_detail={"what": prop, "ref": ref or ""})
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    if res.stdout:
+        typer.echo(res.stdout)
+
+
+@browser_app.command("screenshot", help="Capture a screenshot inside the lane's quarantined download directory.")
+def screenshot_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    filename: Annotated[str, typer.Argument(help="Safe target PNG/JPG filename inside lane quarantine.")],
+    full_page: Annotated[bool, typer.Option("--full/--viewport", help="Capture full scrollable page.")] = False,
+) -> None:
+    try:
+        _res, dest = browser_lane.screenshot_in_lane(lane, filename, full_page=full_page)
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    console.print(f"Screenshot saved to quarantine: {dest}")
+
+
+@browser_app.command("pdf", help="Save the current page as PDF inside the lane's quarantined download directory.")
+def pdf_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    filename: Annotated[str, typer.Argument(help="Safe target PDF filename inside lane quarantine.")],
+) -> None:
+    try:
+        _res, dest = browser_lane.pdf_in_lane(lane, filename)
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    console.print(f"PDF saved to quarantine: {dest}")
+
+
 @browser_app.command("check", help="Check a checkbox ref (@eN) in an open lane.")
 def check_cmd(
     lane: Annotated[str, typer.Argument(help="Lane name.")],
@@ -198,6 +307,41 @@ def select_cmd(
     try:
         res = browser_lane.run_lane_action(
             lane, "select", ["select", ref, option], audit_detail={"ref": ref}
+        )
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    if res.stdout:
+        typer.echo(res.stdout)
+
+
+@browser_app.command(
+    "pick",
+    help="Open an ARIA/Angular Material custom listbox (e.g. md-select) and click an exact option.",
+)
+def pick_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    ref: Annotated[str, typer.Argument(help="Listbox element ref (e.g. @e9).")],
+    option: Annotated[str, typer.Argument(help="Exact visible option text to pick.")],
+    wait_ms: Annotated[int, typer.Option("--wait-ms", help="Delay after opening menu (ms).")] = 400,
+) -> None:
+    try:
+        res = browser_lane.pick_listbox_option(lane, ref, option, wait_ms=wait_ms)
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    if res.stdout:
+        typer.echo(res.stdout)
+
+
+@browser_app.command("scrollintoview", help="Scroll an element ref/selector into view in an open lane.")
+def scrollintoview_cmd(
+    lane: Annotated[str, typer.Argument(help="Lane name.")],
+    ref: Annotated[str, typer.Argument(help="Element ref or selector.")],
+) -> None:
+    try:
+        res = browser_lane.run_lane_action(
+            lane, "scrollintoview", ["scrollintoview", ref], audit_detail={"ref": ref}
         )
     except SanctumError as exc:
         _fail(exc)

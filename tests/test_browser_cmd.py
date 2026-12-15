@@ -6,7 +6,8 @@ import json
 import socket
 import stat
 import subprocess
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -14,9 +15,6 @@ from typer.testing import CliRunner
 from sanctum_cli import browser_lane
 from sanctum_cli.cli import app
 from sanctum_cli.errors import LocalError, UserError
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 runner = CliRunner()
 
@@ -288,3 +286,111 @@ def test_upload_allows_public_csr_and_refuses_private_keys_or_symlinks(
     refusals = browser_lane.read_browser_audit(refusals_only=True, audit_log=audit_path)
     assert len(refusals) == 3
     assert all(r["action"] == "upload" and r["decision"] == "refused" for r in refusals)
+
+
+def test_headless_mode_persists_across_follow_up_actions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "browser"
+    audit_path = tmp_path / "headless-audit.jsonl"
+    monkeypatch.setattr(browser_lane, "default_browser_root", lambda: root)
+    monkeypatch.setattr(browser_lane, "default_browser_audit_log", lambda: audit_path)
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *_a, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+    seen_envs: list[dict[str, str]] = []
+
+    def fake_ab(argv: list[str], *, env: dict[str, str], timeout: int = 45) -> Any:
+        _ = timeout
+        seen_envs.append(dict(env))
+        return subprocess.CompletedProcess(args=argv, returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(browser_lane, "_run_agent_browser", fake_ab)
+
+    res_open = runner.invoke(
+        app,
+        [
+            "browser",
+            "open",
+            "rbc-forms",
+            "https://rbc.formhero.cloud/#/pcb-di/test",
+            "--headless",
+        ],
+    )
+    assert res_open.exit_code == 0, res_open.output
+    assert "AGENT_BROWSER_HEADED" not in seen_envs[-1]
+
+    res_snap = runner.invoke(app, ["browser", "snapshot", "rbc-forms"])
+    assert res_snap.exit_code == 0, res_snap.output
+    assert "AGENT_BROWSER_HEADED" not in seen_envs[-1]
+
+
+def test_rbc_forms_lane_and_new_form_actions_redact_and_quarantine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "browser"
+    audit_path = tmp_path / "actions-audit.jsonl"
+    monkeypatch.setattr(browser_lane, "default_browser_root", lambda: root)
+    monkeypatch.setattr(browser_lane, "default_browser_audit_log", lambda: audit_path)
+
+    allowed = browser_lane.resolve_allowed_domains("rbc-forms")
+    assert browser_lane.host_matches_allowlist("rbc.formhero.cloud", allowed) is True
+    assert browser_lane.host_matches_allowlist("apps.e-signlive.ca", allowed) is True
+    assert browser_lane.host_matches_allowlist("evil.example.org", allowed) is False
+
+    seen_argvs: list[list[str]] = []
+
+    def fake_ab(argv: list[str], *, env: dict[str, str], timeout: int = 45) -> Any:
+        _ = (env, timeout)
+        seen_argvs.append(argv)
+        if argv[0] in ("screenshot", "pdf"):
+            Path(argv[-1]).write_bytes(b"DATA")
+        return subprocess.CompletedProcess(args=argv, returncode=0, stdout="https://rbc.formhero.cloud/", stderr="")
+
+    monkeypatch.setattr(browser_lane, "_run_agent_browser", fake_ab)
+
+    # type redacts value in audit log
+    res_type = runner.invoke(app, ["browser", "type", "rbc-forms", "@e5", "--stdin"], input="999-888-777\n")
+    assert res_type.exit_code == 0, res_type.output
+    assert seen_argvs[-1] == ["type", "@e5", "999-888-777"]
+    assert "999-888-777" not in audit_path.read_text(encoding="utf-8")
+
+    # press, wait, get
+    assert runner.invoke(app, ["browser", "press", "rbc-forms", "Enter"]).exit_code == 0
+    assert seen_argvs[-1] == ["press", "Enter"]
+    assert runner.invoke(app, ["browser", "wait", "rbc-forms", "--text", "Thank You"]).exit_code == 0
+    assert seen_argvs[-1] == ["wait", "--text", "Thank You"]
+    assert runner.invoke(app, ["browser", "get", "rbc-forms", "url"]).exit_code == 0
+    assert seen_argvs[-1] == ["get", "url"]
+    assert runner.invoke(app, ["browser", "get", "rbc-forms", "cookies"]).exit_code != 0
+
+    # screenshot & pdf quarantine enforcement
+    res_ss = runner.invoke(app, ["browser", "screenshot", "rbc-forms", "confirm.png", "--full"])
+    assert res_ss.exit_code == 0, res_ss.output
+    ss_file = root / "downloads" / "rbc-forms" / "confirm.png"
+    assert ss_file.is_file() and stat.S_IMODE(ss_file.stat().st_mode) == 0o600
+
+    res_pdf = runner.invoke(app, ["browser", "pdf", "rbc-forms", "confirm.pdf"])
+    assert res_pdf.exit_code == 0, res_pdf.output
+    pdf_file = root / "downloads" / "rbc-forms" / "confirm.pdf"
+    assert pdf_file.is_file() and stat.S_IMODE(pdf_file.stat().st_mode) == 0o600
+
+    with pytest.raises(UserError, match="Unsupported artifact extension"):
+        browser_lane.screenshot_in_lane("rbc-forms", "bad.sh", root=root, audit_log=audit_path)
+    with pytest.raises(UserError, match="Unsafe download filename"):
+        browser_lane.pdf_in_lane("rbc-forms", "../escape.pdf", root=root, audit_log=audit_path)
+
+    # pick & scrollintoview
+    res_pick = runner.invoke(app, ["browser", "pick", "rbc-forms", "@e9", "HVC - IC Sales Team"])
+    assert res_pick.exit_code == 0, res_pick.output
+    assert seen_argvs[-4] == ["scrollintoview", "@e9"]
+    assert seen_argvs[-3] == ["click", "@e9"]
+    assert seen_argvs[-1][0] == "eval"
+    assert "HVC - IC Sales Team" in seen_argvs[-1][1]
+    assert "HVC - IC Sales Team" not in audit_path.read_text(encoding="utf-8")
+
+    res_scroll = runner.invoke(app, ["browser", "scrollintoview", "rbc-forms", "@e20"])
+    assert res_scroll.exit_code == 0, res_scroll.output
+    assert seen_argvs[-1] == ["scrollintoview", "@e20"]

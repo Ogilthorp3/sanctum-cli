@@ -102,6 +102,22 @@ LANE_POLICIES: dict[str, tuple[str, ...]] = {
         "console.cloud.google.com",
         "aistudio.google.com",
     ),
+    "rbc-forms": (
+        "rbc.formhero.cloud",
+        "services.formhero.cloud",
+        "cdn-libraries.formhero.cloud",
+        "media.formhero.com",
+        "use.formhero.com",
+        "use.formhero.io",
+        "apps.e-signlive.ca",
+        "e-signlive.ca",
+        "esign.rbc.com",
+        "rbc.com",
+        "rbcroyalbank.com",
+        "rbcdirectinvesting.com",
+        "googleapis.com",
+        "gstatic.com",
+    ),
 }
 
 
@@ -296,6 +312,7 @@ def _save_lane_meta(
     ephemeral: bool,
     download_dir: Path,
     idle_seconds: int,
+    headed: bool = True,
     root: Path | None = None,
 ) -> None:
     meta = {
@@ -303,6 +320,7 @@ def _save_lane_meta(
         "session": f"sanctum-{lane}",
         "allowed_domains": allowed_domains,
         "ephemeral": ephemeral,
+        "headed": headed,
         "download_dir": str(download_dir),
         "idle_seconds": idle_seconds,
         "updated_at": datetime.now(UTC).isoformat(),
@@ -449,6 +467,7 @@ def open_lane_url(
         ephemeral=ephemeral,
         download_dir=dl_dir,
         idle_seconds=idle_seconds,
+        headed=headed,
         root=root,
     )
     proc = _run_agent_browser(["open", safe_url], env=env, timeout=60)
@@ -487,13 +506,14 @@ def _lane_runtime_context(
     meta = _load_lane_meta(clean_lane, root=root)
     allowed = meta.get("allowed_domains") or resolve_allowed_domains(clean_lane)
     ephemeral = bool(meta.get("ephemeral", True))
+    headed = bool(meta.get("headed", True))
     idle_seconds = int(meta.get("idle_seconds", DEFAULT_IDLE_TIMEOUT_SECONDS))
     dl_dir = lane_download_dir(clean_lane, root=root)
     env = build_agent_browser_env(
         clean_lane,
         list(allowed),
         download_dir=dl_dir,
-        headed=True,
+        headed=headed,
         ephemeral=ephemeral,
         idle_seconds=idle_seconds,
         root=root,
@@ -621,6 +641,30 @@ def upload_in_lane(
     return res, resolved
 
 
+def _quarantine_dest(
+    lane: str,
+    filename: str,
+    *,
+    allowed_suffixes: tuple[str, ...] | None = None,
+    root: Path | None = None,
+) -> tuple[str, str, Path]:
+    clean_name = filename.strip()
+    if not SAFE_FILENAME_RE.match(clean_name) or ".." in clean_name:
+        raise UserError(
+            f"Unsafe download filename {filename!r}; must match [A-Za-z0-9._-] with no path separators."
+        )
+    if allowed_suffixes is not None and not clean_name.lower().endswith(allowed_suffixes):
+        raise UserError(
+            f"Unsupported artifact extension for {clean_name!r}; expected {', '.join(allowed_suffixes)}."
+        )
+    clean_lane = validate_lane_name(lane)
+    dl_dir = lane_download_dir(clean_lane, root=root)
+    dest = (dl_dir / clean_name).resolve()
+    if dest.parent != dl_dir.resolve():
+        raise UserError("Download destination escaped quarantine directory.")
+    return clean_lane, clean_name, dest
+
+
 def download_in_lane(
     lane: str,
     ref: str,
@@ -630,16 +674,7 @@ def download_in_lane(
     audit_log: Path | None = None,
 ) -> tuple[BrowserActionResult, Path]:
     """Download a file strictly inside the lane's quarantined download directory."""
-    clean_name = filename.strip()
-    if not SAFE_FILENAME_RE.match(clean_name) or ".." in clean_name:
-        raise UserError(
-            f"Unsafe download filename {filename!r}; must match [A-Za-z0-9._-] with no path separators."
-        )
-    clean_lane = validate_lane_name(lane)
-    dl_dir = lane_download_dir(clean_lane, root=root)
-    dest = (dl_dir / clean_name).resolve()
-    if dest.parent != dl_dir.resolve():
-        raise UserError("Download destination escaped quarantine directory.")
+    clean_lane, clean_name, dest = _quarantine_dest(lane, filename, root=root)
     res = run_lane_action(
         clean_lane,
         "download",
@@ -651,6 +686,99 @@ def download_in_lane(
     if dest.is_file():
         dest.chmod(0o600)
     return res, dest
+
+
+def screenshot_in_lane(
+    lane: str,
+    filename: str,
+    *,
+    full_page: bool = False,
+    root: Path | None = None,
+    audit_log: Path | None = None,
+) -> tuple[BrowserActionResult, Path]:
+    """Capture a screenshot strictly inside the lane's quarantined download directory (mode 0600)."""
+    clean_lane, clean_name, dest = _quarantine_dest(
+        lane, filename, allowed_suffixes=(".png", ".jpg", ".jpeg"), root=root
+    )
+    argv = ["screenshot", "--full", str(dest)] if full_page else ["screenshot", str(dest)]
+    res = run_lane_action(
+        clean_lane,
+        "screenshot",
+        argv,
+        audit_detail={"filename": clean_name, "full_page": full_page},
+        root=root,
+        audit_log=audit_log,
+    )
+    if dest.is_file():
+        dest.chmod(0o600)
+    return res, dest
+
+
+def pdf_in_lane(
+    lane: str,
+    filename: str,
+    *,
+    root: Path | None = None,
+    audit_log: Path | None = None,
+) -> tuple[BrowserActionResult, Path]:
+    """Render the current page to PDF inside the lane's quarantined download directory (mode 0600)."""
+    clean_lane, clean_name, dest = _quarantine_dest(
+        lane, filename, allowed_suffixes=(".pdf",), root=root
+    )
+    res = run_lane_action(
+        clean_lane,
+        "pdf",
+        ["pdf", str(dest)],
+        audit_detail={"filename": clean_name},
+        root=root,
+        audit_log=audit_log,
+    )
+    if dest.is_file():
+        dest.chmod(0o600)
+    return res, dest
+
+
+def pick_listbox_option(
+    lane: str,
+    ref: str,
+    option_text: str,
+    *,
+    wait_ms: int = 400,
+    root: Path | None = None,
+    audit_log: Path | None = None,
+) -> BrowserActionResult:
+    """Open a custom ARIA/Angular Material listbox (`md-select`, `[role=listbox]`) and pick one exact option."""
+    target = option_text.strip()
+    if not target:
+        raise UserError("Provide a non-empty option label to pick.")
+    run_lane_action(lane, "scrollintoview", ["scrollintoview", ref], audit_detail={"ref": ref}, root=root, audit_log=audit_log)
+    run_lane_action(lane, "click", ["click", ref], audit_detail={"ref": ref, "for": "pick"}, root=root, audit_log=audit_log)
+    run_lane_action(lane, "wait", ["wait", str(max(100, min(wait_ms, 5000)))], audit_detail={"ms": wait_ms}, root=root, audit_log=audit_log)
+    want_json = json.dumps(target)
+    js = (
+        "(function(want){"
+        "const pools=["
+        "Array.from(document.querySelectorAll('.md-select-menu-container.md-active md-option')),"
+        "Array.from(document.querySelectorAll('[role=\"listbox\"] [role=\"option\"], [role=\"option\"]')).filter(el=>el.offsetParent!==null)"
+        "];"
+        "for(const opts of pools){"
+        "const hit=opts.find(o=>(o.textContent||'').trim()===want);"
+        "if(hit){hit.scrollIntoView({block:'center'});hit.click();return 'OK';}"
+        "}"
+        "return 'NOT_FOUND';"
+        f"}})({want_json})"
+    )
+    res = run_lane_action(
+        lane,
+        "pick",
+        ["eval", js],
+        audit_detail={"ref": ref, "option_len": len(target)},
+        root=root,
+        audit_log=audit_log,
+    )
+    if "NOT_FOUND" in res.stdout:
+        raise LocalError(f"Listbox option {target!r} was not found in active menu for {ref}.")
+    return res
 
 
 def list_lane_downloads(lane: str, *, root: Path | None = None) -> list[dict[str, Any]]:
