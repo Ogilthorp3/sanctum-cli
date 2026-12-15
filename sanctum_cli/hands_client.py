@@ -25,7 +25,13 @@ VALID_ACTIONS = frozenset({"click", "press", "set_value", "focus", "select"})
 
 def default_socket_path() -> Path:
     env = os.environ.get("SANCTUM_HANDS_SOCKET")
-    return Path(env) if env else Path.home() / ".sanctum" / "run" / "sanctum-hands.sock"
+    if env:
+        return Path(env)
+    preferred = Path.home() / ".sanctum" / "run" / "hands" / "sanctum-hands.sock"
+    legacy = Path.home() / ".sanctum" / "run" / "sanctum-hands.sock"
+    if preferred.exists() or not legacy.exists():
+        return preferred
+    return legacy
 
 
 def default_token_path() -> Path:
@@ -321,12 +327,17 @@ def hands_kill(
         )
 
     socket_removed = False
+    legacy_sock = Path.home() / ".sanctum" / "run" / "sanctum-hands.sock"
+    targets = [sock]
+    if socket_path is None and legacy_sock != sock:
+        targets.append(legacy_sock)
     if dry_run:
         steps.append({"command": f"rm -f {sock}", "status": "dry_run"})
     else:
-        if sock.exists() or sock.is_symlink():
-            sock.unlink(missing_ok=True)
-            socket_removed = True
+        for t in targets:
+            if t.exists() or t.is_symlink():
+                t.unlink(missing_ok=True)
+                socket_removed = True
         steps.append(
             {
                 "command": f"rm -f {sock}",

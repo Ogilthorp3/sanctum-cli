@@ -369,3 +369,26 @@ def test_hands_arm_passes_exact_chat_and_whatsapp_flag_toggle(
     assert "--chat" in hands_client._fix_hint_for_error("chat_target_required")
     assert "revoked" in hands_client._fix_hint_for_error("chat_target_mismatch")
     assert "whatsapp-on" in hands_client._fix_hint_for_error("whatsapp_disabled_by_flag")
+
+
+def test_default_socket_path_prefers_isolated_hands_dir_with_legacy_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.delenv("SANCTUM_HANDS_SOCKET", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    preferred = tmp_path / ".sanctum" / "run" / "hands" / "sanctum-hands.sock"
+    legacy = tmp_path / ".sanctum" / "run" / "sanctum-hands.sock"
+
+    # Neither exists yet -> returns new isolated preferred path
+    assert hands_client.default_socket_path() == preferred
+
+    # Legacy exists (pre-upgrade) -> falls back seamlessly without breaking CLI
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text("", encoding="utf-8")
+    assert hands_client.default_socket_path() == legacy
+
+    # Preferred exists (post-upgrade) -> prefers isolated hands dir
+    preferred.parent.mkdir(parents=True, exist_ok=True)
+    preferred.write_text("", encoding="utf-8")
+    assert hands_client.default_socket_path() == preferred
