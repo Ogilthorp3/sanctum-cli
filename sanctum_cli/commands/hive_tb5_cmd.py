@@ -49,6 +49,7 @@ from sanctum_cli.hive.tb5_cluster import (
     ClusterMode,
     build_mlx_hostfile,
     build_omlx_runner_script,
+    build_sanctum_mlx_peer_guard_script,
     detect_active_heavy_builds,
     detect_local_tb5,
     list_loaded_local_park_labels,
@@ -719,8 +720,11 @@ def _run_sanctum_mlx_up(
 
     local_bin = resolve_sanctum_mlx_bin(None)
     peer_bin = resolve_sanctum_mlx_bin(peer)
+    ring_port = int(splan.get("ring_base_port") or 32323)
+    ring_ports_arg = f"{ring_port},{ring_port + 1}"
     local_hf_path = _sanctum_home() / "run" / "tb5" / "sanctum_mlx_hostfile.json"
     remote_hf_expr = '"$HOME"/.sanctum/run/tb5/sanctum_mlx_hostfile.json'
+    remote_guard_expr = '"$HOME"/.sanctum/run/tb5/sanctum_mlx_peer_guard.sh'
     local_model = str(Path(model).expanduser())
     remote_model_expr = _remote_safe_model_expr(model)
 
@@ -776,7 +780,12 @@ def _run_sanctum_mlx_up(
             f"SANCTUM_MLX_LABEL=tb5 "
             f"SANCTUM_MLX_NATIVE_MTP={'1' if mtp else '0'} "
             f"SANCTUM_MLX_MTP_DEPTH={clean_mtp_depth} "
-            f'exec "{peer_bin}" '
+            f"exec /bin/sh {remote_guard_expr} "
+            f"--bridge bridge0 "
+            f"--ring-ports {ring_ports_arg} "
+            f'--lock-file "$HOME"/.sanctum/state/cathedral-tb5.lock '
+            f"-- "
+            f'"{peer_bin}" '
             f"--model {remote_model_expr} "
             f"--layer-range {shlex.quote(coord_range)} "
             f"--distributed-backend ring "
@@ -809,7 +818,12 @@ def _run_sanctum_mlx_up(
         remote_worker_script = (
             f"MLX_RANK=1 MLX_HOSTFILE={remote_hf_expr} "
             f"SANCTUM_MLX_LABEL=tb5 "
-            f'exec "{peer_bin}" '
+            f"exec /bin/sh {remote_guard_expr} "
+            f"--bridge bridge0 "
+            f"--ring-ports {ring_ports_arg} "
+            f'--lock-file "$HOME"/.sanctum/state/cathedral-tb5-rank1.lock '
+            f"-- "
+            f'"{peer_bin}" '
             f"--model {remote_model_expr} "
             f"--layer-range {shlex.quote(worker_range)} "
             f"--distributed-backend ring "
@@ -850,6 +864,8 @@ def _run_sanctum_mlx_up(
     hostfile_src = json.dumps(ring_hostfile, indent=2) + "\n"
     _stage_local_run_file("sanctum_mlx_hostfile.json", hostfile_src)
     _stage_remote_run_file(peer, "sanctum_mlx_hostfile.json", hostfile_src)
+    if not coordinator.is_local or not worker.is_local:
+        _stage_remote_run_file(peer, "sanctum_mlx_peer_guard.sh", build_sanctum_mlx_peer_guard_script())
 
     clear_manual_pause()
     t0 = time.monotonic()
@@ -906,7 +922,6 @@ def _run_sanctum_mlx_up(
         if parked:
             time.sleep(2.0)
 
-        ring_port = int(splan.get("ring_base_port") or 32323)
         log_path = Path.home() / ".sanctum" / "logs" / "tb5-cluster.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("a", encoding="utf-8") as log_fh:
@@ -919,6 +934,7 @@ def _run_sanctum_mlx_up(
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+            lease_acquired = True
 
         # Wait until Rank 0's loopback ring listener is bound (via `lsof` — never a
         # TCP probe, which would consume MLX's single-shot `accept()`).

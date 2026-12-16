@@ -504,6 +504,8 @@ def test_sanctum_mlx_pipeline_plan_and_default_dry_run_and_reap(
     assert data["mtp"] is True and data["mtp_depth"] == 3
     assert data["coord_command"][0] == "ssh"
     assert "--" in data["coord_command"]
+    assert "sanctum_mlx_peer_guard.sh" in data["coord_command"][-1]
+    assert "--ring-ports 32323,32324" in data["coord_command"][-1]
     assert "--layer-range 14..45" in data["coord_command"][-1]
     assert "--layer-range" in data["worker_command"]
     assert "0..14" in data["worker_command"]
@@ -541,5 +543,324 @@ def test_sanctum_mlx_pipeline_plan_and_default_dry_run_and_reap(
     stop_res = stop_tb5_cluster(unpark_local=False)
     assert stop_res["ok"] is True
     assert stop_res["engine"] == "sanctum-mlx"
+    assert stop_res["remote_reaped"] is True
     assert any("sanctum-mlx.*--layer-range" in p for p in reaped_local)
-    assert any("sanctum-mlx.*--layer-range" in c[-1] for c in ssh_calls if c and c[0] == "ssh")
+    assert any("[s]anctum-mlx.*--layer-range" in c[-1] for c in ssh_calls if c and c[0] == "ssh")
+    assert any("[s]anctum_mlx_peer_guard" in c[-1] for c in ssh_calls if c and c[0] == "ssh")
+
+
+def test_reap_remote_tb5_workers_uses_bracketed_patterns_and_tracks_pending_reap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import subprocess as sp
+
+    from sanctum_cli.hive.tb5_cluster import (
+        load_cluster_state,
+        reap_remote_tb5_workers,
+        save_cluster_state,
+        stop_tb5_cluster,
+    )
+
+    monkeypatch.setenv("SANCTUM_HOME", str(tmp_path / ".sanctum"))
+    captured: list[tuple[list[str], dict[str, object]]] = []
+
+    real_run = sp.run
+
+    def _fake_run(cmd: list[str], **kw: object) -> sp.CompletedProcess[str]:
+        captured.append((list(cmd), dict(kw)))
+        return sp.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr("sanctum_cli.hive.tb5_cluster.subprocess.run", _fake_run)
+    ok = reap_remote_tb5_workers("mbp", engine="sanctum-mlx", port=31337)
+    assert ok is True
+    cmd, kw = captured[0]
+    assert "ConnectTimeout=4" in cmd
+    assert kw["timeout"] == 12
+    remote_script = cmd[-1]
+    assert "[s]anctum-mlx.*--layer-range" in remote_script
+    assert "[s]anctum_mlx_peer_guard" in remote_script
+    assert "cathedral-tb5.lock" in remote_script
+    # Bracketed pattern must not self-match a shell whose argv carries the pattern string
+    chk = real_run(
+        ["/bin/sh", "-c", "pgrep -f '[z]zz-nonexistent-tb5-sentinel.*--layer-range'"],
+        capture_output=True,
+        check=False,
+    )
+    assert chk.returncode != 0
+
+    # When remote SSH fails (e.g. peer offline), stop_tb5_cluster records pending_remote_reap
+    monkeypatch.setattr(
+        "sanctum_cli.hive.tb5_cluster._reap_local_pattern",
+        lambda _pat, wait_sec=5.0: None,
+    )
+    monkeypatch.setattr(
+        "sanctum_cli.hive.tb5_cluster.subprocess.run",
+        lambda cmd, **_kw: sp.CompletedProcess(cmd, 255, "", "offline"),
+    )
+    save_cluster_state(
+        {
+            "active": True,
+            "phase": "running",
+            "engine": "sanctum-mlx",
+            "pid": 999991,
+            "peer_host": "mbp",
+            "parked_services": [],
+        }
+    )
+    stop_res = stop_tb5_cluster(unpark_local=False)
+    assert stop_res["ok"] is True
+    assert stop_res["remote_reaped"] is False
+    saved = load_cluster_state()
+    assert saved["active"] is False
+    assert saved["pending_remote_reap"] == "mbp"
+
+
+def test_sanctum_mlx_peer_guard_reaps_stubborn_child_on_bridge_inactive_and_survives_blip(
+    tmp_path: Path,
+) -> None:
+    import os
+    import stat
+    import subprocess as sp
+
+    from sanctum_cli.hive.tb5_cluster import build_sanctum_mlx_peer_guard_script
+
+    guard = tmp_path / "sanctum_mlx_peer_guard.sh"
+    guard.write_text(build_sanctum_mlx_peer_guard_script(), encoding="utf-8")
+
+    # Stubborn child ignores SIGTERM and records its PID to a lockfile + audit pid file
+    lockfile = tmp_path / "cathedral-tb5.lock"
+    pid_audit = tmp_path / "stubborn.pid"
+    child_script = tmp_path / "stubborn_child.sh"
+    child_script.write_text(
+        f"""#!/bin/sh
+trap '' TERM
+echo $$ > "{lockfile}"
+echo $$ > "{pid_audit}"
+while true; do /bin/sleep 0.2; done
+""",
+        encoding="utf-8",
+    )
+    child_script.chmod(stat.S_IRWXU)
+
+    # Fake ifconfig: 1 blip (inactive), then active, then 3 consecutive inactive -> must reap only after 3 in a row
+    counter_file = tmp_path / "if_count"
+    fake_ifconfig = tmp_path / "fake_ifconfig.sh"
+    fake_ifconfig.write_text(
+        f"""#!/bin/sh
+n=0
+[ -f "{counter_file}" ] && n=$(cat "{counter_file}")
+n=$((n + 1))
+echo "$n" > "{counter_file}"
+if [ "$n" -eq 1 ]; then
+    echo "bridge0: flags=8863"
+    echo "\tstatus: inactive"
+elif [ "$n" -eq 2 ]; then
+    echo "bridge0: flags=8863"
+    echo "\tstatus: active"
+else
+    echo "bridge0: flags=8863"
+    echo "\tstatus: inactive"
+fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    fake_ifconfig.chmod(stat.S_IRWXU)
+
+    res = sp.run(
+        [
+            "/bin/sh",
+            str(guard),
+            "--bridge",
+            "bridge0",
+            "--poll-secs",
+            "0.1",
+            "--miss-threshold",
+            "3",
+            "--term-wait-secs",
+            "1",
+            "--lock-file",
+            str(lockfile),
+            "--ifconfig-bin",
+            str(fake_ifconfig),
+            "--",
+            str(child_script),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "reason=bridge_inactive" in res.stderr
+    assert "escalating SIGKILL" in res.stderr
+    # 1 blip + 1 active + 3 consecutive inactive = 5 calls (proves single blip did not kill)
+    assert int(counter_file.read_text(encoding="utf-8").strip()) == 5
+    # Matching lockfile cleaned up after child reap
+    assert not lockfile.exists()
+    # Verify stubborn child process is truly dead (SIGKILL succeeded)
+    child_pid = int(pid_audit.read_text(encoding="utf-8").strip())
+    with pytest.raises(ProcessLookupError):
+        os.kill(child_pid, 0)
+
+
+def test_sanctum_mlx_peer_guard_reaps_on_ring_sockets_closed_and_fast_sigterm(
+    tmp_path: Path,
+) -> None:
+    import signal
+    import stat
+    import subprocess as sp
+    import time
+
+    from sanctum_cli.hive.tb5_cluster import build_sanctum_mlx_peer_guard_script
+
+    guard = tmp_path / "sanctum_mlx_peer_guard.sh"
+    guard.write_text(build_sanctum_mlx_peer_guard_script(), encoding="utf-8")
+
+    # Always-active bridge so only ring-socket drop triggers reap
+    fake_ifconfig = tmp_path / "active_ifconfig.sh"
+    fake_ifconfig.write_text("#!/bin/sh\necho 'status: active'\nexit 0\n", encoding="utf-8")
+    fake_ifconfig.chmod(stat.S_IRWXU)
+
+    # Fake lsof: poll 1 = LISTEN (pre-handshake), poll 2 = ESTABLISHED, polls 3..5 = CLOSED -> reap
+    lsof_counter = tmp_path / "lsof_count"
+    fake_lsof = tmp_path / "fake_lsof.sh"
+    fake_lsof.write_text(
+        f"""#!/bin/sh
+n=0
+[ -f "{lsof_counter}" ] && n=$(cat "{lsof_counter}")
+n=$((n + 1))
+echo "$n" > "{lsof_counter}"
+if [ "$n" -eq 1 ]; then
+    echo "sanctum-m 123 op 13u IPv4 TCP 127.0.0.1:32323 (LISTEN)"
+elif [ "$n" -eq 2 ]; then
+    echo "sanctum-m 123 op 10u IPv4 TCP 127.0.0.1:51815->127.0.0.1:32324 (ESTABLISHED)"
+else
+    echo "sanctum-m 123 op 10u IPv4 TCP 127.0.0.1:51815->127.0.0.1:32324 (CLOSED)"
+fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    fake_lsof.chmod(stat.S_IRWXU)
+
+    res = sp.run(
+        [
+            "/bin/sh",
+            str(guard),
+            "--bridge",
+            "bridge0",
+            "--ring-ports",
+            "32323,32324",
+            "--poll-secs",
+            "0.1",
+            "--miss-threshold",
+            "3",
+            "--term-wait-secs",
+            "1",
+            "--ifconfig-bin",
+            str(fake_ifconfig),
+            "--lsof-bin",
+            str(fake_lsof),
+            "--",
+            "/bin/sleep",
+            "30",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "reason=ring_sockets_closed" in res.stderr
+    assert int(lsof_counter.read_text(encoding="utf-8").strip()) == 5
+
+    # SIGTERM interrupts a long 30s poll sleep immediately (<2s) and reaps child
+    proc = sp.Popen(
+        [
+            "/bin/sh",
+            str(guard),
+            "--bridge",
+            "bridge0",
+            "--poll-secs",
+            "30",
+            "--ifconfig-bin",
+            str(fake_ifconfig),
+            "--",
+            "/bin/sleep",
+            "30",
+        ],
+        stdout=sp.PIPE,
+        stderr=sp.PIPE,
+        text=True,
+    )
+    time.sleep(0.25)
+    t0 = time.monotonic()
+    proc.send_signal(signal.SIGTERM)
+    _out, err = proc.communicate(timeout=5)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 2.0, f"SIGTERM took too long ({elapsed:.2f}s): {err}"
+    assert "reason=signal_TERM" in err
+
+
+def test_sanctum_mlx_peer_guard_reaps_when_controlling_parent_exits(
+    tmp_path: Path,
+) -> None:
+    import os
+    import stat
+    import subprocess as sp
+    import time
+
+    from sanctum_cli.hive.tb5_cluster import build_sanctum_mlx_peer_guard_script
+
+    guard = tmp_path / "sanctum_mlx_peer_guard.sh"
+    guard.write_text(build_sanctum_mlx_peer_guard_script(), encoding="utf-8")
+
+    fake_ifconfig = tmp_path / "active_ifconfig.sh"
+    fake_ifconfig.write_text("#!/bin/sh\necho 'status: active'\nexit 0\n", encoding="utf-8")
+    fake_ifconfig.chmod(stat.S_IRWXU)
+
+    child_pid_file = tmp_path / "child.pid"
+    child_script = tmp_path / "sleep_child.sh"
+    child_script.write_text(
+        f"""#!/bin/sh
+echo $$ > "{child_pid_file}"
+exec /bin/sleep 30
+""",
+        encoding="utf-8",
+    )
+    child_script.chmod(stat.S_IRWXU)
+
+    # Spawn a short-lived parent shell that launches the guard in the background and exits,
+    # reparenting the guard to PID 1 (exact sshd-disconnect orphan condition).
+    guard_err = tmp_path / "guard.err"
+    parent = sp.run(
+        [
+            "/bin/sh",
+            "-c",
+            f'/bin/sh "{guard}" --bridge bridge0 --poll-secs 0.1 --ppid-miss-threshold 2 '
+            f'--term-wait-secs 1 --ifconfig-bin "{fake_ifconfig}" -- "{child_script}" '
+            f'2>"{guard_err}" & sleep 0.2',
+        ],
+        timeout=5,
+        check=False,
+    )
+    assert parent.returncode == 0
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and not child_pid_file.exists():
+        time.sleep(0.05)
+    child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+
+    # Guard must detect PPID==1 after parent exits and kill child_pid well within 3s
+    alive = True
+    deadline = time.monotonic() + 4.0
+    while time.monotonic() < deadline:
+        try:
+            os.kill(child_pid, 0)
+            time.sleep(0.1)
+        except OSError:
+            alive = False
+            break
+    assert alive is False, f"child pid {child_pid} leaked after parent exit; err={guard_err.read_text(encoding='utf-8')}"
+    assert "reason=ssh_parent_exited" in guard_err.read_text(encoding="utf-8")

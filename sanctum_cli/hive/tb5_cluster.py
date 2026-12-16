@@ -54,6 +54,7 @@ __all__ = [
     "Tb5LinkStatus",
     "build_mlx_hostfile",
     "build_omlx_runner_script",
+    "build_sanctum_mlx_peer_guard_script",
     "current_boot_id",
     "detect_active_heavy_builds",
     "detect_local_tb5",
@@ -66,6 +67,7 @@ __all__ = [
     "plan_cluster_sharding",
     "plan_sanctum_mlx_pipeline",
     "probe_tb5_tcp",
+    "reap_remote_tb5_workers",
     "recommended_models_for_vram",
     "resolve_omlx_python",
     "resolve_sanctum_mlx_bin",
@@ -1463,6 +1465,261 @@ if rank == 0:
                 )
 
 
+def build_sanctum_mlx_peer_guard_script() -> str:
+    """Return a POSIX ``/bin/sh`` local deadman supervisor for remote ``sanctum-mlx`` TB5 ranks.
+
+    Runs directly on the peer Mac (no network dependency back to the hub) and reaps its
+    child ``sanctum-mlx`` process (``SIGTERM`` -> bounded wait -> ``SIGKILL`` + stale lock
+    cleanup) if any of three failure conditions persist:
+    1. Controlling SSH session exits (``PPID`` changes or becomes ``1``).
+    2. Thunderbolt 5 bridge carrier reports ``status: inactive`` for ``miss_threshold`` polls.
+    3. MLX distributed TCP ring sockets leave ``(ESTABLISHED)`` after handshake for
+       ``miss_threshold`` polls.
+    """
+    return """#!/bin/sh
+# Self-reaping local deadman supervisor for a remote TB5 sanctum-mlx rank.
+set -u
+
+BRIDGE="bridge0"
+RING_PORTS=""
+POLL_SECS=5
+MISS_THRESHOLD=3
+PPID_MISS_THRESHOLD=2
+TERM_WAIT_SECS=5
+LOCK_FILE=""
+IFCONFIG_BIN="/sbin/ifconfig"
+LSOF_BIN="/usr/sbin/lsof"
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --bridge) BRIDGE="$2"; shift 2 ;;
+        --ring-ports) RING_PORTS="$2"; shift 2 ;;
+        --poll-secs) POLL_SECS="$2"; shift 2 ;;
+        --miss-threshold) MISS_THRESHOLD="$2"; shift 2 ;;
+        --ppid-miss-threshold) PPID_MISS_THRESHOLD="$2"; shift 2 ;;
+        --term-wait-secs) TERM_WAIT_SECS="$2"; shift 2 ;;
+        --lock-file) LOCK_FILE="$2"; shift 2 ;;
+        --ifconfig-bin) IFCONFIG_BIN="$2"; shift 2 ;;
+        --lsof-bin) LSOF_BIN="$2"; shift 2 ;;
+        --) shift; break ;;
+        *) echo "sanctum_mlx_peer_guard: unknown flag: $1" >&2; exit 2 ;;
+    esac
+done
+
+[ "$#" -gt 0 ] || { echo "sanctum_mlx_peer_guard: missing command" >&2; exit 2; }
+
+ORIG_PPID=$(/bin/ps -o ppid= -p $$ 2>/dev/null | /usr/bin/tr -d ' \t\r\n')
+CHILD_PID=""
+SLEEP_PID=""
+REAPING=0
+
+_cleanup_lock() {
+    [ -n "$LOCK_FILE" ] || return 0
+    [ -f "$LOCK_FILE" ] && [ ! -L "$LOCK_FILE" ] || return 0
+    lock_pid=$(/bin/cat "$LOCK_FILE" 2>/dev/null | /usr/bin/tr -d ' \t\r\n')
+    if [ -n "$CHILD_PID" ] && [ "$lock_pid" = "$CHILD_PID" ]; then
+        /bin/rm -f "$LOCK_FILE" 2>/dev/null || true
+    fi
+}
+
+_reap_child() {
+    reason="$1"
+    [ "$REAPING" -eq 0 ] || return 0
+    REAPING=1
+    if [ -n "$SLEEP_PID" ]; then
+        kill "$SLEEP_PID" 2>/dev/null || true
+        SLEEP_PID=""
+    fi
+    if [ -n "$CHILD_PID" ] && kill -0 "$CHILD_PID" 2>/dev/null; then
+        echo "sanctum_mlx_peer_guard: reaping child pid=$CHILD_PID reason=$reason" >&2
+        kill -TERM "$CHILD_PID" 2>/dev/null || true
+        ticks=$((TERM_WAIT_SECS * 5))
+        [ "$ticks" -lt 1 ] && ticks=1
+        i=0
+        while [ "$i" -lt "$ticks" ]; do
+            if ! kill -0 "$CHILD_PID" 2>/dev/null; then
+                break
+            fi
+            /bin/sleep 0.2
+            i=$((i + 1))
+        done
+        if kill -0 "$CHILD_PID" 2>/dev/null; then
+            echo "sanctum_mlx_peer_guard: escalating SIGKILL child pid=$CHILD_PID reason=$reason" >&2
+            kill -KILL "$CHILD_PID" 2>/dev/null || true
+            /bin/sleep 0.2
+        fi
+    fi
+    _cleanup_lock
+}
+
+_on_signal() {
+    _reap_child "signal_$1"
+    exit 143
+}
+
+trap '_on_signal TERM' TERM
+trap '_on_signal INT' INT
+trap '_on_signal HUP' HUP
+
+"$@" &
+CHILD_PID=$!
+
+BRIDGE_MISS=0
+PPID_MISS=0
+RING_MISS=0
+RING_SEEN_ESTABLISHED=0
+
+while kill -0 "$CHILD_PID" 2>/dev/null; do
+    /bin/sleep "$POLL_SECS" &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" 2>/dev/null || true
+    SLEEP_PID=""
+    kill -0 "$CHILD_PID" 2>/dev/null || break
+
+    # 1. Controlling SSH session exited (reparented to PID 1 or original parent changed)
+    if [ -n "$ORIG_PPID" ] && [ "$ORIG_PPID" -gt 1 ] 2>/dev/null; then
+        CUR_PPID=$(/bin/ps -o ppid= -p $$ 2>/dev/null | /usr/bin/tr -d ' \t\r\n')
+        if [ -z "$CUR_PPID" ] || [ "$CUR_PPID" = "1" ] || [ "$CUR_PPID" != "$ORIG_PPID" ]; then
+            PPID_MISS=$((PPID_MISS + 1))
+            if [ "$PPID_MISS" -ge "$PPID_MISS_THRESHOLD" ]; then
+                _reap_child "ssh_parent_exited"
+                exit 0
+            fi
+        else
+            PPID_MISS=0
+        fi
+    fi
+
+    # 2. Thunderbolt 5 bridge carrier down (works offline / asleep / after hub crash)
+    if [ -n "$BRIDGE" ] && [ -x "$IFCONFIG_BIN" ]; then
+        if_out=$("$IFCONFIG_BIN" "$BRIDGE" 2>/dev/null)
+        if_rc=$?
+        if [ "$if_rc" -eq 0 ]; then
+            case "$if_out" in
+                *"status: active"*)
+                    BRIDGE_MISS=0
+                    ;;
+                *"status: inactive"*)
+                    BRIDGE_MISS=$((BRIDGE_MISS + 1))
+                    if [ "$BRIDGE_MISS" -ge "$MISS_THRESHOLD" ]; then
+                        _reap_child "bridge_inactive"
+                        exit 0
+                    fi
+                    ;;
+            esac
+        fi
+    fi
+
+    # 3. MLX distributed ring TCP sockets dropped after initial handshake established
+    if [ -n "$RING_PORTS" ] && [ -x "$LSOF_BIN" ]; then
+        lsof_out=$("$LSOF_BIN" -nP -a -p "$CHILD_PID" -iTCP:"$RING_PORTS" 2>/dev/null)
+        case "$lsof_out" in
+            *"(ESTABLISHED)"*)
+                RING_SEEN_ESTABLISHED=1
+                RING_MISS=0
+                ;;
+            *)
+                if [ "$RING_SEEN_ESTABLISHED" -eq 1 ]; then
+                    RING_MISS=$((RING_MISS + 1))
+                    if [ "$RING_MISS" -ge "$MISS_THRESHOLD" ]; then
+                        _reap_child "ring_sockets_closed"
+                        exit 0
+                    fi
+                fi
+                ;;
+        esac
+    fi
+done
+
+wait "$CHILD_PID"
+child_rc=$?
+_cleanup_lock
+exit "$child_rc"
+"""
+
+
+def _remote_reap_patterns(*, engine: str, port: int) -> tuple[str, ...]:
+    """Return bracketed ``pgrep``/``pkill`` patterns that never self-match the remote ``zsh -c`` shell."""
+    sanctum_pats = (
+        "[s]anctum_mlx_peer_guard",
+        "[s]anctum-mlx.*--layer-range",
+    )
+    omlx_pats = (
+        "[o]mlx_tb5_runner\\.py",
+        "[o]mlx\\.cluster\\.inference_worker",
+    )
+    mlx_lm_pats = (f"[m]lx_lm\\.server.*--port {int(port)}",)
+    if engine == ClusterEngine.SANCTUM_MLX.value:
+        return sanctum_pats
+    if engine == ClusterEngine.OMLX.value:
+        return omlx_pats
+    if engine == ClusterEngine.MLX_LM.value:
+        return mlx_lm_pats
+    return (*sanctum_pats, *omlx_pats, *mlx_lm_pats)
+
+
+def reap_remote_tb5_workers(
+    peer_host: str,
+    *,
+    engine: str = "all",
+    port: int = DEFAULT_CLUSTER_PORT,
+    connect_timeout: int = 4,
+    total_timeout: int = 12,
+) -> bool:
+    """Bounded SSH reap of remote TB5 cluster workers (``SIGTERM`` -> 3s wait -> ``SIGKILL``).
+
+    Uses bracketed ``pgrep``/``pkill`` patterns so the remote ``zsh -c`` command line never
+    self-matches ``pgrep -f``, and allows enough headroom for TB5->Tailscale SSH fallback
+    plus ``SIGKILL`` escalation when a rank is wedged with a dead ring peer.
+    """
+    clean_peer = validate_tb5_peer_host(peer_host)
+    patterns = _remote_reap_patterns(engine=engine, port=port)
+    term_cmds = "; ".join(f"pkill -TERM -f '{p}' || true" for p in patterns)
+    alive_cond = " || ".join(f"pgrep -f '{p}' >/dev/null 2>&1" for p in patterns)
+    kill_cmds = "; ".join(f"pkill -KILL -f '{p}' || true" for p in patterns)
+    lock_cleanup = ""
+    if engine in ("all", ClusterEngine.SANCTUM_MLX.value):
+        lock_cleanup = (
+            "; if ! pgrep -f '[s]anctum-mlx.*--layer-range' >/dev/null 2>&1; then "
+            'for lf in "$HOME/.sanctum/state/cathedral-tb5.lock" "$HOME/.sanctum/state/cathedral-tb5-rank1.lock"; do '
+            '[ -f "$lf" ] && [ ! -L "$lf" ] && rm -f "$lf" || true; '
+            "done; fi"
+        )
+    reap_script = (
+        f"{term_cmds}; "
+        f"for _ in 1 2 3 4 5 6; do "
+        f"{{ {alive_cond}; }} || break; "
+        f"sleep 0.5; "
+        f"done; "
+        f"if {alive_cond}; then {kill_cmds}; sleep 0.2; fi"
+        f"{lock_cleanup}"
+    )
+    ssh_cmd = [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        f"ConnectTimeout={max(1, int(connect_timeout))}",
+        "-o",
+        "ServerAliveInterval=2",
+        "-o",
+        "ServerAliveCountMax=1",
+        "--",
+        clean_peer,
+        reap_script,
+    ]
+    try:
+        res = subprocess.run(
+            ssh_cmd,
+            capture_output=True,
+            timeout=max(2, int(total_timeout)),
+            check=False,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _reap_local_pattern(pattern: str, *, wait_sec: float = 5.0) -> None:
     """SIGTERM matching local workers and wait up to ``wait_sec`` (SIGKILL fallback) so Metal RAM frees."""
     with contextlib.suppress(OSError, subprocess.SubprocessError):
@@ -1552,38 +1809,18 @@ def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
 
         # CRITICAL-01: For native Rust `sanctum-mlx`, signal remote Rank 0 Coordinator FIRST
         # while local Rank 1 Worker is still alive on the TCP ring, so Rank 0 can send
-        # `CMD_SHUTDOWN` cleanly and never strand ~102 GiB wired Metal RAM on the peer.
-        # Escalate to `-KILL` after 3s if Rank 0 does not exit; bounded to 6s total so an
-        # unplugged cable never stalls local RAM recovery.
+        # `CMD_SHUTDOWN` cleanly and never strand ~103 GiB wired Metal RAM on the peer.
+        # Bounded to 12s (4s connect + 3s TERM wait + KILL) so TB5->Tailscale fallback
+        # completes cleanly without stalling local RAM recovery when the peer is offline.
+        remote_reaped = False
         if engine == ClusterEngine.SANCTUM_MLX.value and peer_host:
-            ssh_fast = [
-                "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=2",
-                "-o",
-                "ServerAliveInterval=2",
-                "-o",
-                "ServerAliveCountMax=1",
-                "--",
+            remote_reaped = reap_remote_tb5_workers(
                 peer_host,
-            ]
-            reap_remote_script = (
-                "pkill -TERM -f 'sanctum-mlx.*--layer-range' || true; "
-                "for _ in 1 2 3 4 5 6; do "
-                "pgrep -f 'sanctum-mlx.*--layer-range' >/dev/null || exit 0; "
-                "sleep 0.5; "
-                "done; "
-                "pkill -KILL -f 'sanctum-mlx.*--layer-range' || true"
+                engine=engine,
+                port=port,
+                connect_timeout=4,
+                total_timeout=12,
             )
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                subprocess.run(
-                    [*ssh_fast, reap_remote_script],
-                    capture_output=True,
-                    timeout=6,
-                    check=False,
-                )
 
         # Never signal PIDs recorded on a previous macOS boot (guards against PID reuse).
         if same_boot:
@@ -1607,61 +1844,40 @@ def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
         # 2. Release TB5 park lease and unconditionally unpark local services BEFORE
         #    best-effort remote SSH cleanup so cable-pull / MBP-offline never delays recovery.
         parked = list(state.get("parked_services") or [])
-        save_cluster_state(
-            {
-                "active": False,
-                "engine": engine,
-                "stopped_at": datetime.now(UTC).isoformat(),
-                "last_woken_services": [],
-            }
-        )
+        stopped_payload: dict[str, Any] = {
+            "active": False,
+            "engine": engine,
+            "stopped_at": datetime.now(UTC).isoformat(),
+            "last_woken_services": [],
+        }
+        if peer_host and engine == ClusterEngine.SANCTUM_MLX.value and not remote_reaped:
+            stopped_payload["pending_remote_reap"] = peer_host
+        save_cluster_state(stopped_payload)
         woken: list[str] = []
         if unpark_local and parked:
             woken = unpark_local_mlx_services(parked)
-            save_cluster_state(
-                {
-                    "active": False,
-                    "engine": engine,
-                    "stopped_at": datetime.now(UTC).isoformat(),
-                    "last_woken_services": woken,
-                }
-            )
+            stopped_payload["last_woken_services"] = woken
+            save_cluster_state(stopped_payload)
 
-        # 3. Best-effort bounded remote peer cleanup (8s hard cap per SSH call)
+        # 3. Best-effort bounded remote peer cleanup for oMLX / mlx-lm engines
         if peer_host and engine != ClusterEngine.SANCTUM_MLX.value:
-            ssh_base = [
-                "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=3",
-                "-o",
-                "ServerAliveInterval=2",
-                "-o",
-                "ServerAliveCountMax=1",
-                "--",
+            remote_reaped = reap_remote_tb5_workers(
                 peer_host,
-            ]
+                engine=engine,
+                port=port,
+                connect_timeout=4,
+                total_timeout=12,
+            )
             if engine == ClusterEngine.OMLX.value:
-                with contextlib.suppress(OSError, subprocess.SubprocessError):
-                    subprocess.run(
-                        [
-                            *ssh_base,
-                            "pkill -f 'omlx_tb5_runner\\.py' || true; "
-                            "pkill -f 'omlx\\.cluster\\.inference_worker' || true",
-                        ],
-                        capture_output=True,
-                        timeout=8,
-                        check=False,
-                    )
                 _restore_omlx_settings(peer_host, state)
-            else:
-                with contextlib.suppress(OSError, subprocess.SubprocessError):
-                    subprocess.run(
-                        [*ssh_base, f"pkill -f 'mlx_lm\\.server.*--port {port}' || true"],
-                        capture_output=True,
-                        timeout=8,
-                        check=False,
-                    )
+            if not remote_reaped:
+                stopped_payload["pending_remote_reap"] = peer_host
+                save_cluster_state(stopped_payload)
 
-        return {"ok": True, "engine": engine, "stopped_pid": pid if killed else None, "woken_services": woken}
+        return {
+            "ok": True,
+            "engine": engine,
+            "stopped_pid": pid if killed else None,
+            "woken_services": woken,
+            "remote_reaped": remote_reaped,
+        }

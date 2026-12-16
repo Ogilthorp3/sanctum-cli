@@ -46,6 +46,7 @@ from sanctum_cli.hive.tb5_cluster import (
     detect_active_heavy_builds,
     heartbeat_cluster_lease,
     load_cluster_state,
+    reap_remote_tb5_workers,
     stop_tb5_cluster,
     validate_tb5_peer_host,
 )
@@ -163,6 +164,7 @@ class PreflightResult:
     avail_gib: float = 0.0
     compressed_gib: float = 0.0
     busy_proc: str | None = None
+    orphan_tb5_procs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -456,6 +458,7 @@ def parse_mbp_preflight(
     avail_gib = round((avail_pages * page_size) / gib, 2)
 
     busy_proc: str | None = None
+    orphan_procs: list[str] = []
     for line in ps_text.splitlines():
         stripped = line.strip()
         if not stripped:
@@ -463,15 +466,18 @@ def parse_mbp_preflight(
         if (
             "omlx_tb5_runner" in stripped
             or "omlx.cluster.inference_worker" in stripped
+            or "sanctum_mlx_peer_guard" in stripped
             or ("sanctum-mlx" in stripped and "--layer-range" in stripped)
         ):
+            orphan_procs.append(stripped[:120])
             continue
-        for pat in busy_patterns:
-            if pat in stripped:
-                busy_proc = f"{pat} ({stripped[:80]})"
-                break
-        if busy_proc is not None:
-            break
+        if busy_proc is None:
+            for pat in busy_patterns:
+                if pat in stripped:
+                    busy_proc = f"{pat} ({stripped[:80]})"
+                    break
+
+    orphans = tuple(orphan_procs)
 
     if not ac_power:
         return PreflightResult(
@@ -482,6 +488,7 @@ def parse_mbp_preflight(
             wired_gib=wired_gib,
             avail_gib=avail_gib,
             compressed_gib=compressed_gib,
+            orphan_tb5_procs=orphans,
         )
     if not awake:
         return PreflightResult(
@@ -492,6 +499,7 @@ def parse_mbp_preflight(
             wired_gib=wired_gib,
             avail_gib=avail_gib,
             compressed_gib=compressed_gib,
+            orphan_tb5_procs=orphans,
         )
     if busy_proc is not None:
         return PreflightResult(
@@ -503,6 +511,7 @@ def parse_mbp_preflight(
             avail_gib=avail_gib,
             compressed_gib=compressed_gib,
             busy_proc=busy_proc,
+            orphan_tb5_procs=orphans,
         )
     if wired_gib > max_wired_gib:
         return PreflightResult(
@@ -513,6 +522,7 @@ def parse_mbp_preflight(
             wired_gib=wired_gib,
             avail_gib=avail_gib,
             compressed_gib=compressed_gib,
+            orphan_tb5_procs=orphans,
         )
     if compressed_gib > max_compressed_gib:
         return PreflightResult(
@@ -523,6 +533,7 @@ def parse_mbp_preflight(
             wired_gib=wired_gib,
             avail_gib=avail_gib,
             compressed_gib=compressed_gib,
+            orphan_tb5_procs=orphans,
         )
     if avail_gib < min_avail_gib:
         return PreflightResult(
@@ -533,6 +544,7 @@ def parse_mbp_preflight(
             wired_gib=wired_gib,
             avail_gib=avail_gib,
             compressed_gib=compressed_gib,
+            orphan_tb5_procs=orphans,
         )
     return PreflightResult(
         ok=True,
@@ -542,6 +554,7 @@ def parse_mbp_preflight(
         wired_gib=wired_gib,
         avail_gib=avail_gib,
         compressed_gib=compressed_gib,
+        orphan_tb5_procs=orphans,
     )
 
 
@@ -769,6 +782,7 @@ class AutoDockController:
         detect_local_builds_fn: Callable[[], list[str]] | None = None,
         start_cluster_fn: Callable[[], tuple[bool, str]] | None = None,
         stop_cluster_fn: Callable[[], dict[str, Any]] | None = None,
+        reap_orphan_peer_fn: Callable[[], bool] | None = None,
         heartbeat_fn: Callable[[], bool] | None = None,
         load_state_fn: Callable[[], dict[str, Any]] | None = None,
         save_state_fn: Callable[[dict[str, Any]], Any] | None = None,
@@ -804,6 +818,9 @@ class AutoDockController:
             lambda: _default_start_cluster(self.peer_host, self.port, stop_check=stop_check_fn)
         )
         self._stop_cluster = stop_cluster_fn or (lambda: stop_tb5_cluster(unpark_local=True))
+        self._reap_orphan_peer = reap_orphan_peer_fn or (
+            lambda: reap_remote_tb5_workers(self.peer_host, engine="all", port=self.port)
+        )
         self._heartbeat = heartbeat_fn or heartbeat_cluster_lease
         self._uses_default_store = load_state_fn is None and save_state_fn is None
         self._load_state = load_state_fn or load_autodock_state
@@ -1051,6 +1068,32 @@ class AutoDockController:
             )
 
         pre = self._probe_preflight()
+        if pre.orphan_tb5_procs:
+            # Self-heal stranded peer TB5 workers while local cluster state is inactive
+            # (otherwise a leaked 103 GiB worker fails preflight with mbp_compressed_high forever).
+            # Re-check disk cluster state first so we never collide with a concurrent manual `tb5 up`.
+            fresh_cstate = self._load_cluster()
+            if not fresh_cstate.get("active"):
+                reaped_ok = self._reap_orphan_peer()
+                state["consecutive_ready"] = 0
+                state["phase"] = "waiting_preflight"
+                state["last_event"] = "reaped_orphan" if reaped_ok else "orphan_reap_failed"
+                state["last_reason"] = (
+                    f"orphan_tb5_reaped:{len(pre.orphan_tb5_procs)}"
+                    if reaped_ok
+                    else f"orphan_tb5_reap_failed:{len(pre.orphan_tb5_procs)}"
+                )
+                self._last_defer_reason = state["last_reason"]
+                if reaped_ok:
+                    self._preflight_defer_until_mono = 0.0
+                elif self.preflight_backoff_sec > 0.0:
+                    self._preflight_defer_until_mono = mono + self.preflight_backoff_sec
+                self._commit_state(orig, state)
+                return StepDecision(
+                    action="reaped_orphan" if reaped_ok else "defer",
+                    phase="waiting_preflight",
+                    reason=state["last_reason"],
+                )
         if not pre.ok:
             state["consecutive_ready"] = 0
             state["phase"] = "waiting_preflight"
@@ -1175,7 +1218,7 @@ def run_autodock_loop(
 
             reason_prefix = dec.reason.split(":", 1)[0]
             sig = (dec.phase, reason_prefix)
-            if sig != last_sig or dec.action in ("started", "stopped", "start_failed"):
+            if sig != last_sig or dec.action in ("started", "stopped", "start_failed", "reaped_orphan"):
                 _log_line(f"action={dec.action} phase={dec.phase} reason={dec.reason}")
                 last_sig = sig
 

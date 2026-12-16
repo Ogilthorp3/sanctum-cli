@@ -91,11 +91,13 @@ def test_parse_mbp_preflight_ready_and_guards() -> None:
     # Our own omlx_tb5_runner and sanctum-mlx --layer-range workers are ignored
     own = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\npython3 /Users/operator/.sanctum/run/tb5/omlx_tb5_runner.py\n")
     assert own.ok is True
+    assert len(own.orphan_tb5_procs) == 1
     own_rust = parse_mbp_preflight(
         SAMPLE_IDLE_MBP
         + "\n/Users/operator/.sanctum/bin/sanctum-mlx --model /Users/operator/.omlx/models/GLM-5.3-Flash-oQ3e-mtp --layer-range 14..45\n"
     )
     assert own_rust.ok is True
+    assert len(own_rust.orphan_tb5_procs) == 1
 
     # High wired RAM (>22 GiB) blocks auto-dock
     heavy_ram = parse_mbp_preflight(SAMPLE_IDLE_MBP.replace("276808.", "1800000."))
@@ -650,3 +652,118 @@ def test_boot_id_prevents_pid_reuse_and_honors_boot_ready_contract(
     ctrl._start_cluster = lambda: (starts.append(1) or True, "ok")  # type: ignore[method-assign]
     d3 = ctrl.step(now_mono=20.0, now_epoch=5010.0)
     assert d3.action == "started" and len(starts) == 1
+
+
+def test_autodock_self_heals_stranded_tb5_orphan_blocking_preflight_ram(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces the Dec 8-16 orphan deadlock: stranded sanctum-mlx pins 70 GiB compressed RAM."""
+    monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
+
+    # Stranded orphan causes compressed RAM = 70.3 GiB (>16 GiB) while local cluster is inactive
+    stranded_ps = (
+        SAMPLE_IDLE_MBP.replace(
+            "Pages occupied by compressor:                      0.",
+            "Pages occupied by compressor:                4607180.",
+        )
+        + "\n/Users/operator/.sanctum/bin/sanctum-mlx --model /Users/operator/.omlx/models/GLM-5.3-Flash-oQ3e-mtp --layer-range 14..45\n"
+    )
+    parsed = parse_mbp_preflight(stranded_ps)
+    assert parsed.ok is False
+    assert parsed.reason.startswith("mbp_compressed_high:")
+    assert len(parsed.orphan_tb5_procs) == 1
+
+    orphan_alive = {"flag": True}
+    reaps: list[int] = []
+    starts: list[int] = []
+
+    def _preflight() -> PreflightResult:
+        if orphan_alive["flag"]:
+            return parsed
+        return parse_mbp_preflight(SAMPLE_IDLE_MBP)
+
+    def _reap() -> bool:
+        reaps.append(1)
+        orphan_alive["flag"] = False
+        return True
+
+    ctrl = AutoDockController(
+        debounce_ticks=1,
+        preflight_backoff_sec=30.0,
+        probe_bridge_fn=lambda: (True, True),
+        probe_preflight_fn=_preflight,
+        load_cluster_fn=lambda: {"active": False},
+        detect_local_builds_fn=lambda: [],
+        reap_orphan_peer_fn=_reap,
+        start_cluster_fn=lambda: (starts.append(1) or True, "ok"),
+        boot_ready_fn=lambda: True,
+    )
+
+    # Tick 1: sees stranded orphan despite mbp_compressed_high, reaps it, clears backoff
+    d1 = ctrl.step(now_mono=100.0, now_epoch=1000.0)
+    assert d1.action == "reaped_orphan"
+    assert d1.reason == "orphan_tb5_reaped:1"
+    assert len(reaps) == 1
+    assert len(starts) == 0
+
+    # Tick 2 (5s later, well inside 30s backoff window): backoff was cleared, RAM is now free -> boots cleanly!
+    d2 = ctrl.step(now_mono=105.0, now_epoch=1005.0)
+    assert d2.action == "started"
+    assert len(starts) == 1
+
+
+def test_autodock_skips_orphan_reap_when_concurrent_cluster_active_and_backs_off_on_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
+
+    orphan_pre = PreflightResult(
+        ok=False,
+        reason="mbp_compressed_high:70.0GiB>16GiB",
+        ac_power=True,
+        awake=True,
+        compressed_gib=70.0,
+        orphan_tb5_procs=("/Users/operator/.sanctum/bin/sanctum-mlx --layer-range 14..45",),
+    )
+
+    # Case 1: Concurrent manual `tb5 up` flips cluster active between initial load and preflight -> must NOT reap
+    load_calls = {"n": 0}
+    reaps: list[int] = []
+
+    def _racy_load() -> dict[str, object]:
+        load_calls["n"] += 1
+        return {"active": load_calls["n"] >= 2}
+
+    ctrl_race = AutoDockController(
+        debounce_ticks=1,
+        probe_bridge_fn=lambda: (True, True),
+        probe_preflight_fn=lambda: orphan_pre,
+        load_cluster_fn=_racy_load,
+        detect_local_builds_fn=lambda: [],
+        reap_orphan_peer_fn=lambda: (reaps.append(1) or True),
+        boot_ready_fn=lambda: True,
+    )
+    d_race = ctrl_race.step(now_mono=10.0, now_epoch=1000.0)
+    assert len(reaps) == 0
+    assert d_race.action == "defer"
+    assert d_race.reason.startswith("mbp_compressed_high:")
+
+    # Case 2: Reap fails (e.g. peer SSH glitch) -> defers with backoff instead of spinning
+    fail_reaps: list[int] = []
+    ctrl_fail = AutoDockController(
+        debounce_ticks=1,
+        preflight_backoff_sec=30.0,
+        probe_bridge_fn=lambda: (True, True),
+        probe_preflight_fn=lambda: orphan_pre,
+        load_cluster_fn=lambda: {"active": False},
+        detect_local_builds_fn=lambda: [],
+        reap_orphan_peer_fn=lambda: (fail_reaps.append(1) and False),
+        boot_ready_fn=lambda: True,
+    )
+    d_f1 = ctrl_fail.step(now_mono=100.0, now_epoch=1000.0)
+    assert d_f1.action == "defer" and d_f1.reason == "orphan_tb5_reap_failed:1"
+    assert len(fail_reaps) == 1
+    # Next tick 5s later honors 30s backoff (does not hammer SSH)
+    d_f2 = ctrl_fail.step(now_mono=105.0, now_epoch=1005.0)
+    assert d_f2.action == "defer" and d_f2.reason == "orphan_tb5_reap_failed:1"
+    assert len(fail_reaps) == 1
