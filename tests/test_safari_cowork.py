@@ -394,3 +394,36 @@ def test_cli_screens_and_status_json(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     st_data = json.loads(r_status.output)
     assert st_data["pinned"] is False
     assert st_data["local_node"] == "mbp"
+
+
+def test_remote_driver_uses_controlpath_none_and_base64_shell_safe_cmd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    class _FakeProc:
+        returncode = 0
+        stdout = '{"ok": true, "window": 1, "tab": 2, "result": "2"}\n'
+        stderr = ""
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> _FakeProc:
+        captured["cmd"] = cmd
+        captured["input"] = kwargs.get("input")
+        return _FakeProc()
+
+    monkeypatch.setattr(safari_cowork.subprocess, "run", fake_run)
+    res = safari_cowork.run_safari_driver(
+        is_local=False,
+        ssh_host="operator@hub",
+        op="js",
+        payload={"expr": "document.querySelector('a[href=\"foo\"]').textContent", "window": 1, "tab": 2},
+    )
+    assert res["result"] == "2"
+    cmd = captured["cmd"]
+    assert "ControlPath=none" in cmd
+    assert "ControlMaster=no" in cmd
+    # Remote command string must contain zero newlines and keep JS strictly on stdin
+    assert "\n" not in cmd[-1]
+    assert "base64.b64decode" in cmd[-1]
+    assert "document.querySelector" not in cmd[-1]
+    assert "document.querySelector" in str(captured["input"])

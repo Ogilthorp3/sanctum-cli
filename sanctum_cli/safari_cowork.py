@@ -16,6 +16,7 @@ Co-location safety invariant:
 
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 import hashlib
 import ipaddress
@@ -812,6 +813,8 @@ def _ssh_base_cmd(ssh_host: str, *, connect_timeout: int = 3) -> list[str]:
         "-o",
         "ControlMaster=no",
         "-o",
+        "ControlPath=none",
+        "-o",
         "StrictHostKeyChecking=accept-new",
         ssh_host,
     ]
@@ -1134,8 +1137,11 @@ def run_safari_driver(
     else:
         if not ssh_host or not SSH_HOST_RE.match(ssh_host):
             raise UserError(f"Invalid SSH target {ssh_host!r}.")
-        # Embed script via python3 -c on remote, feed JSON payload on stdin (zero quoting risk)
-        cmd = [*_ssh_base_cmd(ssh_host, connect_timeout=3), "python3", "-c", _SAFARI_DRIVER_SCRIPT]
+        # Base64-encode the driver so remote login shell (zsh/bash) sees only [A-Za-z0-9+/=],
+        # while the JSON request payload (URL / JS) still flows cleanly over stdin.
+        script_b64 = base64.b64encode(_SAFARI_DRIVER_SCRIPT.encode("utf-8")).decode("ascii")
+        remote_cmd = f"python3 -c 'import base64,sys;exec(base64.b64decode(sys.argv[1]))' {script_b64}"
+        cmd = [*_ssh_base_cmd(ssh_host, connect_timeout=3), remote_cmd]
         stdin_text = encoded_req
 
     try:
