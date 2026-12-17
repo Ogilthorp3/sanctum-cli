@@ -334,3 +334,64 @@ def test_cli_templates_create_list_verify_pilot_and_revoke(pact_env: Path) -> No
     assert pilot["pacts_created"] == 1
     assert pilot["pacts_fired"] == 1
     assert pilot["pacts_revoked"] == 1
+
+
+@respx.mock
+def test_direct_firewalla_bridge_mac_slow_lane_and_self_mac_guard(
+    pact_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(pact_engine.ENV_FIREWALLA_BRIDGE_URL, "http://127.0.0.1:1984")
+    monkeypatch.setenv(pact_engine.ENV_FIREWALLA_BRIDGE_TOKEN, "test-bridge-token")
+    monkeypatch.setattr(pact_engine, "_local_interface_macs", lambda: frozenset({"AA:BB:CC:DD:EE:01"}))
+
+    # Self-host MAC must be refused before creation
+    with pytest.raises(UserError, match="own network interface"):
+        pact_engine.create_pact(
+            pact_id="self-lockout",
+            title="Host MAC Refused",
+            actuator_kind="network_slow_lane",
+            duration_minutes=60,
+            target="mac:AA:BB:CC:DD:EE:01",
+            signed=True,
+        )
+
+    pact_engine.create_pact(
+        pact_id="phone-slow-lane",
+        title="Adult Phone Slow Lane",
+        actuator_kind="network_slow_lane",
+        duration_minutes=60,
+        mbit=1.0,
+        target="mac:AA:BB:CC:DD:EE:99",
+        signed=True,
+    )
+    throttle_route = respx.post("http://127.0.0.1:1984/host/AA:BB:CC:DD:EE:99/throttle").mock(
+        return_value=httpx.Response(200, json={"success": True})
+    )
+    unthrottle_route = respx.post("http://127.0.0.1:1984/host/AA:BB:CC:DD:EE:99/unthrottle").mock(
+        return_value=httpx.Response(200, json={"success": True})
+    )
+
+    out = pact_engine.fire_pact("phone-slow-lane", dry_run=False)
+    assert out["verdict"] == "ALLOW"
+    assert throttle_route.called
+    body = json.loads(throttle_route.calls.last.request.content)
+    assert body["mbit"] == 1.0
+    assert body["expire"] > 0
+
+    _paused, restore = pact_engine.pause_pact("phone-slow-lane", minutes=30, dry_run=False)
+    assert restore["restored"] is True
+    assert unthrottle_route.called
+
+
+def test_ha_url_auto_discovers_endpoints_json(
+    pact_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(pact_engine.ENV_HA_URL, raising=False)
+    fake_home = tmp_path / "home"
+    (fake_home / ".sanctum").mkdir(parents=True, exist_ok=True)
+    (fake_home / ".sanctum" / "endpoints.json").write_text(
+        json.dumps({"services": {"ha_internal": {"url": "http://192.168.1.50:8123"}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("pathlib.Path.home", classmethod(lambda cls: fake_home))
+    assert pact_engine._ha_url() == "http://192.168.1.50:8123"

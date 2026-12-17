@@ -63,13 +63,17 @@ ENV_PACTS_DIR = "SANCTUM_PACTS_DIR"
 ENV_LAW_KERNEL = "SANCTUM_LAW_KERNEL"
 ENV_SCREEN_TIME_URL = "SANCTUM_SCREEN_TIME_URL"
 ENV_SCREEN_TIME_TOKEN = "SANCTUM_SCREEN_TIME_TOKEN"
+ENV_FIREWALLA_BRIDGE_URL = "FIREWALLA_BRIDGE_URL"
+ENV_FIREWALLA_BRIDGE_TOKEN = "FIREWALLA_BRIDGE_TOKEN"
 ENV_HA_URL = "HA_GREEN_URL"
 ENV_HA_TOKEN = "HA_GREEN_TOKEN"
 
 _DEFAULT_SCREEN_TIME_URL = "http://127.0.0.1:4077"
+_DEFAULT_FIREWALLA_BRIDGE_URL = "http://127.0.0.1:1984"
 _DEFAULT_HA_URL = "http://homeassistant.local:8123"
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
 _ENTITY_RE = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
+_MAC_RE = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 
 
 @dataclass(frozen=True)
@@ -543,7 +547,15 @@ def create_pact(
         )
     if actuator_kind == "network_slow_lane":
         if not target.strip():
-            raise UserError("network_slow_lane requires --target <screen-time-target>.")
+            raise UserError(
+                "network_slow_lane requires --target <mac:XX:XX:XX:XX:XX:XX or screen-time-target>."
+            )
+        mac_addr = _parse_mac_target(target)
+        if mac_addr is not None and mac_addr in _local_interface_macs():
+            raise UserError(
+                f"Refusing to throttle this host's own network interface ({mac_addr}).",
+                fix="Target a personal phone or tablet MAC instead of the Sanctum host.",
+            )
         if not SLOWLANE_MBIT_MIN <= mbit <= SLOWLANE_MBIT_MAX:
             raise UserError(
                 f"mbit must be {SLOWLANE_MBIT_MIN}..{SLOWLANE_MBIT_MAX} (got {mbit})."
@@ -603,6 +615,48 @@ def create_pact(
     return pact, verdict
 
 
+def _parse_mac_target(target: str) -> str | None:
+    """Return uppercased MAC when target is 'mac:AA:BB:CC:DD:EE:FF', else None."""
+    raw = target.strip()
+    if not raw.lower().startswith("mac:"):
+        return None
+    mac = raw[4:].strip().upper()
+    if not _MAC_RE.match(mac):
+        raise UserError(
+            f"Invalid MAC target {target!r}.",
+            fix="Use format mac:AA:BB:CC:DD:EE:FF.",
+        )
+    return mac
+
+
+def _local_interface_macs() -> frozenset[str]:
+    """Return this host's own MAC addresses so an adult pact can never self-lockout the host."""
+    found: set[str] = set()
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        out = subprocess.check_output(["ifconfig"], text=True, timeout=3)
+        for m in re.finditer(r"\bether\s+([0-9a-fA-F:]{17})\b", out):
+            found.add(m.group(1).upper())
+    return frozenset(found)
+
+
+def _firewalla_bridge_url() -> str:
+    url = os.environ.get(ENV_FIREWALLA_BRIDGE_URL, "").strip() or _DEFAULT_FIREWALLA_BRIDGE_URL
+    _validate_local_endpoint(url, "Firewalla Bridge")
+    return url.rstrip("/")
+
+
+def _firewalla_bridge_headers() -> dict[str, str]:
+    token = os.environ.get(ENV_FIREWALLA_BRIDGE_TOKEN, "").strip()
+    if not token:
+        token_path = Path.home() / ".sanctum" / "secrets" / "firewalla-bridge-token"
+        if token_path.is_file():
+            token = token_path.read_text(encoding="utf-8").strip()
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
 def _screen_time_url() -> str:
     url = os.environ.get(ENV_SCREEN_TIME_URL, "").strip() or _DEFAULT_SCREEN_TIME_URL
     _validate_local_endpoint(url, "screen-time")
@@ -622,7 +676,19 @@ def _screen_time_headers() -> dict[str, str]:
 
 
 def _ha_url() -> str:
-    url = os.environ.get(ENV_HA_URL, "").strip() or _DEFAULT_HA_URL
+    url = os.environ.get(ENV_HA_URL, "").strip()
+    if not url:
+        ep_path = Path.home() / ".sanctum" / "endpoints.json"
+        if ep_path.is_file():
+            with contextlib.suppress(OSError, json.JSONDecodeError, AttributeError):
+                ep = json.loads(ep_path.read_text(encoding="utf-8"))
+                svcs = ep.get("services") or {}
+                for key in ("ha_internal", "ha"):
+                    cand = (svcs.get(key) or {}).get("url")
+                    if isinstance(cand, str) and cand.strip():
+                        url = cand.strip()
+                        break
+    url = url or _DEFAULT_HA_URL
     _validate_local_endpoint(url, "Home Assistant")
     return url.rstrip("/")
 
@@ -644,6 +710,14 @@ def _ha_headers() -> dict[str, str]:
 def restore_pact_baseline(pact: UlyssesPact, *, dry_run: bool = False) -> dict[str, Any]:
     """Immediately restore an actuator to its clean baseline (Art. IV s5 / Art. IX s5)."""
     if pact.actuator_kind == "network_slow_lane":
+        mac_addr = _parse_mac_target(pact.target)
+        if mac_addr is not None:
+            url = f"{_firewalla_bridge_url()}/host/{mac_addr}/unthrottle"
+            if dry_run:
+                return {"restored": True, "dry_run": True, "method": "POST", "url": url}
+            resp = httpx.post(url, headers=_firewalla_bridge_headers(), json={}, timeout=10.0)
+            resp.raise_for_status()
+            return {"restored": True, "status_code": resp.status_code, "url": url}
         url = f"{_screen_time_url()}/screen/slowlane/{pact.target}"
         if dry_run:
             return {"restored": True, "dry_run": True, "method": "DELETE", "url": url}
@@ -698,19 +772,34 @@ def fire_pact(
 
     now_iso = datetime.now(UTC).isoformat()
     result: dict[str, Any]
+    body: dict[str, Any]
     if pact.actuator_kind == "network_slow_lane":
-        url = f"{_screen_time_url()}/screen/slowlane"
-        body = {
-            "target": pact.target,
-            "mbit": pact.mbit,
-            "duration_minutes": pact.duration_minutes,
-        }
-        if dry_run:
-            result = {"fired": False, "dry_run": True, "method": "POST", "url": url, "body": body}
+        mac_addr = _parse_mac_target(pact.target)
+        if mac_addr is not None:
+            if mac_addr in _local_interface_macs():
+                raise LocalError(f"Refusing to throttle this host's own MAC ({mac_addr}).")
+            expire_ts = int(time.time()) + pact.duration_minutes * 60
+            url = f"{_firewalla_bridge_url()}/host/{mac_addr}/throttle"
+            body = {"mbit": pact.mbit, "expire": expire_ts}
+            if dry_run:
+                result = {"fired": False, "dry_run": True, "method": "POST", "url": url, "body": body}
+            else:
+                resp = httpx.post(url, headers=_firewalla_bridge_headers(), json=body, timeout=10.0)
+                resp.raise_for_status()
+                result = {"fired": True, "status_code": resp.status_code, "response": resp.json()}
         else:
-            resp = httpx.post(url, headers=_screen_time_headers(), json=body, timeout=10.0)
-            resp.raise_for_status()
-            result = {"fired": True, "status_code": resp.status_code, "response": resp.json()}
+            url = f"{_screen_time_url()}/screen/slowlane"
+            body = {
+                "target": pact.target,
+                "mbit": pact.mbit,
+                "duration_minutes": pact.duration_minutes,
+            }
+            if dry_run:
+                result = {"fired": False, "dry_run": True, "method": "POST", "url": url, "body": body}
+            else:
+                resp = httpx.post(url, headers=_screen_time_headers(), json=body, timeout=10.0)
+                resp.raise_for_status()
+                result = {"fired": True, "status_code": resp.status_code, "response": resp.json()}
     elif pact.actuator_kind == "ha_light_chime":
         validate_ha_entity(pact.ha_entity_id)
         domain = pact.ha_entity_id.split(".", 1)[0]
