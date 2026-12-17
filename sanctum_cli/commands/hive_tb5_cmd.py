@@ -41,6 +41,9 @@ from sanctum_cli.hive.tb5_autodock import (
 )
 from sanctum_cli.hive.tb5_cluster import (
     DEFAULT_CLUSTER_PORT,
+    DEFAULT_DS4_CTX,
+    DEFAULT_DS4_MODEL,
+    DEFAULT_DS4_VISION_MODEL,
     DEFAULT_OMLX_MODEL,
     DEFAULT_TB5_PEER_HOST,
     DEFAULT_TB5_PEER_IP,
@@ -59,6 +62,7 @@ from sanctum_cli.hive.tb5_cluster import (
     plan_cluster_sharding,
     plan_sanctum_mlx_pipeline,
     probe_tb5_tcp,
+    resolve_ds4_server_bin,
     resolve_omlx_python,
     resolve_sanctum_mlx_bin,
     run_live_tb5_bench,
@@ -381,23 +385,43 @@ def _ensure_temp_omlx_settings(peer_host: str, tier: str) -> list[str]:
     return managed
 
 
-@tb5_app.command("up", help="Start a 2-Mac Thunderbolt 5 distributed model server (with safe Yoda RAM handoff).")
+@tb5_app.command("up", help="Start the Thunderbolt 5 Sovereign Oracle (:31337) in tandem (ds4) or 2-Mac distributed mode.")
 def tb5_up(
     model: Annotated[
         str | None,
-        typer.Option("--model", help="HuggingFace model ID or local path (defaults to GLM-5.3-Flash for sanctum-mlx/omlx)."),
+        typer.Option("--model", help="GGUF/HF model path (defaults to DeepSeek-V4.1-Flash-1214 Q2 for ds4, GLM-5.3-Flash for sanctum-mlx/omlx)."),
     ] = None,
     engine: Annotated[
         ClusterEngine | None,
         typer.Option(
             "--engine",
-            help="Runtime engine: sanctum-mlx (native Rust unequal pipeline + Lightning MTP), omlx (Python rollback), or mlx-lm.",
+            help="Runtime engine: ds4 (single-peer MBP tandem, zero hub RAM/parking), sanctum-mlx (2-Mac Rust GLM-5.3), omlx, or mlx-lm.",
         ),
     ] = None,
     peer: Annotated[str, typer.Option("--peer", help="SSH host alias of TB5 peer Mac.")] = DEFAULT_TB5_PEER_HOST,
     mode: Annotated[ClusterMode | None, typer.Option("--mode", help="pipeline (full 192 GB) or tensor.")] = None,
     backend: Annotated[ClusterBackend | None, typer.Option("--backend", help="ring or jaccl.")] = None,
     port: Annotated[int, typer.Option("--port", help="Local OpenAI server port.")] = DEFAULT_CLUSTER_PORT,
+    ctx: Annotated[
+        int,
+        typer.Option("--ctx", help="Context window tokens (--engine ds4)."),
+    ] = DEFAULT_DS4_CTX,
+    ssd_streaming: Annotated[
+        bool,
+        typer.Option("--ssd-streaming/--no-ssd-streaming", help="Enable bounded SSD expert streaming (--engine ds4)."),
+    ] = True,
+    vision: Annotated[
+        str | None,
+        typer.Option("--vision", help="Optional vision encoder GGUF path (--engine ds4; auto-uses 1214 Vision if present)."),
+    ] = None,
+    steering_file: Annotated[
+        str | None,
+        typer.Option("--steering-file", help="Optional directional steering .f32 file (--engine ds4)."),
+    ] = None,
+    steering_ffn: Annotated[
+        float,
+        typer.Option("--steering-ffn", help="FFN steering weight when --steering-file is set (--engine ds4)."),
+    ] = 0.65,
     mtp: Annotated[
         bool,
         typer.Option("--mtp/--no-mtp", help="Enable Lightning MTP speculative decoding (--engine sanctum-mlx/omlx)."),
@@ -411,9 +435,9 @@ def tb5_up(
         typer.Option("--memory-guard-tier", help="oMLX memory guard tier (balanced or aggressive)."),
     ] = "aggressive",
     park_local_mlx: Annotated[
-        bool,
-        typer.Option("--park-local-mlx/--keep-local-mlx", help="Park local MLX LLM daemons replaced by :31337."),
-    ] = True,
+        bool | None,
+        typer.Option("--park-local-mlx/--keep-local-mlx", help="Park local hub MLX daemons (defaults to off for ds4 tandem, on for 2-Mac engines)."),
+    ] = None,
     park_all: Annotated[
         bool,
         typer.Option("--park-all", help="Batch isolation mode: also park TTS, Laya, and GitHub Actions runners."),
@@ -431,15 +455,21 @@ def tb5_up(
 ) -> None:
     peer = _require_valid_peer(peer)
     if engine is None:
-        if model is None or "GLM-5.3" in model or "glm5" in model.lower():
+        if model is None or model.endswith(".gguf") or "deepseek-v4.1" in model.lower():
+            engine = ClusterEngine.DS4
+        elif "GLM-5.3" in model or "glm5" in model.lower():
             engine = ClusterEngine.SANCTUM_MLX
         else:
             engine = ClusterEngine.MLX_LM
-    resolved_model = model or (
-        DEFAULT_OMLX_MODEL if engine in (ClusterEngine.SANCTUM_MLX, ClusterEngine.OMLX) else None
-    )
+    effective_park_local = (engine != ClusterEngine.DS4) if park_local_mlx is None else park_local_mlx
+    if engine == ClusterEngine.DS4:
+        resolved_model: str | None = model or DEFAULT_DS4_MODEL
+    elif engine in (ClusterEngine.SANCTUM_MLX, ClusterEngine.OMLX):
+        resolved_model = model or DEFAULT_OMLX_MODEL
+    else:
+        resolved_model = model
     if not resolved_model:
-        console.print("[red]--model is required for --engine mlx-lm (or pass --engine sanctum-mlx for default GLM-5.3-Flash).[/]")
+        console.print("[red]--model is required for --engine mlx-lm (or pass --engine ds4 / sanctum-mlx).[/]")
         raise typer.Exit(code=int(ExitCode.USER_ERROR))
 
     if not dry_run:
@@ -452,7 +482,7 @@ def tb5_up(
                 f"Run `sanctum hive tb5 down` first.[/]"
             )
             raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
-        if not ignore_ci:
+        if not ignore_ci and engine != ClusterEngine.DS4:
             hits = detect_active_heavy_builds()
             if hits:
                 if not json_output:
@@ -482,6 +512,25 @@ def tb5_up(
     state_dir = Path.home() / ".sanctum" / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
 
+    if engine == ClusterEngine.DS4:
+        _run_ds4_up(
+            model=resolved_model,
+            peer=peer,
+            nodes=nodes,
+            plan=plan,
+            port=port,
+            ctx=ctx,
+            ssd_streaming=ssd_streaming,
+            vision=vision,
+            steering_file=steering_file,
+            steering_ffn=steering_ffn,
+            park_local_mlx=effective_park_local,
+            park_all=park_all,
+            dry_run=dry_run,
+            json_output=json_output,
+        )
+        return
+
     if engine == ClusterEngine.SANCTUM_MLX:
         _run_sanctum_mlx_up(
             model=resolved_model,
@@ -491,7 +540,7 @@ def tb5_up(
             port=port,
             mtp=mtp,
             mtp_depth=mtp_depth,
-            park_local_mlx=park_local_mlx,
+            park_local_mlx=effective_park_local,
             park_all=park_all,
             dry_run=dry_run,
             json_output=json_output,
@@ -508,12 +557,14 @@ def tb5_up(
             mtp=mtp,
             mtp_depth=mtp_depth,
             memory_guard_tier=memory_guard_tier,
-            park_local_mlx=park_local_mlx,
+            park_local_mlx=effective_park_local,
             park_all=park_all,
             dry_run=dry_run,
             json_output=json_output,
         )
         return
+
+    park_local_mlx = effective_park_local
 
     hostfile = build_mlx_hostfile(nodes)
     uv_bin = Path.home() / ".local" / "share" / "uv" / "tools" / "mlx-lm" / "bin"
@@ -688,6 +739,397 @@ def _remote_safe_model_expr(model: str) -> str:
     if model == "~":
         return '"$HOME"'
     return shlex.quote(model)
+
+
+def _direct_tb5_ssh_opts(ssh_target: str, tb5_ip: str) -> list[str]:
+    """Return SSH overrides anchoring a loopback tunnel directly to the 80 Gb/s TB5 ``10.0.5.x`` IP."""
+    if not tb5_ip or tb5_ip.startswith("127."):
+        return []
+    res_g = subprocess.run(
+        ["ssh", "-G", "--", ssh_target],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res_g.returncode != 0:
+        return []
+    ssh_host = ""
+    for raw_line in res_g.stdout.splitlines():
+        if raw_line.startswith("hostname "):
+            ssh_host = raw_line.split(" ", 1)[1].strip()
+            break
+    if not ssh_host:
+        return []
+    return [
+        "-o",
+        "ProxyCommand=none",
+        "-o",
+        f"HostName={tb5_ip}",
+        "-o",
+        f"HostKeyAlias={ssh_host}",
+    ]
+
+
+def _run_ds4_up(
+    *,
+    model: str,
+    peer: str,
+    nodes: list[Any],
+    plan: Any,
+    port: int,
+    ctx: int,
+    ssd_streaming: bool,
+    vision: str | None,
+    steering_file: str | None,
+    steering_ffn: float,
+    park_local_mlx: bool,
+    park_all: bool = False,
+    dry_run: bool = False,
+    json_output: bool = False,
+) -> None:
+    """Launch DwarfStar ``ds4-server`` solely on the largest-RAM TB5 peer in tandem mode.
+
+    Uses zero hub RAM so local ``:1337`` (Arete/Cilghal) and ``:3301`` (Qui-Gon/Forge) stay
+    live 24/7 while ``:31337`` serves DeepSeek-V4.1-Flash-1214 over a loopback-only TB5 SSH tunnel.
+    """
+    if port < 1024 or port > 65535:
+        console.print(f"[red]Invalid --port {port} (expected 1024..65535).[/]")
+        raise typer.Exit(code=int(ExitCode.USER_ERROR))
+    clean_ctx = max(4096, int(ctx))
+
+    coordinator, _ordered = pick_omlx_coordinator(nodes)
+    local_bin = resolve_ds4_server_bin(None)
+    peer_bin = resolve_ds4_server_bin(peer)
+    remote_guard_expr = '"$HOME"/.sanctum/run/tb5/sanctum_mlx_peer_guard.sh'
+    local_model = str(Path(model).expanduser())
+    remote_model_expr = _remote_safe_model_expr(model)
+    vision_candidate = vision if vision is not None else DEFAULT_DS4_VISION_MODEL
+    coord_target = "127.0.0.1" if coordinator.is_local else validate_tb5_peer_host(coordinator.ssh_target)
+
+    ssh_keepalive = [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=4",
+        "--",
+    ]
+
+    if coordinator.is_local:
+        server_cmd = [
+            local_bin,
+            "-m",
+            local_model,
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--ctx",
+            str(clean_ctx),
+            "--kv-disk-dir",
+            str(Path.home() / ".ds4" / "server-kv"),
+            "--kv-disk-space-mb",
+            "8192",
+        ]
+        if ssd_streaming:
+            server_cmd.append("--ssd-streaming")
+        if vision_candidate and Path(vision_candidate).expanduser().is_file():
+            server_cmd.extend(["--vision", str(Path(vision_candidate).expanduser())])
+        if steering_file:
+            server_cmd.extend(
+                [
+                    "--dir-steering-file",
+                    str(Path(steering_file).expanduser()),
+                    "--dir-steering-ffn",
+                    f"{steering_ffn:g}",
+                ]
+            )
+    else:
+        ds4_args = [
+            f'"{peer_bin}"',
+            "-m",
+            remote_model_expr,
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(int(port)),
+            "--ctx",
+            str(clean_ctx),
+            "--kv-disk-dir",
+            '"$HOME"/.ds4/server-kv',
+            "--kv-disk-space-mb",
+            "8192",
+        ]
+        if ssd_streaming:
+            ds4_args.append("--ssd-streaming")
+        if steering_file:
+            ds4_args.extend(
+                [
+                    "--dir-steering-file",
+                    _remote_safe_model_expr(steering_file),
+                    "--dir-steering-ffn",
+                    shlex.quote(f"{steering_ffn:g}"),
+                ]
+            )
+        vision_setup = ""
+        if vision_candidate:
+            vision_expr = _remote_safe_model_expr(vision_candidate)
+            vision_setup = (
+                f'VISION_ARG=""; if [ -f {vision_expr} ]; then VISION_ARG="--vision"; fi; '
+            )
+            remote_server_script = (
+                f"{vision_setup}"
+                f'mkdir -p "$HOME"/.ds4/server-kv && '
+                f"if [ -n \"$VISION_ARG\" ]; then "
+                f"exec /bin/sh {remote_guard_expr} --bridge bridge0 "
+                f'--lock-file "$HOME"/.sanctum/state/cathedral-tb5-ds4.lock -- '
+                f"{' '.join(ds4_args)} --vision {vision_expr}; "
+                f"else "
+                f"exec /bin/sh {remote_guard_expr} --bridge bridge0 "
+                f'--lock-file "$HOME"/.sanctum/state/cathedral-tb5-ds4.lock -- '
+                f"{' '.join(ds4_args)}; fi"
+            )
+        else:
+            remote_server_script = (
+                f'mkdir -p "$HOME"/.ds4/server-kv && '
+                f"exec /bin/sh {remote_guard_expr} --bridge bridge0 "
+                f'--lock-file "$HOME"/.sanctum/state/cathedral-tb5-ds4.lock -- '
+                f"{' '.join(ds4_args)}"
+            )
+        server_cmd = [*ssh_keepalive, coord_target, remote_server_script]
+
+    if dry_run:
+        payload = {
+            "ok": True,
+            "dry_run": True,
+            "engine": ClusterEngine.DS4.value,
+            "mode": "single-peer",
+            "model": model,
+            "vision": vision_candidate,
+            "ctx": clean_ctx,
+            "ssd_streaming": ssd_streaming,
+            "steering_file": steering_file,
+            "coordinator": coordinator.name,
+            "local_tunnel_port": port,
+            "plan": plan.to_dict(),
+            "server_command": server_cmd,
+            "park_local_mlx": park_local_mlx,
+            "parked_services": [],
+        }
+        if json_output:
+            print(json.dumps(payload, indent=2))
+        else:
+            console.print(
+                f"[cyan]Dry-run ds4 TB5 tandem:[/] host={coordinator.name} model={model} "
+                f"ctx={clean_ctx} ssd_streaming={ssd_streaming} park_local_mlx={park_local_mlx} "
+                f"→ http://127.0.0.1:{port}/v1"
+            )
+        return
+
+    if not coordinator.is_local:
+        _stage_remote_run_file(coord_target, "sanctum_mlx_peer_guard.sh", build_sanctum_mlx_peer_guard_script())
+
+    clear_manual_pause()
+    t0 = time.monotonic()
+
+    def _on_sigterm(_signum: int, _frame: Any) -> None:
+        raise SystemExit(143)
+
+    prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+    loaded_labels: list[str] = []
+    parked: list[str] = []
+    server_proc: subprocess.Popen[Any] | None = None
+    tunnel_proc: subprocess.Popen[Any] | None = None
+    lease_acquired = False
+    try:
+        with tb5_cluster_lock():
+            existing = load_cluster_state()
+            if is_cluster_process_alive(existing):
+                existing_pid = int(existing.get("pid") or 0)
+                console.print(
+                    f"[yellow]TB5 cluster already active (PID {existing_pid}). "
+                    f"Run `sanctum hive tb5 down` first.[/]"
+                )
+                raise typer.Exit(code=int(ExitCode.LOCAL_ERROR))
+            loaded_labels = (
+                list_loaded_local_park_labels(include_batch_isolation=park_all) if park_local_mlx else []
+            )
+            if park_local_mlx:
+                save_cluster_state(
+                    {
+                        "active": True,
+                        "phase": "booting",
+                        "engine": ClusterEngine.DS4.value,
+                        "pid": os.getpid(),
+                        "peer_host": peer,
+                        "parked_services": loaded_labels,
+                        "started_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+                lease_acquired = True
+                parked = park_local_mlx_services(loaded_labels)
+                save_cluster_state(
+                    {
+                        "active": True,
+                        "phase": "booting",
+                        "engine": ClusterEngine.DS4.value,
+                        "pid": os.getpid(),
+                        "peer_host": peer,
+                        "parked_services": parked,
+                        "started_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+            else:
+                save_cluster_state(
+                    {
+                        "active": True,
+                        "phase": "booting",
+                        "engine": ClusterEngine.DS4.value,
+                        "pid": os.getpid(),
+                        "peer_host": peer,
+                        "parked_services": [],
+                        "started_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+                lease_acquired = True
+
+        log_path = Path.home() / ".sanctum" / "logs" / "tb5-cluster.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as log_fh:
+            server_proc = subprocess.Popen(
+                server_cmd,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+
+        if not coordinator.is_local:
+            tunnel_cmd = [
+                "ssh",
+                "-N",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ExitOnForwardFailure=yes",
+                "-o",
+                "IPQoS=lowdelay",
+                "-o",
+                "ServerAliveInterval=15",
+                "-o",
+                "ServerAliveCountMax=4",
+                *_direct_tb5_ssh_opts(coord_target, coordinator.tb5_ip),
+                "-L",
+                f"127.0.0.1:{port}:127.0.0.1:{port}",
+                "--",
+                coord_target,
+            ]
+            tunnel_proc = subprocess.Popen(
+                tunnel_cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+
+        local_endpoint = f"http://127.0.0.1:{port}/v1"
+        endpoint_ready = False
+        deadline = time.monotonic() + 240.0
+        while time.monotonic() < deadline:
+            if server_proc.poll() is not None:
+                break
+            if tunnel_proc is not None and tunnel_proc.poll() is not None:
+                break
+            try:
+                r = httpx.get(f"{local_endpoint}/models", timeout=2.0, follow_redirects=False)
+                if r.status_code == 200:
+                    endpoint_ready = True
+                    break
+            except httpx.HTTPError:
+                pass
+            time.sleep(1.5)
+
+        if server_proc.poll() is not None:
+            raise RuntimeError(f"ds4-server TB5 process exited early (rc={server_proc.returncode}; see {log_path})")
+        if tunnel_proc is not None and tunnel_proc.poll() is not None:
+            raise RuntimeError(f"ds4-server TB5 SSH tunnel to :{port} exited early (rc={tunnel_proc.returncode})")
+        if not endpoint_ready:
+            raise RuntimeError(f"ds4-server TB5 endpoint {local_endpoint}/models did not respond 200 within 240s")
+
+        boot_sec = round(time.monotonic() - t0, 2)
+        with tb5_cluster_lock():
+            save_cluster_state(
+                {
+                    "active": True,
+                    "phase": "running",
+                    "engine": ClusterEngine.DS4.value,
+                    "mode": "single-peer",
+                    "backend": "tb5-ssh",
+                    "pid": server_proc.pid,
+                    "tunnel_pid": tunnel_proc.pid if tunnel_proc else None,
+                    "coordinator": coordinator.name,
+                    "remote_port": port,
+                    "port": port,
+                    "endpoint": local_endpoint,
+                    "model": model,
+                    "vision": vision_candidate,
+                    "ctx": clean_ctx,
+                    "ssd_streaming": ssd_streaming,
+                    "boot_sec": boot_sec,
+                    "peer_host": peer,
+                    "parked_services": parked,
+                    "started_at": datetime.now(UTC).isoformat(),
+                    "log_path": str(log_path),
+                }
+            )
+    except typer.Exit:
+        raise
+    except BaseException:
+        if lease_acquired:
+            to_wake = parked or loaded_labels
+            with tb5_cluster_lock():
+                save_cluster_state(
+                    {
+                        "active": False,
+                        "engine": ClusterEngine.DS4.value,
+                        "pid": server_proc.pid if server_proc else None,
+                        "tunnel_pid": tunnel_proc.pid if tunnel_proc else None,
+                        "peer_host": peer,
+                        "parked_services": to_wake,
+                    }
+                )
+            stop_tb5_cluster(unpark_local=bool(to_wake))
+        raise
+    finally:
+        signal.signal(signal.SIGTERM, prev_sigterm)
+
+    out = {
+        "ok": True,
+        "ready": endpoint_ready,
+        "engine": ClusterEngine.DS4.value,
+        "mode": "single-peer",
+        "pid": server_proc.pid,
+        "tunnel_pid": tunnel_proc.pid if tunnel_proc else None,
+        "coordinator": coordinator.name,
+        "endpoint": local_endpoint,
+        "model": model,
+        "vision": vision_candidate,
+        "ctx": clean_ctx,
+        "ssd_streaming": ssd_streaming,
+        "boot_sec": boot_sec,
+        "parked_services": parked,
+        "log_path": str(log_path),
+    }
+    if json_output:
+        print(json.dumps(out, indent=2))
+        return
+    console.print(
+        f"[green]✓[/] ds4 TB5 Tandem LIVE in [bold]{boot_sec}s[/] "
+        f"(host={coordinator.name}, ctx={clean_ctx}, ssd_streaming={ssd_streaming}, "
+        f"parked={len(parked)}) → [bold]{local_endpoint}[/] (logs: {log_path})"
+    )
 
 
 def _run_sanctum_mlx_up(
@@ -965,33 +1407,6 @@ def _run_sanctum_mlx_up(
         #    socket (`10.0.5.x`, `IPQoS=lowdelay` -> `TCP_NODELAY=1`, bypassing any
         #    `ProxyCommand` `nc` pipe while preserving strict `HostKeyAlias` verification)
         #    so neither Mac exposes non-loopback ports or hits macOS `socketfilterfw`.
-        def _direct_tb5_ssh_opts(ssh_target: str, tb5_ip: str) -> list[str]:
-            if not tb5_ip or tb5_ip.startswith("127."):
-                return []
-            res_g = subprocess.run(
-                ["ssh", "-G", "--", ssh_target],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if res_g.returncode != 0:
-                return []
-            ssh_host = ""
-            for raw_line in res_g.stdout.splitlines():
-                if raw_line.startswith("hostname "):
-                    ssh_host = raw_line.split(" ", 1)[1].strip()
-                    break
-            if not ssh_host:
-                return []
-            return [
-                "-o",
-                "ProxyCommand=none",
-                "-o",
-                f"HostName={tb5_ip}",
-                "-o",
-                f"HostKeyAlias={ssh_host}",
-            ]
-
         if not coordinator.is_local:
             tunnel_cmd = [
                 "ssh",

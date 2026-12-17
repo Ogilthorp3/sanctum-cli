@@ -114,6 +114,9 @@ MBP_BUSY_GPU_PATTERNS: tuple[str, ...] = (
     "mlx_lm.lora",
     "mlx_lm.server",
     "mlx_lm.generate",
+    "ds4-agent",
+    "ds4-bench",
+    "ds4-eval",
     "council-autoresearch/rl/",
     "raft.py",
     "distill_dragon",
@@ -468,6 +471,7 @@ def parse_mbp_preflight(
             or "omlx.cluster.inference_worker" in stripped
             or "sanctum_mlx_peer_guard" in stripped
             or ("sanctum-mlx" in stripped and "--layer-range" in stripped)
+            or ("ds4-server" in stripped and f"--port {DEFAULT_CLUSTER_PORT}" in stripped)
         ):
             orphan_procs.append(stripped[:120])
             continue
@@ -700,7 +704,7 @@ def _default_start_cluster(
         "tb5",
         "up",
         "--engine",
-        "sanctum-mlx",
+        "ds4",
         "--peer",
         clean_peer,
         "--port",
@@ -1123,10 +1127,10 @@ class AutoDockController:
             if fresh.get("paused_until_undock"):
                 return StepDecision(action="paused", phase="paused_until_undock", reason="manual_down_latch")
 
-        # Debounce met -> boot TB5 320B Sovereign Oracle
+        # Debounce met -> boot TB5 tandem Sovereign Oracle (:31337)
         state["phase"] = "booting"
         state["last_event"] = "booting"
-        state["last_reason"] = f"launching oMLX TB5 on :{self.port}"
+        state["last_reason"] = f"launching ds4 TB5 tandem on :{self.port}"
         self._commit_state(orig, state)
 
         ok, detail = self._start_cluster()

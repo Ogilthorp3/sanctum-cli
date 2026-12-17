@@ -40,6 +40,9 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFAULT_CLUSTER_PORT",
+    "DEFAULT_DS4_CTX",
+    "DEFAULT_DS4_MODEL",
+    "DEFAULT_DS4_VISION_MODEL",
     "DEFAULT_OMLX_MODEL",
     "DEFAULT_TB5_LOCAL_IP",
     "DEFAULT_TB5_PEER_HOST",
@@ -69,6 +72,7 @@ __all__ = [
     "probe_tb5_tcp",
     "reap_remote_tb5_workers",
     "recommended_models_for_vram",
+    "resolve_ds4_server_bin",
     "resolve_omlx_python",
     "resolve_sanctum_mlx_bin",
     "run_live_tb5_bench",
@@ -87,6 +91,9 @@ DEFAULT_TB5_PEER_HOST = "mbp"
 DEFAULT_CLUSTER_PORT = 31337
 DEFAULT_TB5_RING_PORT = 32323
 DEFAULT_OMLX_MODEL = "~/.omlx/models/GLM-5.3-Flash-oQ3e-mtp"
+DEFAULT_DS4_MODEL = "~/Projects/ds4/gguf/DeepSeek-V4.1-Flash-1214-IQ2_XXS-Q2_K-imatrix.gguf"
+DEFAULT_DS4_VISION_MODEL = "~/Projects/ds4/gguf/DeepSeek-V4.1-Flash-1214-Vision.gguf"
+DEFAULT_DS4_CTX = 131072
 _DEFAULT_USABLE_FRACTION = 0.80
 _OS_RESERVE_GB = 4
 _SAFE_SSH_TARGET_RE = re.compile(r"^[A-Za-z0-9._@-]+$")
@@ -151,6 +158,7 @@ class ClusterBackend(StrEnum):
 class ClusterEngine(StrEnum):
     """Inference server runtime driven by ``sanctum hive tb5``."""
 
+    DS4 = "ds4"
     MLX_LM = "mlx-lm"
     OMLX = "omlx"
     SANCTUM_MLX = "sanctum-mlx"
@@ -422,6 +430,14 @@ def resolve_sanctum_mlx_bin(peer_host: str | None = None) -> str:
         validate_tb5_peer_host(peer_host)
         return "$HOME/.sanctum/bin/sanctum-mlx"
     return str(Path.home() / ".sanctum" / "bin" / "sanctum-mlx")
+
+
+def resolve_ds4_server_bin(peer_host: str | None = None) -> str:
+    """Return the canonical DwarfStar ``ds4-server`` binary path locally or on ``peer_host``."""
+    if peer_host:
+        validate_tb5_peer_host(peer_host)
+        return "$HOME/Projects/ds4/ds4-server"
+    return str(Path.home() / "Projects" / "ds4" / "ds4-server")
 
 
 def _read_model_num_layers(model_path: str, default: int = 45) -> int:
@@ -1640,6 +1656,10 @@ exit "$child_rc"
 
 def _remote_reap_patterns(*, engine: str, port: int) -> tuple[str, ...]:
     """Return bracketed ``pgrep``/``pkill`` patterns that never self-match the remote ``zsh -c`` shell."""
+    ds4_pats = (
+        "[s]anctum_mlx_peer_guard",
+        f"[d]s4-server.*--port {int(port)}",
+    )
     sanctum_pats = (
         "[s]anctum_mlx_peer_guard",
         "[s]anctum-mlx.*--layer-range",
@@ -1649,13 +1669,15 @@ def _remote_reap_patterns(*, engine: str, port: int) -> tuple[str, ...]:
         "[o]mlx\\.cluster\\.inference_worker",
     )
     mlx_lm_pats = (f"[m]lx_lm\\.server.*--port {int(port)}",)
+    if engine == ClusterEngine.DS4.value:
+        return ds4_pats
     if engine == ClusterEngine.SANCTUM_MLX.value:
         return sanctum_pats
     if engine == ClusterEngine.OMLX.value:
         return omlx_pats
     if engine == ClusterEngine.MLX_LM.value:
         return mlx_lm_pats
-    return (*sanctum_pats, *omlx_pats, *mlx_lm_pats)
+    return (*sanctum_pats, f"[d]s4-server.*--port {int(port)}", *omlx_pats, *mlx_lm_pats)
 
 
 def reap_remote_tb5_workers(
@@ -1679,11 +1701,17 @@ def reap_remote_tb5_workers(
     kill_cmds = "; ".join(f"pkill -KILL -f '{p}' || true" for p in patterns)
     lock_cleanup = ""
     if engine in ("all", ClusterEngine.SANCTUM_MLX.value):
-        lock_cleanup = (
+        lock_cleanup += (
             "; if ! pgrep -f '[s]anctum-mlx.*--layer-range' >/dev/null 2>&1; then "
             'for lf in "$HOME/.sanctum/state/cathedral-tb5.lock" "$HOME/.sanctum/state/cathedral-tb5-rank1.lock"; do '
             '[ -f "$lf" ] && [ ! -L "$lf" ] && rm -f "$lf" || true; '
             "done; fi"
+        )
+    if engine in ("all", ClusterEngine.DS4.value):
+        lock_cleanup += (
+            f"; if ! pgrep -f '[d]s4-server.*--port {int(port)}' >/dev/null 2>&1; then "
+            'lf="$HOME/.sanctum/state/cathedral-tb5-ds4.lock"; '
+            '[ -f "$lf" ] && [ ! -L "$lf" ] && rm -f "$lf" || true; fi'
         )
     reap_script = (
         f"{term_cmds}; "
@@ -1830,7 +1858,9 @@ def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
 
         # 1. Reap local worker processes FIRST so wired Metal RAM (~40.5 GiB) is genuinely
         #    freed before waking Yoda/Qui-Gon/TTS/Laya, never blocked behind unreachable SSH.
-        if engine == ClusterEngine.SANCTUM_MLX.value:
+        if engine == ClusterEngine.DS4.value:
+            _reap_local_pattern(rf"ds4-server.*--port {port}", wait_sec=5.0)
+        elif engine == ClusterEngine.SANCTUM_MLX.value:
             _reap_local_pattern(r"sanctum-mlx.*--layer-range", wait_sec=5.0)
         elif engine == ClusterEngine.OMLX.value:
             time.sleep(1.0)

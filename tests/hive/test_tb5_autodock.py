@@ -82,13 +82,15 @@ def test_parse_mbp_preflight_ready_and_guards() -> None:
     asleep = parse_mbp_preflight(SAMPLE_IDLE_MBP.replace("4          4  ON", "2          4  DARKWAKE"))
     assert asleep.ok is False and asleep.reason == "mbp_not_awake"
 
-    # Competing GPU training blocks auto-dock, while idle editor on repo path does not
+    # Competing GPU training or interactive ds4-agent blocks auto-dock, while idle editor on repo path does not
     busy = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\npython3 /Users/operator/Projects/council-autoresearch/rl/raft.py\n")
     assert busy.ok is False and busy.reason.startswith("mbp_gpu_busy:")
+    busy_ds4 = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\n/Users/operator/Projects/ds4/ds4-agent -m gguf/model.gguf\n")
+    assert busy_ds4.ok is False and busy_ds4.reason.startswith("mbp_gpu_busy:ds4-agent")
     editor = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\nvim /Users/operator/Projects/council-autoresearch/README.md\n")
     assert editor.ok is True
 
-    # Our own omlx_tb5_runner and sanctum-mlx --layer-range workers are ignored
+    # Our own omlx_tb5_runner, sanctum-mlx --layer-range, and TB5 ds4-server --port 31337 workers are classified as orphans
     own = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\npython3 /Users/operator/.sanctum/run/tb5/omlx_tb5_runner.py\n")
     assert own.ok is True
     assert len(own.orphan_tb5_procs) == 1
@@ -98,6 +100,12 @@ def test_parse_mbp_preflight_ready_and_guards() -> None:
     )
     assert own_rust.ok is True
     assert len(own_rust.orphan_tb5_procs) == 1
+    own_ds4 = parse_mbp_preflight(
+        SAMPLE_IDLE_MBP
+        + "\n/Users/operator/Projects/ds4/ds4-server -m gguf/DeepSeek-V4.1-Flash-1214-IQ2_XXS-Q2_K-imatrix.gguf --host 127.0.0.1 --port 31337 --ssd-streaming\n"
+    )
+    assert own_ds4.ok is True
+    assert len(own_ds4.orphan_tb5_procs) == 1
 
     # High wired RAM (>22 GiB) blocks auto-dock
     heavy_ram = parse_mbp_preflight(SAMPLE_IDLE_MBP.replace("276808.", "1800000."))

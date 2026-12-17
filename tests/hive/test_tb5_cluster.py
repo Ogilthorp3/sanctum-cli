@@ -492,8 +492,8 @@ def test_sanctum_mlx_pipeline_plan_and_default_dry_run_and_reap(
     )
 
     runner = CliRunner()
-    # Bare `tb5 up --dry-run --json` defaults to native Rust `sanctum-mlx` + GLM-5.3-Flash-oQ3e-mtp
-    res = runner.invoke(cli_app, ["hive", "tb5", "up", "--dry-run", "--json"])
+    # Explicit `--engine sanctum-mlx` preserves 2-Mac native Rust GLM-5.3 rollback path
+    res = runner.invoke(cli_app, ["hive", "tb5", "up", "--engine", "sanctum-mlx", "--dry-run", "--json"])
     assert res.exit_code == 0, res.output
     data = json.loads(res.output)
     assert data["engine"] == ClusterEngine.SANCTUM_MLX.value
@@ -502,6 +502,7 @@ def test_sanctum_mlx_pipeline_plan_and_default_dry_run_and_reap(
     assert data["worker"] == "hub-mini"
     assert data["ring_hostfile"] == [["127.0.0.1:32323"], ["127.0.0.1:32324"]]
     assert data["mtp"] is True and data["mtp_depth"] == 3
+    assert data["park_local_mlx"] is True
     assert data["coord_command"][0] == "ssh"
     assert "--" in data["coord_command"]
     assert "sanctum_mlx_peer_guard.sh" in data["coord_command"][-1]
@@ -510,6 +511,24 @@ def test_sanctum_mlx_pipeline_plan_and_default_dry_run_and_reap(
     assert "--layer-range" in data["worker_command"]
     assert "0..14" in data["worker_command"]
 
+    # Bare `tb5 up --dry-run --json` defaults to single-peer tandem `ds4` + DeepSeek-V4.1-Flash-1214 (zero hub parking)
+    res_ds4 = runner.invoke(cli_app, ["hive", "tb5", "up", "--dry-run", "--json"])
+    assert res_ds4.exit_code == 0, res_ds4.output
+    ds4_data = json.loads(res_ds4.output)
+    assert ds4_data["engine"] == ClusterEngine.DS4.value
+    assert ds4_data["mode"] == "single-peer"
+    assert "DeepSeek-V4.1-Flash-1214" in ds4_data["model"]
+    assert ds4_data["coordinator"] == "mbp"
+    assert ds4_data["park_local_mlx"] is False
+    assert ds4_data["parked_services"] == []
+    assert ds4_data["ssd_streaming"] is True
+    assert ds4_data["server_command"][0] == "ssh"
+    assert "sanctum_mlx_peer_guard.sh" in ds4_data["server_command"][-1]
+    assert "--bridge bridge0" in ds4_data["server_command"][-1]
+    assert "--host 127.0.0.1 --port 31337" in ds4_data["server_command"][-1]
+    assert "--ssd-streaming" in ds4_data["server_command"][-1]
+    assert "cathedral-tb5-ds4.lock" in ds4_data["server_command"][-1]
+
     # Non-GLM HF models preserve backward-compatible `mlx-lm` default when --engine is omitted
     res_qwen = runner.invoke(
         cli_app,
@@ -517,6 +536,38 @@ def test_sanctum_mlx_pipeline_plan_and_default_dry_run_and_reap(
     )
     assert res_qwen.exit_code == 0, res_qwen.output
     assert json.loads(res_qwen.output)["engine"] == ClusterEngine.MLX_LM.value
+
+    # `stop_tb5_cluster` reaps `ds4-server --port 31337` on peer_host and leaves hub seats untouched
+    reaped_local_ds4: list[str] = []
+    ssh_calls_ds4: list[list[str]] = []
+    monkeypatch.setattr(
+        "sanctum_cli.hive.tb5_cluster._reap_local_pattern",
+        lambda pat, wait_sec=5.0: reaped_local_ds4.append(pat),
+    )
+    monkeypatch.setattr(
+        "sanctum_cli.hive.tb5_cluster.subprocess.run",
+        lambda cmd, **_kw: (ssh_calls_ds4.append(list(cmd)) or sp.CompletedProcess(cmd, 0, "", "")),
+    )
+    save_cluster_state(
+        {
+            "active": True,
+            "phase": "running",
+            "engine": "ds4",
+            "pid": 999993,
+            "tunnel_pid": 999994,
+            "port": 31337,
+            "peer_host": "mbp",
+            "parked_services": [],
+        }
+    )
+    stop_ds4 = stop_tb5_cluster(unpark_local=True)
+    assert stop_ds4["ok"] is True
+    assert stop_ds4["engine"] == "ds4"
+    assert stop_ds4["woken_services"] == []
+    assert stop_ds4["remote_reaped"] is True
+    assert any("ds4-server.*--port 31337" in p for p in reaped_local_ds4)
+    assert any("[d]s4-server.*--port 31337" in c[-1] for c in ssh_calls_ds4 if c and c[0] == "ssh")
+    assert any("cathedral-tb5-ds4.lock" in c[-1] for c in ssh_calls_ds4 if c and c[0] == "ssh")
 
     # `stop_tb5_cluster` reaps `sanctum-mlx.*--layer-range` locally and on peer_host
     reaped_local: list[str] = []
