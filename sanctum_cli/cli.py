@@ -75,6 +75,7 @@ from sanctum_cli.commands.mesh import mesh_app
 from sanctum_cli.commands.module import module_app
 from sanctum_cli.commands.net import net_app
 from sanctum_cli.commands.node import node_app
+from sanctum_cli.commands.pact_cmd import pact_app
 from sanctum_cli.commands.tailnet import tailnet_app
 from sanctum_cli.errors import ExitCode, SanctumError
 from sanctum_cli.haus import haus_required
@@ -96,6 +97,7 @@ app.add_typer(crypto_app, name="crypto")
 app.add_typer(gtm_app, name="gtm")
 app.add_typer(hands_app, name="hands")
 app.add_typer(linkedin_app, name="linkedin")
+app.add_typer(pact_app, name="pact")
 
 
 @config_app.command(
