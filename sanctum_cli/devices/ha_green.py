@@ -104,7 +104,34 @@ _API_RUNNING_MESSAGE = "API running."
 # tailXXXX.ts.net) — NEVER hardcode one operator's, or it leaks to another + prints a
 # wrong address. Resolve it from env or the local `tailscale status`; "" when unknown.
 _TAILNET_NODE = "homeassistant"
+_TAILNET_NODE_ENV = "HA_GREEN_TAILNET_NODE"
 _TAILNET_SUFFIX_ENV = "HA_GREEN_TAILNET_SUFFIX"
+
+
+def _read_endpoints() -> dict[str, Any]:
+    """Read ``~/.sanctum/endpoints.json`` lazily (empty dict when absent or unreadable)."""
+    try:
+        raw = json.loads((Path.home() / ".sanctum/endpoints.json").read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def tailnet_node() -> str:
+    """Resolve the HA Green's Tailscale node name: env -> endpoints.json -> ``homeassistant``."""
+    env = os.environ.get(_TAILNET_NODE_ENV, "").strip()
+    if env:
+        return env
+    services = _read_endpoints().get("services")
+    if isinstance(services, dict):
+        ha_svc = services.get("ha")
+        if isinstance(ha_svc, dict):
+            host = str(ha_svc.get("host") or "").strip().lower()
+            if host.endswith(".ts.net") and "." in host:
+                label = host.split(".", 1)[0].strip()
+                if label:
+                    return label
+    return _TAILNET_NODE
 
 
 def _tailnet_suffix() -> str:
@@ -130,10 +157,11 @@ def _tailnet_suffix() -> str:
     return ""
 
 
-def tailnet_fqdn(node: str = _TAILNET_NODE) -> str:
+def tailnet_fqdn(node: str | None = None) -> str:
     """``node.suffix`` when the tailnet suffix is known, else just ``node`` — no leak, no crash."""
+    resolved = node if node is not None else tailnet_node()
     suffix = _tailnet_suffix()
-    return f"{node}.{suffix}" if suffix else node
+    return f"{resolved}.{suffix}" if suffix else resolved
 
 # HTTP timeout for REST calls (seconds).
 _HTTP_TIMEOUT_S = 15
@@ -148,8 +176,20 @@ _PATH_SAFE = "/:@!$&'()*+,;=~-._"
 
 
 def _ha_url() -> str:
-    """Resolve the HA base URL (env override → the LAN default)."""
-    return os.environ.get(_HA_URL_ENV, _DEFAULT_HA_URL)
+    """Resolve the HA base URL: env override -> endpoints.json -> LAN mDNS default."""
+    env = os.environ.get(_HA_URL_ENV, "").strip()
+    if env:
+        return env
+    services = _read_endpoints().get("services")
+    if isinstance(services, dict):
+        for key in ("ha_internal", "ha"):
+            svc = services.get(key)
+            if isinstance(svc, dict):
+                raw_url = str(svc.get("url") or "").strip()
+                valid = _validated_base_url(raw_url)
+                if valid:
+                    return valid
+    return _DEFAULT_HA_URL
 
 
 def _encode_path(path: str) -> str:
@@ -430,13 +470,13 @@ def _parse_tailscale_node(status_text: str, name: str) -> bool:
     return False
 
 
-def tailscale_node_present(name: str = _TAILNET_NODE) -> bool:
-    """True iff the tailnet lists a node named ``name`` (default ``homeassistant``).
+def tailscale_node_present(name: str | None = None) -> bool:
+    """True iff the tailnet lists the HA Green node (env/endpoints.json or ``homeassistant``).
 
     The honest remote-access row: derived from a real ``tailscale status`` read +
     an exact hostname-column match. Fail-soft — no tailscale / not joined → ``False``.
     """
-    return _parse_tailscale_node(_tailscale_status_text(), name)
+    return _parse_tailscale_node(_tailscale_status_text(), name if name is not None else tailnet_node())
 
 
 class HaGreenProvider:

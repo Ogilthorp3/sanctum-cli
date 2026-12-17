@@ -2414,7 +2414,7 @@ def ha_green_status() -> None:
     console.print(f"[bold]ha-green:[/] {escape(brand)} ({escape(kind)})")
     console.print(f"[bold]LAN ({escape(host)}:{port}):[/] {lan_mark}")
     console.print(f"[bold]HA API:[/] {api_mark}")
-    console.print(f"[bold]Tailscale '{escape(ha_green_provider._TAILNET_NODE)}':[/] {tail_mark}")
+    console.print(f"[bold]Tailscale '{escape(ha_green_provider.tailnet_node())}':[/] {tail_mark}")
 
     if not api_up:
         # Honest unhealthy signal: never report a green status over a Core that did

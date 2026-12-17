@@ -439,3 +439,35 @@ def test_fetch_and_strict_reject_bad_url_and_strip_trailing_slash(
     res = hg._fetch_api_json("/api/", url="http://10.0.0.3:8123/", token="tok")
     assert res == {"message": "API running."}
     assert seen_urls == ["http://10.0.0.3:8123/api/"]
+
+
+def test_ha_url_and_tailnet_node_read_endpoints_json(
+    tmp_path: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from pathlib import Path
+
+    from sanctum_cli.devices import ha_green as hg
+
+    fake_home = Path(str(tmp_path))
+    ep = fake_home / ".sanctum" / "endpoints.json"
+    ep.parent.mkdir(parents=True, exist_ok=True)
+    ep.write_text(
+        json.dumps(
+            {
+                "services": {
+                    "ha_internal": {"url": "http://192.168.1.40:8123"},
+                    "ha": {"host": "haus-ha.tail1234.ts.net", "url": "https://haus-ha.tail1234.ts.net"},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("HA_GREEN_URL", raising=False)
+    monkeypatch.delenv("HA_GREEN_TAILNET_NODE", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    assert hg._ha_url() == "http://192.168.1.40:8123"
+    assert hg.tailnet_node() == "haus-ha"
+    monkeypatch.setenv("HA_GREEN_URL", "http://10.9.9.9:8123")
+    assert hg._ha_url() == "http://10.9.9.9:8123"
