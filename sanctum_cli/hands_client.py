@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -269,11 +270,64 @@ def hands_tree(
     )
 
 
+HANDS_MESSAGING_CHANNELS: dict[str, str] = {
+    "net.whatsapp.WhatsApp": "whatsapp",
+    "com.apple.mail": "email",
+    "com.apple.MobileSMS": "imessage",
+}
+
+
+def enforce_hands_turing_gate(
+    text: str,
+    *,
+    channel: str,
+    message_kind: str = "human_voice",
+    explicit_skip: bool = False,
+    crm_bin: Path | None = None,
+) -> dict[str, Any]:
+    """Fail-closed Lean 4 VOICE.md Turing Gate for messaging bundles in Sanctum Hands."""
+    binary = crm_bin
+    if binary is None:
+        env_bin = os.environ.get("SANCTUM_CRM_BIN")
+        if env_bin:
+            binary = Path(env_bin)
+        else:
+            cand = Path.home() / ".sanctum" / "bin" / "sanctum-crm"
+            which_crm = shutil.which("sanctum-crm")
+            binary = cand if cand.is_file() else (Path(which_crm) if which_crm else cand)
+    if not binary.is_file():
+        raise UserError(
+            f"Lean 4 VOICE.md Turing Gate binary missing: {binary}",
+            fix="Ensure ~/.sanctum/bin/sanctum-crm is installed before sending via Sanctum Hands.",
+        )
+    cmd = [str(binary), "turing", "check", "--channel", channel, "--text", "-", "--json"]
+    if message_kind == "system_machine":
+        cmd.append("--system-machine")
+    if explicit_skip:
+        cmd.append("--skip-turing")
+    proc = subprocess.run(cmd, input=text, capture_output=True, text=True, check=False, timeout=15)
+    parsed: dict[str, Any] = {}
+    if (proc.stdout or "").strip():
+        try:
+            parsed = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            parsed = {}
+    if proc.returncode == 0 and parsed.get("ok") is True:
+        return parsed
+    detail = parsed.get("error") or (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+    raise UserError(
+        f"Blocked by Lean 4 VOICE.md Turing Gate ({channel}): {detail}",
+        fix="Rewrite in Bert's concise VOICE.md style (no em dashes, no AI fluff, no chat memos).",
+    )
+
+
 def hands_act(
     ref: str,
     action: str,
     *,
     value: str | None = None,
+    message_kind: str = "human_voice",
+    explicit_skip: bool = False,
     socket_path: Path | None = None,
     token_path: Path | None = None,
     timeout: float = 10.0,
@@ -285,6 +339,18 @@ def hands_act(
             f"Unsupported action '{action}'.",
             fix=f"Choose one of: {', '.join(sorted(VALID_ACTIONS))}",
         )
+    if action == "set_value" and value:
+        status = hands_health(socket_path=socket_path, timeout=min(timeout, 5.0))
+        lease = status.get("active_lease") if isinstance(status, dict) else None
+        bundle = str((lease or {}).get("target_bundle") or "")
+        channel = HANDS_MESSAGING_CHANNELS.get(bundle)
+        if channel:
+            enforce_hands_turing_gate(
+                value,
+                channel=channel,
+                message_kind=message_kind,
+                explicit_skip=explicit_skip,
+            )
     token = read_hands_token(token_path)
     body: dict[str, Any] = {"ref": ref.strip(), "action": action}
     if value is not None:

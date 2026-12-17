@@ -27,6 +27,7 @@ class _FakeHandsUdsServer:
         self.sock_path = sock_path
         self.expected_token = expected_token
         self.armed = False
+        self.target_bundle = "com.apple.dt.Xcode"
         self.requests: list[tuple[str, str, dict[str, Any]]] = []
         self._stop = threading.Event()
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -97,7 +98,7 @@ class _FakeHandsUdsServer:
             if self.armed:
                 payload["active_lease"] = {
                     "lease_id": "lease-1",
-                    "target_bundle": "com.apple.dt.Xcode",
+                    "target_bundle": self.target_bundle,
                     "target_pid": 4242,
                     "target_cdhash_prefix": "deadbeef12345678",
                     "remaining_seconds": 55,
@@ -115,6 +116,7 @@ class _FakeHandsUdsServer:
                 self._send(conn, 403, {"error": "denylisted_bundle"})
                 return
             self.armed = True
+            self.target_bundle = str(bundle or "com.apple.dt.Xcode")
             self._send(
                 conn,
                 200,
@@ -392,3 +394,41 @@ def test_default_socket_path_prefers_isolated_hands_dir_with_legacy_fallback(
     preferred.parent.mkdir(parents=True, exist_ok=True)
     preferred.write_text("", encoding="utf-8")
     assert hands_client.default_socket_path() == preferred
+
+
+def test_hands_act_enforces_lean4_turing_gate_on_whatsapp_and_mail(
+    fake_hands: tuple[Path, Path, _FakeHandsUdsServer],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_crm = Path("/Users/bert/.sanctum/bin/sanctum-crm")
+    if not real_crm.is_file():
+        pytest.skip("sanctum-crm not installed on this test host")
+    monkeypatch.setenv("SANCTUM_CRM_BIN", str(real_crm))
+    sock, tok, srv = fake_hands
+    hands_client.hands_arm(
+        "net.whatsapp.WhatsApp",
+        chat="ShapesXR Board",
+        socket_path=sock,
+        token_path=tok,
+    )
+    # Failing AI slop / em dash / chat memo must be refused BEFORE hitting /hands/act
+    with pytest.raises(hands_client.UserError, match=r"Blocked by Lean 4 VOICE\.md Turing Gate"):
+        hands_client.hands_act(
+            "e1",
+            "set_value",
+            value="1. **Great discussion!** — let's leverage synergy 🚀",
+            socket_path=sock,
+            token_path=tok,
+        )
+    assert not any(p == "/hands/act" for _, p, _ in srv.requests)
+
+    # Authentic Bert WhatsApp message passes Lean 4 Turing Gate and reaches /hands/act
+    res = hands_client.hands_act(
+        "e1",
+        "set_value",
+        value="Hey Inga, makes sense to me, let's hold numbers until after lunch.",
+        socket_path=sock,
+        token_path=tok,
+    )
+    assert res["ok"] is True
+    assert any(p == "/hands/act" for _, p, _ in srv.requests)

@@ -239,6 +239,12 @@ def act_cmd(
     action: Annotated[str, typer.Argument(help="Action: click, press, set_value, focus, or select.")],
     value: Annotated[str | None, typer.Option("--value", help="Value for set_value.")] = None,
     use_stdin: Annotated[bool, typer.Option("--stdin", help="Read value from stdin.")] = False,
+    system_machine: Annotated[
+        bool, typer.Option("--system-machine", help="Declare non-human system/machine payload (required with --skip-turing).")
+    ] = False,
+    skip_turing: Annotated[
+        bool, typer.Option("--skip-turing", help="Bypass VOICE.md Turing Gate (only valid with --system-machine per Lean 4).")
+    ] = False,
     socket_path: Annotated[
         Path | None, typer.Option("--socket", help="Override Unix domain socket path.")
     ] = None,
@@ -255,6 +261,8 @@ def act_cmd(
             ref,
             action,
             value=resolved_val,
+            message_kind="system_machine" if system_machine else "human_voice",
+            explicit_skip=skip_turing,
             socket_path=socket_path,
             token_path=token_path,
         )
