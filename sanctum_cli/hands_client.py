@@ -317,7 +317,7 @@ def enforce_hands_turing_gate(
     detail = parsed.get("error") or (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
     raise UserError(
         f"Blocked by Lean 4 VOICE.md Turing Gate ({channel}): {detail}",
-        fix="Rewrite in Bert's concise VOICE.md style (no em dashes, no AI fluff, no chat memos).",
+        fix="Rewrite in the operator's concise VOICE.md style (no em dashes, no AI fluff, no chat memos).",
     )
 
 

@@ -399,11 +399,22 @@ def test_default_socket_path_prefers_isolated_hands_dir_with_legacy_fallback(
 def test_hands_act_enforces_lean4_turing_gate_on_whatsapp_and_mail(
     fake_hands: tuple[Path, Path, _FakeHandsUdsServer],
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    real_crm = Path("/Users/bert/.sanctum/bin/sanctum-crm")
-    if not real_crm.is_file():
-        pytest.skip("sanctum-crm not installed on this test host")
-    monkeypatch.setenv("SANCTUM_CRM_BIN", str(real_crm))
+    fake_crm = tmp_path / "fake-sanctum-crm"
+    fake_crm.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "text = sys.stdin.read()\n"
+        "bad = ('—' in text) or ('leverage' in text.lower()) or ('**' in text)\n"
+        "if bad:\n"
+        "    print(json.dumps({'ok': False, 'error': 'score 55/100; flags=em_dash'}))\n"
+        "    sys.exit(1)\n"
+        "print(json.dumps({'ok': True, 'total_fidelity': 96, 'lean_kernel_verified': True}))\n",
+        encoding="utf-8",
+    )
+    fake_crm.chmod(0o755)
+    monkeypatch.setenv("SANCTUM_CRM_BIN", str(fake_crm))
     sock, tok, srv = fake_hands
     hands_client.hands_arm(
         "net.whatsapp.WhatsApp",
@@ -422,7 +433,7 @@ def test_hands_act_enforces_lean4_turing_gate_on_whatsapp_and_mail(
         )
     assert not any(p == "/hands/act" for _, p, _ in srv.requests)
 
-    # Authentic Bert WhatsApp message passes Lean 4 Turing Gate and reaches /hands/act
+    # Authentic concise WhatsApp message passes Lean 4 Turing Gate and reaches /hands/act
     res = hands_client.hands_act(
         "e1",
         "set_value",
