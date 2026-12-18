@@ -65,6 +65,7 @@ from sanctum_cli.commands import (
     yoda as yoda_cmd,
 )
 from sanctum_cli.commands.apple_cmd import apple_app
+from sanctum_cli.commands.bench_cmd import bench_app
 from sanctum_cli.commands.browser_cmd import browser_app
 from sanctum_cli.commands.crypto_cmd import crypto_app
 from sanctum_cli.commands.gtm_cmd import gtm_app
@@ -92,6 +93,7 @@ app = typer.Typer(
 
 config_app = typer.Typer(help="Configuration commands.")
 app.add_typer(apple_app, name="apple")
+app.add_typer(bench_app, name="bench")
 app.add_typer(browser_app, name="browser")
 app.add_typer(config_app, name="config")
 app.add_typer(crypto_app, name="crypto")
