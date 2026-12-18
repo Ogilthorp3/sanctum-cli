@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.20] - 2026-12-17
+
+### Added
+
+- **Real-IQ & Daily-Ops Benchmark Norm (`sanctum bench`)**:
+  - Makes `sanctum-iq-bench` the canonical Sanctum LLM benchmark norm via first-class CLI subcommands (`seats`, `run`, `self-test`, `judge`, `rescore`, `history`, `status`), with `--seat` presets (`sovereign`, `sovereign-direct`, `cathedral`, `quigon`), `--quick` 6-task smoke mode, atomic `.sha256` sidecars, and automatic `iq-history.jsonl` / `iq-latest.json` logging.
+- **Thunderbolt 5 `ds4` Tandem Backend (`sanctum hive tb5`)**:
+  - Adds the `ds4` tandem backend for single-MBP `DeepSeek-V4.1-Flash-1214` serving over TB5 alongside local MLX seats, and prevents stranded peer `sanctum-mlx` workers across cable pull and reconnect.
+- **Multi-Mac Best-Screen Safari Co-Working (`sanctum safari`)**:
+  - Ships hive-aware multi-Mac Safari co-working with `ControlPath=none` and base64-encoded driver invocation for zsh-safe remote SSH execution.
+- **Lean 4 Gated Ulysses Pacts (`sanctum pact`)**:
+  - Ships Lean 4 gated Ulysses Pacts CLI and reversible adapters, including direct Firewalla Bridge MAC Slow Lane with self-MAC guard and Home Assistant `endpoints.json` discovery.
+- **Portal Browser & Door 2 Hands Hardening (`sanctum browser`, `sanctum hands`)**:
+  - Adds persistent headless mode, `rbc-forms` lane, and portal form actions in `sanctum browser`.
+  - Enforces the Lean 4 `VOICE.md` Turing Gate on WhatsApp, Mail, and Messages `set_value`, adds `--chat` lock plus `whatsapp-off` / `whatsapp-on` kill switch, and prefers the isolated `~/.sanctum/run/hands` socket with legacy fallback.
+
+### Fixed
+
+- **Home Assistant Green Endpoint Discovery (`sanctum devices`)**:
+  - Resolves Home Assistant URL and Tailscale node cleanly from `endpoints.json`.
+
+### Security
+
+- **Rust Engine Suite `rust-v1.0.11`: Explicit Inkling-2 Thinking Control, Proxy Thinking-Budget Hygiene & Force Flow Failover (`sanctum haus install`, `sanctum haus update`)**:
+  - Advances `DEFAULT_RUST_TAG` to `rust-v1.0.11` (`sanctum-rs@0525d52` + `sanctum-vault@3e1c5aa`, `31` signed `arm64` Mach-O binaries, `0` forbidden `/Users/` strings, Apple notary submission `1271be6c-6b86-4dbc-8476-b212c793e362`, `SHA-256: 6ca2e246f94a8ae87bff6e89afea216da54a0563c20e80bac91e990c8ff83e55`).
+  - `sanctum-mlx`: Honors explicit `enable_thinking: false` and `reasoning_effort: "none"` on Inkling-2 via empty thinking-channel plus direct text-channel prefill (`Inkling2ChannelBuffer::new_text()`), eliminating hidden reasoning token burn on direct turns (`+35.2` IQ points on `sanctum bench`, `1.64 s` Fast Ops p50, `0` Deep IQ truncations).
+  - `proxyd`: Skips `min_max_tokens` inflation when callers disable thinking, extends effort and destructive-tool guards to top-level `enable_thinking` and `think`, and records caller and peer class on each usage line (`#67`).
+  - `sanctum-force-flow`: Fails over legacy delivery errors to Signal and retries explicit `NETWORK_FAILURE` errors cleanly.
+
 ## [1.0.19] - 2026-12-14
 
 ### Added
