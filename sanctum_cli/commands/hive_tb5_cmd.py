@@ -43,6 +43,8 @@ from sanctum_cli.hive.tb5_cluster import (
     DEFAULT_CLUSTER_PORT,
     DEFAULT_DS4_CTX,
     DEFAULT_DS4_MODEL,
+    DEFAULT_DS4_STEERING_FFN,
+    DEFAULT_DS4_STEERING_FILE,
     DEFAULT_DS4_VISION_MODEL,
     DEFAULT_OMLX_MODEL,
     DEFAULT_TB5_PEER_HOST,
@@ -416,12 +418,15 @@ def tb5_up(
     ] = None,
     steering_file: Annotated[
         str | None,
-        typer.Option("--steering-file", help="Optional directional steering .f32 file (--engine ds4)."),
+        typer.Option(
+            "--steering-file",
+            help="Directional steering .f32 file (--engine ds4; auto-uses 1214 Heretic vector if present, 'none' disables).",
+        ),
     ] = None,
     steering_ffn: Annotated[
         float,
-        typer.Option("--steering-ffn", help="FFN steering weight when --steering-file is set (--engine ds4)."),
-    ] = 0.65,
+        typer.Option("--steering-ffn", help="FFN steering weight when --steering-file is active (--engine ds4)."),
+    ] = DEFAULT_DS4_STEERING_FFN,
     mtp: Annotated[
         bool,
         typer.Option("--mtp/--no-mtp", help="Enable Lightning MTP speculative decoding (--engine sanctum-mlx/omlx)."),
@@ -804,6 +809,12 @@ def _run_ds4_up(
     local_model = str(Path(model).expanduser())
     remote_model_expr = _remote_safe_model_expr(model)
     vision_candidate = vision if vision is not None else DEFAULT_DS4_VISION_MODEL
+    if steering_file is None:
+        steering_candidate: str | None = DEFAULT_DS4_STEERING_FILE
+    elif steering_file.strip().lower() in ("", "none", "off", "false"):
+        steering_candidate = None
+    else:
+        steering_candidate = steering_file.strip()
     coord_target = "127.0.0.1" if coordinator.is_local else validate_tb5_peer_host(coordinator.ssh_target)
 
     ssh_keepalive = [
@@ -839,11 +850,11 @@ def _run_ds4_up(
             server_cmd.append("--ssd-streaming")
         if vision_candidate and Path(vision_candidate).expanduser().is_file():
             server_cmd.extend(["--vision", str(Path(vision_candidate).expanduser())])
-        if steering_file:
+        if steering_candidate and Path(steering_candidate).expanduser().is_file():
             server_cmd.extend(
                 [
                     "--dir-steering-file",
-                    str(Path(steering_file).expanduser()),
+                    str(Path(steering_candidate).expanduser()),
                     "--dir-steering-ffn",
                     f"{steering_ffn:g}",
                 ]
@@ -866,40 +877,23 @@ def _run_ds4_up(
         ]
         if ssd_streaming:
             ds4_args.append("--ssd-streaming")
-        if steering_file:
-            ds4_args.extend(
-                [
-                    "--dir-steering-file",
-                    _remote_safe_model_expr(steering_file),
-                    "--dir-steering-ffn",
-                    shlex.quote(f"{steering_ffn:g}"),
-                ]
-            )
-        vision_setup = ""
+        optional_clauses: list[str] = []
         if vision_candidate:
             vision_expr = _remote_safe_model_expr(vision_candidate)
-            vision_setup = (
-                f'VISION_ARG=""; if [ -f {vision_expr} ]; then VISION_ARG="--vision"; fi; '
+            optional_clauses.append(f'if [ -f {vision_expr} ]; then set -- "$@" --vision {vision_expr}; fi')
+        if steering_candidate:
+            steering_expr = _remote_safe_model_expr(steering_candidate)
+            optional_clauses.append(
+                f'if [ -f {steering_expr} ]; then set -- "$@" --dir-steering-file {steering_expr} '
+                f"--dir-steering-ffn {shlex.quote(f'{steering_ffn:g}')}; fi"
             )
-            remote_server_script = (
-                f"{vision_setup}"
-                f'mkdir -p "$HOME"/.ds4/server-kv && '
-                f"if [ -n \"$VISION_ARG\" ]; then "
-                f"exec /bin/sh {remote_guard_expr} --bridge bridge0 "
-                f'--lock-file "$HOME"/.sanctum/state/cathedral-tb5-ds4.lock -- '
-                f"{' '.join(ds4_args)} --vision {vision_expr}; "
-                f"else "
-                f"exec /bin/sh {remote_guard_expr} --bridge bridge0 "
-                f'--lock-file "$HOME"/.sanctum/state/cathedral-tb5-ds4.lock -- '
-                f"{' '.join(ds4_args)}; fi"
-            )
-        else:
-            remote_server_script = (
-                f'mkdir -p "$HOME"/.ds4/server-kv && '
-                f"exec /bin/sh {remote_guard_expr} --bridge bridge0 "
-                f'--lock-file "$HOME"/.sanctum/state/cathedral-tb5-ds4.lock -- '
-                f"{' '.join(ds4_args)}"
-            )
+        base_set = (
+            f"set -- /bin/sh {remote_guard_expr} --bridge bridge0 "
+            f'--lock-file "$HOME"/.sanctum/state/cathedral-tb5-ds4.lock -- '
+            f"{' '.join(ds4_args)}"
+        )
+        clause_chain = "; ".join([base_set, *optional_clauses, 'exec "$@"'])
+        remote_server_script = f'mkdir -p "$HOME"/.ds4/server-kv && {clause_chain}'
         server_cmd = [*ssh_keepalive, coord_target, remote_server_script]
 
     if dry_run:
@@ -912,7 +906,8 @@ def _run_ds4_up(
             "vision": vision_candidate,
             "ctx": clean_ctx,
             "ssd_streaming": ssd_streaming,
-            "steering_file": steering_file,
+            "steering_file": steering_candidate,
+            "steering_ffn": steering_ffn if steering_candidate else None,
             "coordinator": coordinator.name,
             "local_tunnel_port": port,
             "plan": plan.to_dict(),
@@ -1075,6 +1070,8 @@ def _run_ds4_up(
                     "endpoint": local_endpoint,
                     "model": model,
                     "vision": vision_candidate,
+                    "steering_file": steering_candidate,
+                    "steering_ffn": steering_ffn if steering_candidate else None,
                     "ctx": clean_ctx,
                     "ssd_streaming": ssd_streaming,
                     "boot_sec": boot_sec,
@@ -1116,6 +1113,8 @@ def _run_ds4_up(
         "endpoint": local_endpoint,
         "model": model,
         "vision": vision_candidate,
+        "steering_file": steering_candidate,
+        "steering_ffn": steering_ffn if steering_candidate else None,
         "ctx": clean_ctx,
         "ssd_streaming": ssd_streaming,
         "boot_sec": boot_sec,

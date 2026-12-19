@@ -528,6 +528,22 @@ def test_sanctum_mlx_pipeline_plan_and_default_dry_run_and_reap(
     assert "--host 127.0.0.1 --port 31337" in ds4_data["server_command"][-1]
     assert "--ssd-streaming" in ds4_data["server_command"][-1]
     assert "cathedral-tb5-ds4.lock" in ds4_data["server_command"][-1]
+    assert ds4_data["steering_file"] == "~/Projects/ds4/gguf/steering/v41-flash-1214.f32"
+    assert ds4_data["steering_ffn"] == 0.65
+    assert "--dir-steering-file" in ds4_data["server_command"][-1]
+    assert "v41-flash-1214.f32" in ds4_data["server_command"][-1]
+    assert "--dir-steering-ffn 0.65" in ds4_data["server_command"][-1]
+
+    # Explicit `--steering-file none` disables directional steering
+    res_ds4_nosteer = runner.invoke(
+        cli_app,
+        ["hive", "tb5", "up", "--steering-file", "none", "--dry-run", "--json"],
+    )
+    assert res_ds4_nosteer.exit_code == 0, res_ds4_nosteer.output
+    ds4_nosteer = json.loads(res_ds4_nosteer.output)
+    assert ds4_nosteer["steering_file"] is None
+    assert ds4_nosteer["steering_ffn"] is None
+    assert "--dir-steering-file" not in ds4_nosteer["server_command"][-1]
 
     # Non-GLM HF models preserve backward-compatible `mlx-lm` default when --engine is omitted
     res_qwen = runner.invoke(
