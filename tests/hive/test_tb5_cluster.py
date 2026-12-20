@@ -298,7 +298,7 @@ def test_local_park_labels_keep_tts_laya_and_runners_alive_by_default(tmp_path: 
 
     # Default interactive / Auto-Dock mode ONLY parks local LLM seats (leaves TTS, Laya, and runners live)
     assert "haus.sanctum.mlx" in _LOCAL_MLX_LABELS
-    assert "haus.sanctum.omlx-quigon" in _LOCAL_MLX_LABELS
+    assert "haus.sanctum.quigon-seat" in _LOCAL_MLX_LABELS
     assert "haus.sanctum.tts" not in _LOCAL_MLX_LABELS
     assert "haus.sanctum.laya" not in _LOCAL_MLX_LABELS
 

@@ -59,9 +59,9 @@ Pages occupied by compressor:                      0.
 """
 
 
-def test_default_port_is_eleet_and_omlx_quigon_is_parked() -> None:
+def test_default_port_is_eleet_and_quigon_seat_is_parked() -> None:
     assert DEFAULT_CLUSTER_PORT == 31337
-    assert "haus.sanctum.omlx-quigon" in _LOCAL_MLX_LABELS
+    assert "haus.sanctum.quigon-seat" in _LOCAL_MLX_LABELS
     assert "haus.sanctum.mlx" in _LOCAL_MLX_LABELS
 
 

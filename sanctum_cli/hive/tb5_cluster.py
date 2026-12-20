@@ -128,6 +128,7 @@ def validate_tb5_peer_host(host: str) -> str:
 # stay 100% live unless `--park-all` is requested for unattended batch distillation.
 _LOCAL_MLX_LABELS: tuple[str, ...] = (
     "haus.sanctum.mlx",
+    "haus.sanctum.quigon-seat",
     "haus.sanctum.omlx-quigon",
     "haus.sanctum.mlx-coder",
 )
