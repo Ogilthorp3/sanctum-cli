@@ -120,7 +120,7 @@ def _read_tail_from_last_repo_run(target_log: Path, repo: str) -> str | None:
     truncating the ``backup (<repo>)`` start marker while keeping normal-day reads
     to a single 256 KiB block.
     """
-    needle = f"backup ({repo})".encode("utf-8")
+    needle = f"backup ({repo})".encode()
     try:
         with target_log.open("rb") as fh:
             fh.seek(0, os.SEEK_END)
