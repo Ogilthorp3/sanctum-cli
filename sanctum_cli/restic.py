@@ -107,7 +107,56 @@ _RECENT_SNAPS_RE = re.compile(r"\[sanctum-backup [0-9-]+\] → (\S+) recent snap
 _LOG_LINE_RE = re.compile(r"^\[sanctum-backup [0-9-]+\] (.*)$")
 _SNAP_ROW_RE = re.compile(r"^[0-9a-f]{8}\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+")
 _SNAP_COUNT_RE = re.compile(r"^(\d+)\s+snapshots\s*$")
-_MAX_LOG_TAIL_BYTES = 262_144
+_LOG_SCAN_CHUNK_BYTES = 262_144
+_MAX_LOG_SCAN_BYTES = 64 * 1024 * 1024
+
+
+def _read_tail_from_last_repo_run(target_log: Path, repo: str) -> str | None:
+    """Stream backwards from EOF in 256 KiB blocks until locating the latest
+    ``[sanctum-backup ...] → <label> backup (<repo>)`` start line (up to 64 MiB),
+    then return the decoded log slice from that run's start line to EOF.
+
+    Prevents multi-megabyte Sunday GFS ``restic forget --prune`` path tables from
+    truncating the ``backup (<repo>)`` start marker while keeping normal-day reads
+    to a single 256 KiB block.
+    """
+    needle = f"backup ({repo})".encode("utf-8")
+    try:
+        with target_log.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            if size == 0:
+                return ""
+            min_offset = max(0, size - _MAX_LOG_SCAN_BYTES)
+            cursor = size
+            carry = b""
+            start_offset: int | None = None
+            while cursor > min_offset:
+                read_start = max(min_offset, cursor - _LOG_SCAN_CHUNK_BYTES)
+                fh.seek(read_start, os.SEEK_SET)
+                chunk = fh.read(cursor - read_start)
+                window = chunk + carry
+                pos = window.rfind(needle)
+                if pos != -1:
+                    line_start = window.rfind(b"\n", 0, pos)
+                    if line_start == -1 and read_start > 0:
+                        back_start = max(0, read_start - 512)
+                        fh.seek(back_start, os.SEEK_SET)
+                        prefix = fh.read(read_start - back_start)
+                        nl = prefix.rfind(b"\n")
+                        start_offset = back_start if nl == -1 else back_start + nl + 1
+                    else:
+                        rel = 0 if line_start == -1 else line_start + 1
+                        start_offset = read_start + rel
+                    break
+                carry = chunk[: min(len(chunk), len(needle) + 128)]
+                cursor = read_start
+            if start_offset is None:
+                start_offset = max(0, size - _LOG_SCAN_CHUNK_BYTES)
+            fh.seek(start_offset, os.SEEK_SET)
+            return fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,13 +201,8 @@ def removable_volume_tcc_receipt(
         if log_path is not None
         else Path.home() / ".openclaw" / "logs" / "sanctum-backup.log"
     )
-    try:
-        with target_log.open("rb") as fh:
-            fh.seek(0, os.SEEK_END)
-            size = fh.tell()
-            fh.seek(max(0, size - _MAX_LOG_TAIL_BYTES), os.SEEK_SET)
-            text = fh.read().decode("utf-8", errors="replace")
-    except OSError:
+    text = _read_tail_from_last_repo_run(target_log, repo)
+    if text is None:
         return None
 
     local_tz = datetime.now().astimezone().tzinfo or UTC

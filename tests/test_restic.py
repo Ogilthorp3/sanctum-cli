@@ -217,3 +217,59 @@ snapshot 2a327c49 saved
             )
             is None
         )
+
+    # Multi-megabyte Sunday GFS `restic forget --prune` path tables (>256 KiB, e.g. 2.2 MiB)
+    # between `→ Ark backup` and `→ Ark recent snapshots:` MUST still locate the run start
+    # via backward chunk scanning, while still failing closed if a later run logged FAILED.
+    sunday_gfs_padding = (" " * 80 + "/Users/operator/Projects/repo-data-chunk\n") * 20_000
+    assert len(sunday_gfs_padding.encode("utf-8")) > 2_000_000
+    sunday_log = tmp_path / "sunday-gfs-backup.log"
+    sunday_log.write_text(
+        f"""\
+[sanctum-backup 20261220-050006] → Ark backup (/Volumes/FakeArk/sanctum-restic)
+snapshot f83ff898 saved
+[sanctum-backup 20261220-050006] WARN: Ark backup completed with non-fatal read warnings (rc=3, snapshot saved)
+[sanctum-backup 20261220-050006] → Ark forget+prune (Sunday — GFS 7d/4w/12m)
+{sunday_gfs_padding}
+[sanctum-backup 20261220-050006] → Ark recent snapshots:
+f83ff898  {snap_str}  sanctum-hub.local  daily   37.082 GiB
+-------------------------------------------------------------
+1 snapshots
+[sanctum-backup 20261220-050006] === Sanctum backup complete ===
+""",
+        encoding="utf-8",
+    )
+    with patch.object(Path, "is_dir", return_value=True):
+        sunday_rec = removable_volume_tcc_receipt(
+            "/Volumes/FakeArk/sanctum-restic",
+            "Fatal: unable to open config file: open /Volumes/FakeArk/sanctum-restic/config: operation not permitted",
+            log_path=sunday_log,
+            now=now_local.astimezone(UTC),
+        )
+        assert sunday_rec is not None
+        assert sunday_rec.status == "OPERATIONAL"
+        assert sunday_rec.snapshot_count == 1
+
+        # Exact 256 KiB chunk-boundary straddle: `[sanctum-backup ...]` prefix sits just before
+        # `read_start` while `backup (<repo>)` lands in the current chunk.
+        tail_body = (
+            f"[sanctum-backup 20261220-050006] → Ark backup (/Volumes/FakeArk/sanctum-restic)\n"
+            f"snapshot f83ff898 saved\n"
+            f"[sanctum-backup 20261220-050006] → Ark recent snapshots:\n"
+            f"f83ff898  {snap_str}  sanctum-hub.local  daily   37.082 GiB\n"
+            f"1 snapshots\n"
+        )
+        tail_bytes = tail_body.encode("utf-8")
+        needle_offset_in_line = tail_bytes.index(b"backup (/Volumes/FakeArk/sanctum-restic)")
+        # Pad after tail_body so `(size - 262_144)` lands right inside the `[sanctum-backup ...]` prefix!
+        pad_after = b"#" * (262_144 - (len(tail_bytes) - (needle_offset_in_line - 5))) + b"\n"
+        straddle_log = tmp_path / "straddle-backup.log"
+        straddle_log.write_bytes(b"old-line\n" + tail_bytes + pad_after)
+        straddle_rec = removable_volume_tcc_receipt(
+            "/Volumes/FakeArk/sanctum-restic",
+            "operation not permitted",
+            log_path=straddle_log,
+            now=now_local.astimezone(UTC),
+        )
+        assert straddle_rec is not None
+        assert straddle_rec.status == "OPERATIONAL"
