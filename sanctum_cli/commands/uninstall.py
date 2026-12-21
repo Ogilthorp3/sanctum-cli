@@ -11,7 +11,7 @@ What it touches:
     the plist file (orphan plists are worse than missing services)
   - Keychain: revoke every ``sanctum/...`` entry via ``security
     delete-generic-password``
-  - Homebrew tap: untap ``ogilthorp3/sanctum`` (next ``brew install``
+  - Homebrew tap: untap ``sanctum-haus/sanctum`` (next ``brew install``
     will re-tap on demand)
   - SanctumBridge.app + SanctumLauncher.app: rename with
     ``.uninstalled-YYYY-MM-DD`` suffix (recoverable for ~30 days)
@@ -160,18 +160,18 @@ def _revoke_keychain_entries() -> list[str]:
 
 
 def _untap_homebrew() -> bool:
-    """Uninstall ``ogilthorp3/sanctum/sanctum-cli`` if present, then untap ``ogilthorp3/sanctum``."""
+    """Uninstall ``sanctum-haus/sanctum/sanctum-cli`` if present, then untap ``sanctum-haus/sanctum``."""
     if not shutil.which("brew"):
         return False
     installed = subprocess.run(
-        ["brew", "list", "--versions", "ogilthorp3/sanctum/sanctum-cli"],
+        ["brew", "list", "--versions", "sanctum-haus/sanctum/sanctum-cli"],
         capture_output=True,
         text=True,
         check=False,
     )
     if installed.returncode == 0:
         uninstalled = subprocess.run(
-            ["brew", "uninstall", "ogilthorp3/sanctum/sanctum-cli"],
+            ["brew", "uninstall", "sanctum-haus/sanctum/sanctum-cli"],
             capture_output=True,
             text=True,
             check=False,
@@ -179,7 +179,7 @@ def _untap_homebrew() -> bool:
         if uninstalled.returncode != 0:
             return False
     result = subprocess.run(
-        ["brew", "untap", "ogilthorp3/sanctum"],
+        ["brew", "untap", "sanctum-haus/sanctum"],
         capture_output=True,
         text=True,
         check=False,
@@ -229,7 +229,7 @@ def uninstall_command(
         "[dim]Will[/]:",
         "  · bootout every haus.sanctum.* LaunchAgent + rename plists .uninstalled-YYYY-MM-DD",
         "  · revoke sanctum Keychain entries (OpenRouter, Anthropic, Gemini, R2, etc.)",
-        "  · uninstall sanctum-cli + untap ogilthorp3/sanctum from Homebrew",
+        "  · uninstall sanctum-cli + untap sanctum-haus/sanctum from Homebrew",
         "  · rename SanctumBridge.app + SanctumLauncher.app with .uninstalled suffix",
         "",
         "[dim]Will NOT touch[/]:",
@@ -272,7 +272,7 @@ def uninstall_command(
 
     console.print("[bold]Step 3.[/] Homebrew package & tap")
     if _untap_homebrew():
-        console.print("  uninstalled sanctum-cli and untapped ogilthorp3/sanctum")
+        console.print("  uninstalled sanctum-cli and untapped sanctum-haus/sanctum")
     else:
         console.print("  [dim]brew/tap not present or uninstall/untap skipped[/]")
 
@@ -291,6 +291,6 @@ def uninstall_command(
         "[bold green]Uninstall complete.[/]\n\n"
         "Sanctum services are stopped. The brew formula and tap are removed. Your data was preserved at ~/.sanctum/ "
         "(unless you used --purge — in which case it's at ~/.sanctum.purged-…, recoverable for ~30 days).\n\n"
-        "To reinstall: [cyan]brew install ogilthorp3/sanctum/sanctum-cli && sanctum onboard --recipe family[/]"
+        "To reinstall: [cyan]brew install sanctum-haus/sanctum/sanctum-cli && sanctum onboard --recipe family[/]"
     )
     console.print(Panel(body, border_style="green", padding=(1, 2)))

@@ -296,7 +296,7 @@ def test_c03_dragon_bundle_fails_closed_on_bad_sha256_and_untrusted_url(
 
     with pytest.raises(ValueError, match="HTTPS"):
         dragon_cmd._download_and_verify_bundle(
-            "http://github.com/Ogilthorp3/homebrew-sanctum/releases/download/dragon-2/x.zip",
+            "http://github.com/sanctum-haus/homebrew-sanctum/releases/download/dragon-2/x.zip",
             valid_sha,
             d_dir,
             transport=transport,

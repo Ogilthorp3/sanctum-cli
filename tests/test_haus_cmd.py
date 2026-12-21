@@ -546,7 +546,7 @@ def test_c03_rust_suite_fails_closed_on_bad_sha256_and_untrusted_url(
     for bad_sha in ("", "   ", "abc123", "z" * 64):
         with pytest.raises(ValueError, match="SHA-256"):
             haus_cmd.download_and_install_rust_suite(
-                "https://github.com/Ogilthorp3/homebrew-sanctum/releases/download/v1/rust.tar.gz",
+                "https://github.com/sanctum-haus/homebrew-sanctum/releases/download/v1/rust.tar.gz",
                 bad_sha,
                 bin_dir,
                 transport=transport,
@@ -556,7 +556,7 @@ def test_c03_rust_suite_fails_closed_on_bad_sha256_and_untrusted_url(
     # 2. Non-HTTPS or non-allowlisted release URL MUST fail closed
     with pytest.raises(ValueError, match="HTTPS"):
         haus_cmd.download_and_install_rust_suite(
-            "http://github.com/Ogilthorp3/homebrew-sanctum/releases/download/v1/rust.tar.gz",
+            "http://github.com/sanctum-haus/homebrew-sanctum/releases/download/v1/rust.tar.gz",
             valid_sha,
             bin_dir,
             transport=transport,

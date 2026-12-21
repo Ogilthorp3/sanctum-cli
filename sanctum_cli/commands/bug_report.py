@@ -27,8 +27,8 @@ from sanctum_cli.mesh.metrics import detect_chip, detect_os, detect_ram_gb
 
 console = Console()
 
-ISSUES_NEW_URL = "https://github.com/Ogilthorp3/sanctum-cli/issues/new"
-FEEDBACK_FORM_URL = "https://github.com/Ogilthorp3/sanctum-cli/issues/new?template=beta_feedback.yml"
+ISSUES_NEW_URL = "https://github.com/sanctum-haus/sanctum-cli/issues/new"
+FEEDBACK_FORM_URL = "https://github.com/sanctum-haus/sanctum-cli/issues/new?template=beta_feedback.yml"
 
 # Patterns scrubbed unconditionally before any diagnostic leaves the machine.
 _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -224,7 +224,7 @@ def bug_report_command(
     console.print(Panel(md, title="Sanctum Redacted Bug Report", border_style="cyan"))
     if copied:
         console.print("[green]✓[/] Copied redacted report to clipboard.")
-    console.print(f"[dim]Feedback form:[/] {FEEDBACK_FORM_URL}")
+    console.print(f"[dim]Feedback form:[/] {FEEDBACK_FORM_URL}", soft_wrap=True)
 
     if not no_open:
         opened = webbrowser.open(url)

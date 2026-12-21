@@ -17,7 +17,7 @@ uninstall:
   revoke_secrets: [r2-account-id, r2-access-key-id, r2-secret-access-key]
   remove_paths: []
   rename_suffix: ".uninstalled-{date}"
-docs: https://github.com/Ogilthorp3/sanctum-cli/blob/main/docs/backup.md
+docs: https://github.com/sanctum-haus/sanctum-cli/blob/main/docs/backup.md
 demo: sanctum backup snapshots
 soak:
   min_days: 7

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.22] - 2026-12-21
+
+### Added
+
+- **Productized Screen-Time Holidays CLI (`sanctum screen-time holidays`)**:
+  - Adds `list`, `add`, `remove`, and `import` supporting `.ics`, `webcal://`, `.yaml`, `.json`, and text `.pdf` school calendars with dry-run diff preview and `--apply`.
+
+### Changed
+
+- **Official `sanctum-haus` GitHub Organization**:
+  - Migrates canonical repository, Homebrew tap (`sanctum-haus/sanctum`), issue links, release download URLs, and keyless Sigstore / SLSA provenance attestations to `https://github.com/sanctum-haus`.
+
 ## [1.0.21] - 2026-12-21
 
 ### Added

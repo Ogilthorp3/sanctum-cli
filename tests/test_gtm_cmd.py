@@ -32,7 +32,7 @@ def test_lint_gtm_copy_clean_post1() -> None:
 def test_lint_gtm_copy_rejects_em_dash_slop_url_and_tos() -> None:
     bad = (
         f"Thrilled to announce {EM_DASH} visit https://sanctum.run and "
-        "https://github.com/Ogilthorp3/sanctum-cli via proxyd :3456 #LocalAI"
+        "https://github.com/sanctum-haus/sanctum-cli via proxyd :3456 #LocalAI"
     )
     verdict = lint_gtm_copy(bad, channel="x", part="post1")
     assert verdict["ok"] is False

@@ -34,7 +34,7 @@ def _make_mock_transport(captured: list[tuple[str, str, dict | None]]) -> httpx.
                 json={
                     "latest_version": "1.2.0",
                     "min_supported": "1.0.0",
-                    "release_url": "https://github.com/Ogilthorp3/sanctum-cli/releases/latest",
+                    "release_url": "https://github.com/sanctum-haus/sanctum-cli/releases/latest",
                 },
             )
         if request.method == "GET" and request.url.path == "/analytics":

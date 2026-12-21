@@ -337,7 +337,7 @@ def yoda_setup(
         subprocess.run(_npm_global_install_cmd("openclaw@latest", npm_bin=npm_bin), check=True)
     except subprocess.CalledProcessError as exc:
         console.print(f"[red]Runtime dependency install failed (exit {exc.returncode}).[/]")
-        console.print("[dim]Share what broke with `sanctum bug-report` or https://github.com/Ogilthorp3/sanctum-cli/issues[/]")
+        console.print("[dim]Share what broke with `sanctum bug-report` or https://github.com/sanctum-haus/sanctum-cli/issues[/]")
         raise typer.Exit(code=1) from exc
     openclaw_bin = _resolve_openclaw_bin()
     if not openclaw_bin:

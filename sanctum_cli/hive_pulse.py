@@ -1,6 +1,6 @@
 """Sovereign, opt-in Hive Pulse + lightweight version check.
 
-Privacy contract (auditable at https://github.com/Ogilthorp3/sanctum-docs/tree/main/workers/hive-pulse):
+Privacy contract (auditable at https://github.com/sanctum-haus/sanctum-docs/tree/main/workers/hive-pulse):
   - Node heartbeats are STRICTLY OPT-IN (off until ``sanctum hive join`` or explicit
     opt-in during ``sanctum onboard``).
   - Sends only anonymous hardware/macro attributes: locally generated hex ``node_id``,

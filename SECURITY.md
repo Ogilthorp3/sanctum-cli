@@ -12,7 +12,7 @@ visible to everyone and can put users at risk before a fix ships.
 Instead, report privately through either:
 
 - **GitHub Security Advisories** — the preferred channel. Open a draft advisory
-  at <https://github.com/ogilthorp3/sanctum-cli/security/advisories/new>. This
+  at <https://github.com/sanctum-haus/sanctum-cli/security/advisories/new>. This
   keeps the report private and lets us collaborate on a fix and a CVE.
 - **Email** — `security@sanctum.run`. Encrypt with our public key if the report
   contains sensitive details.

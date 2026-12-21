@@ -1,6 +1,6 @@
 """``sanctum update`` — pull the latest sanctum-cli via the Homebrew tap.
 
-Wraps ``brew upgrade ogilthorp3/sanctum/sanctum-cli`` with a self-test
+Wraps ``brew upgrade sanctum-haus/sanctum/sanctum-cli`` with a self-test
 gate: refuses to call it "done" unless ``sanctum self-test`` passes
 after the upgrade. The two-line equivalent for the operator, but the
 self-test gate is the value-add (an upgrade that silently broke
@@ -75,12 +75,12 @@ def update_command(
             raise typer.Exit(code=1)
         console.print("  ok")
 
-    console.print("[bold]Step 2.[/] brew upgrade ogilthorp3/sanctum/sanctum-cli")
+    console.print("[bold]Step 2.[/] brew upgrade sanctum-haus/sanctum/sanctum-cli")
     if dry_run:
         console.print("  [dim](dry-run, skipping)[/]")
     else:
         r = subprocess.run(
-            ["brew", "upgrade", "ogilthorp3/sanctum/sanctum-cli"],
+            ["brew", "upgrade", "sanctum-haus/sanctum/sanctum-cli"],
             capture_output=True, text=True,
         )
         # `brew upgrade` exits 0 even if already up-to-date; useful messages

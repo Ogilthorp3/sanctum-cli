@@ -40,7 +40,7 @@ def test_update_spawns_subprocess_self_test_never_in_process(monkeypatch) -> Non
     assert res.exit_code == 0, res.output
     assert calls == [
         ["brew", "update"],
-        ["brew", "upgrade", "ogilthorp3/sanctum/sanctum-cli"],
+        ["brew", "upgrade", "sanctum-haus/sanctum/sanctum-cli"],
         ["/opt/homebrew/bin/sanctum", "self-test"],
     ]
 

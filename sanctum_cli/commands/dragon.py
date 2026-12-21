@@ -47,7 +47,7 @@ ENV_DRAGON_DIR = "SANCTUM_DRAGON_DIR"
 DEFAULT_DRAGON_TAG = "dragon-3"
 DEFAULT_DRAGON_ADAPTER = "arete-dragon3-e01c1e96e728"
 DEFAULT_DRAGON_URL = (
-    "https://github.com/Ogilthorp3/homebrew-sanctum/releases/download/"
+    "https://github.com/sanctum-haus/homebrew-sanctum/releases/download/"
     "dragon-3/sanctum-dragon-guest.zip"
 )
 DEFAULT_DRAGON_SHA256 = "6830c387450f4c49d2a85fb6dac85334b81742cb18c92d9e980d7cf0c98ea109"

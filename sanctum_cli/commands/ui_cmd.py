@@ -336,7 +336,7 @@ def render_dashboard_html(*, csrf_token: str) -> str:
       <div class="bar"><span id="disk-bar" style="width:0%"></span></div>
       <div id="seats-text" class="muted"></div>
       <div class="actions">
-        <a id="btn-feedback" class="btn-link btn-hi" href="https://github.com/Ogilthorp3/sanctum-cli/issues/new?template=beta_feedback.yml" target="_blank" rel="noopener noreferrer">Say Hi / 1-Line Beta Feedback ↗</a>
+        <a id="btn-feedback" class="btn-link btn-hi" href="https://github.com/sanctum-haus/sanctum-cli/issues/new?template=beta_feedback.yml" target="_blank" rel="noopener noreferrer">Say Hi / 1-Line Beta Feedback ↗</a>
         <button id="btn-bug" type="button">Copy Redacted Bug Report</button>
         <a id="btn-seal" class="btn-link" href="/api/seal.svg" download="sanctum-sovereign-seal.svg" style="display:none">Download Sovereign SVG Seal</a>
       </div>

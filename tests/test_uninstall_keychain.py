@@ -46,9 +46,9 @@ def test_untap_homebrew_uninstalls_formula_before_untap(monkeypatch):
 
     assert uninstall._untap_homebrew() is True
     assert calls == [
-        ["brew", "list", "--versions", "ogilthorp3/sanctum/sanctum-cli"],
-        ["brew", "uninstall", "ogilthorp3/sanctum/sanctum-cli"],
-        ["brew", "untap", "ogilthorp3/sanctum"],
+        ["brew", "list", "--versions", "sanctum-haus/sanctum/sanctum-cli"],
+        ["brew", "uninstall", "sanctum-haus/sanctum/sanctum-cli"],
+        ["brew", "untap", "sanctum-haus/sanctum"],
     ]
 
 
@@ -67,8 +67,8 @@ def test_untap_homebrew_skips_uninstall_when_not_installed_and_handles_missing_b
     monkeypatch.setattr(uninstall.subprocess, "run", fake_run)
     assert uninstall._untap_homebrew() is True
     assert calls == [
-        ["brew", "list", "--versions", "ogilthorp3/sanctum/sanctum-cli"],
-        ["brew", "untap", "ogilthorp3/sanctum"],
+        ["brew", "list", "--versions", "sanctum-haus/sanctum/sanctum-cli"],
+        ["brew", "untap", "sanctum-haus/sanctum"],
     ]
 
     monkeypatch.setattr(uninstall.shutil, "which", lambda _name: None)
@@ -91,5 +91,5 @@ def test_uninstall_cli_dry_run_mentions_uninstall_and_untap(monkeypatch):
     res = CliRunner().invoke(app, ["uninstall", "--dry-run", "--yes"])
     assert res.exit_code == 0, res.output
     assert "uninstall sanctum-cli" in res.output
-    assert "untap ogilthorp3/sanctum" in res.output
+    assert "untap sanctum-haus/sanctum" in res.output
     assert called is False

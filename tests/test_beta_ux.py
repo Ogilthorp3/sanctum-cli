@@ -77,7 +77,7 @@ def test_bug_report_cli_json_and_markdown(monkeypatch: pytest.MonkeyPatch) -> No
     )
     assert res_md.exit_code == 0, res_md.output
     assert "Sanctum Redacted Bug Report" in res_md.output
-    assert "github.com/Ogilthorp3/sanctum-cli/issues/new" in res_md.output
+    assert "github.com/sanctum-haus/sanctum-cli/issues/new" in res_md.output
 
 
 def test_haus_resolve_client_cert_and_subscription_seats(
@@ -318,7 +318,7 @@ def test_ui_beta_feedback_url_chips_and_expand_card(monkeypatch: pytest.MonkeyPa
         ram_gb=64,
         seal_title="Seed #1 — First Beyond the Walls",
     )
-    assert url.startswith("https://github.com/Ogilthorp3/sanctum-cli/issues/new?")
+    assert url.startswith("https://github.com/sanctum-haus/sanctum-cli/issues/new?")
     assert "template=beta_feedback.yml" in url
     assert "sanctum-version=1.0.11" in url
     assert "Apple+M4+Pro" in url
