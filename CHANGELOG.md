@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.21] - 2026-12-21
+
+### Added
+
+- **Thunderbolt 5 `ds4` Directional Steering Vector (`sanctum hive tb5`)**:
+  - Automatically enables the `1214` Heretic directional steering vector for `ds4-server` when present on the TB5 peer.
+
+### Changed
+
+- **Engine-Agnostic Seat Label (`sanctum hive tb5`)**:
+  - Adopts `haus.sanctum.quigon-seat` as the primary `:3301` seat `launchd` label with legacy fallback.
+
+### Fixed
+
+- **Zero-TCC Backup Receipt Scanning (`sanctum backup`)**:
+  - Scans `sanctum-backup.log` backwards for Sunday GFS Zero-TCC receipts so `sanctum status` and `sanctum doctor` resolve the latest verified snapshot accurately.
+- **Beta Portability Cleanliness (`sanctum yoda setup`)**:
+  - Replaces example phone placeholder text with a generic E.164 pattern (`+1XXXXXXXXXX`) so DOD-2 portability scans pass cleanly (`beta-readiness-check` `BETA-READY`, `0` failures).
+
+### Security
+
+- **Rust Engine Suite `rust-v1.0.12`: 165 Formal Proofs Live, Pavlov `:1904` Dual-Engine Reflex, MLX `v0.33.0`, VoxCPM2 48 kHz TTS & Cold-Boot Hardening (`sanctum haus install`, `sanctum haus update`)**:
+  - Advances `DEFAULT_RUST_TAG` to `rust-v1.0.12` (`sanctum-rs@15b0721` + `sanctum-vault@3e1c5aa`, `31` Developer ID signed `arm64` Mach-O binaries, `0` Homebrew dylibs, `0` forbidden `/Users/` strings, Apple notary submission `5ad36902-0068-4f14-a026-142ff8ae4b57`, `SHA-256: 77473652f74686281cf052b9110a226da72594f397a30140911fc3182bc9a299`).
+  - **Dual formal verification live (`sanctum-verified`, `proxyd`, `sanctum-force-flow`, 8 P0 daemons):** Expands Kani bounded model checks to `37` proofs and Verus Z3 unbounded proofs to `128`, wired live into `BudgetLedger`, proxy A.3/PR-2 invariants, and Force Flow `StandingChain`.
+  - **Pavlov `:1904` dual-engine reflex (`sanctum-reflex`, `sanctum-thalamus`, `proxyd`):** Moves Laya System 1 reflex daemon to port `:1904` with primary `421M` plus lazy `laya-multilingual` `322M` routing, `100%` EN/QC-FR dict-criteria accuracy, and Thalamus auto-salience stamping.
+  - **MLX `v0.33.0` and Apple Silicon stability (`sanctum-mlx`, `castellan`):** Promotes vendored MLX to `v0.33.0`, eliminates PLE mmap `SIGBUS`, serializes `512`-token AGX prefill chunks, adds Lima `vz` guest RAM accounting in `castellan`, adds opt-in Glimmer 1.5 numeric effort plus direct `to=user` fast path, and retries non-loopback TLS binds during cold boot.
+  - **VoxCPM2 48 kHz TTS & version-agnostic sub-proxies (`sanctum-tts`, `sanctum-agy-proxy`, `sanctum-grok-proxy`):** Adds VoxCPM2 48 kHz multi-voice adapter registration and dynamic 48/24 kHz WAV detection, retires `:9633` ANE TTS while preserving `voice=default` ACL aliases, replaces hardcoded model codename pins with version-first dynamic flagship selection, and adds multimodal audio/image staging plus `json_schema` support.
+  - **Cold-boot hardening (`sanctum-pq-terminator`, `sanctum-triage`, `sanctum-watchdog`, `sanctum-chi`):** Adds tailnet bind waits, boot-ready deferral, and hardened `sanctum-chi fseventsd` `pgrep` timeout plus retry under cold-boot CPU spikes.
+
 ## [1.0.20] - 2026-12-17
 
 ### Added

@@ -269,7 +269,7 @@ def update_yoda_if_needed(*, dry_run: bool = False) -> tuple[bool, str]:
 def yoda_setup(
     bot_number: Annotated[
         str | None,
-        typer.Option("--bot-number", help="Dedicated Signal bot number in E.164 (e.g. +15551234567)."),
+        typer.Option("--bot-number", help="Dedicated Signal bot number in E.164 (e.g. +1XXXXXXXXXX)."),
     ] = None,
     mode: Annotated[
         str,
@@ -440,7 +440,7 @@ def yoda_setup(
 
     # Step 4: Signal bot number & pairing
     console.print("\n[bold]Step 3.[/] Pairing Signal account for Yoda…")
-    raw_num = bot_number or Prompt.ask("  Yoda's dedicated Signal phone number (e.g. +15551234567)")
+    raw_num = bot_number or Prompt.ask("  Yoda's dedicated Signal phone number (e.g. +1XXXXXXXXXX)")
     e164 = normalize_e164(raw_num)
     if not e164:
         console.print(f"[red]Invalid E.164 phone number:[/] {raw_num!r}")

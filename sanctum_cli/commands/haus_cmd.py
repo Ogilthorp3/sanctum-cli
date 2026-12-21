@@ -64,12 +64,12 @@ app = typer.Typer(
 )
 
 ENV_RUST_STATE = "SANCTUM_RUST_STATE"
-DEFAULT_RUST_TAG = "rust-v1.0.11"
+DEFAULT_RUST_TAG = "rust-v1.0.12"
 DEFAULT_RUST_URL = (
     "https://github.com/Ogilthorp3/homebrew-sanctum/releases/download/"
-    "rust-v1.0.11/sanctum-rust-suite-arm64.tar.gz"
+    "rust-v1.0.12/sanctum-rust-suite-arm64.tar.gz"
 )
-DEFAULT_RUST_SHA256 = "6ca2e246f94a8ae87bff6e89afea216da54a0563c20e80bac91e990c8ff83e55"
+DEFAULT_RUST_SHA256 = "77473652f74686281cf052b9110a226da72594f397a30140911fc3182bc9a299"
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 ALLOWED_RELEASE_HOSTS: frozenset[str] = frozenset(
     {

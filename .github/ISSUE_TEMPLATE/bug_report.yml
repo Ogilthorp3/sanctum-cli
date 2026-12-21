@@ -15,7 +15,7 @@ body:
     attributes:
       label: sanctum-cli version
       description: Run `sanctum --version`.
-      placeholder: "1.0.20"
+      placeholder: "1.0.21"
     validations:
       required: true
 
