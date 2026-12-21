@@ -46,6 +46,7 @@ from sanctum_cli.commands import devices as devices_cmd
 from sanctum_cli.commands import (
     dragon as dragon_cmd,
 )
+from sanctum_cli.commands import holidays as holidays_cmd
 from sanctum_cli.commands import keychain_cmd as keychain_command
 from sanctum_cli.commands import keys_backup as keys_backup_cmd
 from sanctum_cli.commands import logs as logs_cmd
@@ -566,13 +567,13 @@ def schedule_top() -> None:
     schedule_cmd.schedule_command()
 
 
-screentime_app = typer.Typer(help="Screen-time coverage + phone enforcement mode.")
+screentime_app = typer.Typer(help="Screen-time coverage, phone mode, and school holidays.")
 app.add_typer(screentime_app, name="screen-time")
 
-
-@screentime_app.callback()
-def _screentime_gate() -> None:
-    haus_required("screen-time")
+holidays_app = typer.Typer(
+    help="List, add, remove, or import school holidays and exam periods."
+)
+screentime_app.add_typer(holidays_app, name="holidays")
 
 
 @screentime_app.command(
@@ -580,6 +581,7 @@ def _screentime_gate() -> None:
     help="Show which personal devices are network-enforced vs deferred to Apple Screen Time.",
 )
 def screentime_coverage() -> None:
+    haus_required("screen-time")
     try:
         screentime_cmd.coverage_command()
     except SanctumError as exc:
@@ -596,6 +598,7 @@ def screentime_compat(
         bool, typer.Option("--strict", help="Treat warnings as failures (onboarding gate).")
     ] = False,
 ) -> None:
+    haus_required("screen-time")
     try:
         screentime_cmd.compat_command(strict=strict)
     except SanctumError as exc:
@@ -614,8 +617,122 @@ def screentime_phone_mode(
         bool, typer.Option("--apply", help="Write the change (backs up devices.yaml first).")
     ] = False,
 ) -> None:
+    haus_required("screen-time")
     try:
         screentime_cmd.phone_mode_command(kid=kid, mode=mode, apply=apply)
+    except SanctumError as exc:
+        _report(exc)
+        raise typer.Exit(code=int(exc.exit_code)) from exc
+
+
+@holidays_app.command(
+    "list",
+    help="Show configured school holidays and exam periods.",
+)
+def screentime_holidays_list(
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", help="Operate on a local holidays.yaml file instead of live API."),
+    ] = None,
+    upcoming: Annotated[
+        bool, typer.Option("--upcoming", help="Show active and future entries only.")
+    ] = False,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Emit machine-readable JSON.")
+    ] = False,
+) -> None:
+    if file is None and holidays_cmd.resolve_holidays_file(None) is None:
+        haus_required("screen-time")
+    try:
+        holidays_cmd.list_command(file=file, upcoming=upcoming, as_json=as_json)
+    except SanctumError as exc:
+        _report(exc)
+        raise typer.Exit(code=int(exc.exit_code)) from exc
+
+
+@holidays_app.command(
+    "add",
+    help="Add a holiday or exam range. Previews unless --apply.",
+)
+def screentime_holidays_add(
+    name: Annotated[str, typer.Option("--name", help="Holiday or exam label.")],
+    start: Annotated[str, typer.Option("--start", help="Start date (YYYY-MM-DD).")],
+    end: Annotated[
+        str | None, typer.Option("--end", help="Inclusive end date (YYYY-MM-DD).")
+    ] = None,
+    kind: Annotated[
+        str | None, typer.Option("--kind", help="holiday | exam (auto-detected if omitted).")
+    ] = None,
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", help="Write to a local holidays.yaml instead of live API."),
+    ] = None,
+    apply: Annotated[
+        bool, typer.Option("--apply", help="Apply the change (previews by default).")
+    ] = False,
+) -> None:
+    if file is None:
+        haus_required("screen-time")
+    try:
+        holidays_cmd.add_command(
+            name=name, start=start, end=end, kind=kind, file=file, apply=apply
+        )
+    except SanctumError as exc:
+        _report(exc)
+        raise typer.Exit(code=int(exc.exit_code)) from exc
+
+
+@holidays_app.command(
+    "remove",
+    help="Remove a holiday by exact name. Previews unless --apply.",
+)
+def screentime_holidays_remove(
+    name: Annotated[str, typer.Argument(help="Exact holiday name to remove.")],
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", help="Write to a local holidays.yaml instead of live API."),
+    ] = None,
+    apply: Annotated[
+        bool, typer.Option("--apply", help="Apply the removal (previews by default).")
+    ] = False,
+) -> None:
+    if file is None:
+        haus_required("screen-time")
+    try:
+        holidays_cmd.remove_command(name=name, file=file, apply=apply)
+    except SanctumError as exc:
+        _report(exc)
+        raise typer.Exit(code=int(exc.exit_code)) from exc
+
+
+@holidays_app.command(
+    "import",
+    help="Import a school calendar (.ics, webcal://, .yaml, .json, or text .pdf). Previews unless --apply.",
+)
+def screentime_holidays_import(
+    source: Annotated[str, typer.Argument(help="Local path or https:// / webcal:// calendar URL.")],
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", help="Write to a local holidays.yaml instead of live API."),
+    ] = None,
+    include_all: Annotated[
+        bool,
+        typer.Option("--all", help="Include every calendar event, not just days off and exams."),
+    ] = False,
+    year: Annotated[
+        int | None,
+        typer.Option("--year", help="Default starting year for month-day text calendars."),
+    ] = None,
+    apply: Annotated[
+        bool, typer.Option("--apply", help="Apply imported changes (previews by default).")
+    ] = False,
+) -> None:
+    if file is None:
+        haus_required("screen-time")
+    try:
+        holidays_cmd.import_command(
+            source=source, file=file, include_all=include_all, year=year, apply=apply
+        )
     except SanctumError as exc:
         _report(exc)
         raise typer.Exit(code=int(exc.exit_code)) from exc
