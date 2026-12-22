@@ -146,12 +146,69 @@ def gland_status() -> tuple[bool, int | None]:
     return True, last_exit
 
 
+def _boot_or_login_age() -> int | None:
+    """Seconds since the latest of kernel boot or WindowServer login.
+
+    Used to distinguish a stale pre-reboot panel (waiting for the first
+    StartInterval=120 tick after a slow OS-upgrade reboot) from a dead tick loop.
+    """
+    override = os.environ.get("ENDOCRINE_BOOT_AGE_OVERRIDE")
+    if override is not None and override.strip() != "":
+        try:
+            return int(override.strip())
+        except ValueError:
+            return None
+    ages: list[int] = []
+    try:
+        out = subprocess.run(
+            ["/usr/sbin/sysctl", "-n", "kern.boottime"],
+            capture_output=True, text=True, timeout=5,
+        )
+        if out.returncode == 0:
+            import re
+            m = re.search(r"sec\s*=\s*(\d+)", out.stdout)
+            if m:
+                ages.append(max(0, _now() - int(m.group(1))))
+    except Exception:
+        pass
+    try:
+        out = subprocess.run(
+            ["/bin/ps", "-axo", "etime=,comm="],
+            capture_output=True, text=True, timeout=5,
+        )
+        if out.returncode == 0:
+            for line in out.stdout.splitlines():
+                parts = line.strip().split(None, 1)
+                if len(parts) == 2 and (parts[1] == "WindowServer" or parts[1].endswith("/WindowServer")):
+                    e = parts[0]
+                    d = 0
+                    if "-" in e:
+                        ds, e = e.split("-", 1)
+                        d = int(ds)
+                    segs = [int(x) for x in e.split(":")]
+                    if len(segs) == 3:
+                        ws_s = d * 86400 + segs[0] * 3600 + segs[1] * 60 + segs[2]
+                    elif len(segs) == 2:
+                        ws_s = d * 86400 + segs[0] * 60 + segs[1]
+                    else:
+                        ws_s = d * 86400 + segs[0]
+                    ages.append(max(0, ws_s))
+                    break
+    except Exception:
+        pass
+    return min(ages) if ages else None
+
+
+BOOT_START_GRACE_SEC = int(os.environ.get("ENDOCRINE_BOOT_START_GRACE_SEC", "240"))
+
+
 def diagnose(
     panel: dict | None,
     age: int | None,
     gland_loaded: bool = False,
     gland_last_exit: int | None = None,
     beat_age: int | None = None,
+    boot_age: int | None = None,
 ) -> tuple[str, str]:
     """Pure verdict. Returns (state, detail). HEALTHY when the organ is fine.
 
@@ -185,6 +242,16 @@ def diagnose(
     step_lag = False
     if age is not None and age > STALE_SEC:
         if beat_age is None or beat_age < 0 or beat_age > STALE_SEC:
+            if (
+                gland_loaded
+                and gland_last_exit in (0, None)
+                and boot_age is not None
+                and 0 <= boot_age < BOOT_START_GRACE_SEC
+            ):
+                return "GLAND_STARTING", (
+                    f"panel predates this boot/login (age {age}s, boot/login {boot_age}s ago) "
+                    f"and gland job is loaded with clean exit — first post-boot beat pending"
+                )
             return "GLAND_DOWN", (
                 f"panel stale {age}s (> {STALE_SEC}s) — the gland tick loop has "
                 f"stopped; disposition is frozen"
@@ -254,7 +321,7 @@ def confirm_down_via_lib(state: str) -> bool:
     panel, age = read_panel()
     loaded, last_exit = gland_status()
     beat_age = read_beat_age()
-    again, _ = diagnose(panel, age, loaded, last_exit, beat_age)
+    again, _ = diagnose(panel, age, loaded, last_exit, beat_age, _boot_or_login_age())
     return again == state
 
 
@@ -365,6 +432,14 @@ def self_test() -> int:
     down_ok = down_state == "GLAND_DOWN"
     ok = ok and down_ok
     print(f"  [{'PASS' if down_ok else 'FAIL'}] {'no_beat':10s} -> {down_state} (want GLAND_DOWN)")
+    boot_state, _ = diagnose(stale_panel, 900, True, 0, beat_age=None, boot_age=75)
+    boot_ok = boot_state == "GLAND_STARTING"
+    ok = ok and boot_ok
+    print(f"  [{'PASS' if boot_ok else 'FAIL'}] {'boot_stale':10s} -> {boot_state} (want GLAND_STARTING)")
+    boot_crash, _ = diagnose(stale_panel, 900, True, 1, beat_age=None, boot_age=75)
+    boot_crash_ok = boot_crash == "GLAND_DOWN"
+    ok = ok and boot_crash_ok
+    print(f"  [{'PASS' if boot_crash_ok else 'FAIL'}] {'boot_crash':10s} -> {boot_crash} (want GLAND_DOWN)")
     # Deploy honesty: report whether the sentinel's own launchd label is loaded.
     # This is observational (never affects the PASS/FAIL exit) — it tells the
     # operator if the sentinel is actually running on this host.
@@ -388,7 +463,8 @@ def main() -> None:
     panel, age = read_panel()
     loaded, last_exit = gland_status()
     beat_age = read_beat_age()
-    state, detail = diagnose(panel, age, loaded, last_exit, beat_age)
+    boot_age = _boot_or_login_age()
+    state, detail = diagnose(panel, age, loaded, last_exit, beat_age, boot_age)
     verdict = {"ts": _now(), "state": state, "detail": detail, "age": age}
 
     if "--check" in args:
