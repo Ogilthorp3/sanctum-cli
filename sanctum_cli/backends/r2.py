@@ -43,9 +43,11 @@ from sanctum_cli.backends.b2 import (
     KEYCHAIN_ACCOUNT,
     KEYCHAIN_ACCOUNT_RESTIC,
     KEYCHAIN_SERVICE_RESTIC,
+    STORE_PREFIX,
     _ensure_keychain_entry,
     _gen_passphrase,
     _prompt_validated,
+    _store_to_use_again,
 )
 from sanctum_cli.errors import LocalError, UserError
 
@@ -246,7 +248,7 @@ def _gen_bucket_name() -> str:
     host = socket.gethostname().split(".", 1)[0].lower()
     host = re.sub(r"[^a-z0-9-]", "-", host)[:20]
     suffix = "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(4))
-    candidate = f"sanctum-restic-{host}-{suffix}"
+    candidate = f"{STORE_PREFIX}{host}-{suffix}"
     return candidate[:BUCKET_NAME_MAX]
 
 
@@ -409,11 +411,14 @@ def run_wizard(*, auto_open: bool = True, persist: bool = True) -> _SetupResult:
         f"  [green]✓[/] credentials work · {len(buckets)} existing bucket(s) on this account"
     )
 
-    # 4. Bucket
-    bucket = _gen_bucket_name()
-    console.print(f"\n[bold]Step 3.[/] Creating private bucket [cyan]{bucket}[/] …")
-    _create_bucket(creds, bucket)
-    console.print("  [green]✓[/] bucket ready")
+    # 4. Bucket: the one from before, or a new one
+    stores = {name: f"s3:{creds.endpoint}/{name}" for name in buckets}
+    old = _store_to_use_again(cfg, stores, _restic_env(creds, ""))
+    bucket = old or _gen_bucket_name()
+    if not old:
+        console.print(f"\n[bold]Step 3.[/] Creating private bucket [cyan]{bucket}[/] …")
+        _create_bucket(creds, bucket)
+        console.print("  [green]✓[/] bucket ready")
 
     # 5. Keychain
     console.print("\n[bold]Step 4.[/] Storing credentials + restic passphrase in Keychain …")
@@ -435,17 +440,18 @@ def run_wizard(*, auto_open: bool = True, persist: bool = True) -> _SetupResult:
         )
         console.print("  [dim]reusing existing sanctum-backup-key from Keychain[/]")
 
-    # 6. restic init
     repo = f"s3:{creds.endpoint}/{bucket}"
-    console.print(f"\n[bold]Step 5.[/] Initializing restic repo …\n  [dim]{repo}[/]")
-    env = _restic_env(creds, passphrase)
-    _restic_init(repo, env)
-    console.print("  [green]✓[/] repo initialized")
+    if not old:
+        # 6. restic init
+        console.print(f"\n[bold]Step 5.[/] Initializing restic repo …\n  [dim]{repo}[/]")
+        env = _restic_env(creds, passphrase)
+        _restic_init(repo, env)
+        console.print("  [green]✓[/] repo initialized")
 
-    # 7. Round-trip canary
-    console.print("\n[bold]Step 6.[/] Round-trip test (backup + restore + diff) …")
-    _round_trip(repo, env)
-    console.print("  [green]✓[/] canary survived round-trip")
+        # 7. Round-trip canary
+        console.print("\n[bold]Step 6.[/] Round-trip test (backup + restore + diff) …")
+        _round_trip(repo, env)
+        console.print("  [green]✓[/] canary survived round-trip")
 
     # 8. Persist
     if persist:
