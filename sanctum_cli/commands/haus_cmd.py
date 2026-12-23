@@ -15,7 +15,6 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import hashlib
-import ipaddress
 import json
 import os
 import platform
@@ -36,11 +35,8 @@ from typing import Annotated, Any
 import httpx
 import typer
 import yaml
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import (
     BarColumn,
@@ -61,9 +57,11 @@ from sanctum_cli import (
     preflight,
     release_feed,
     release_trust,
+    upkeep,
 )
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.mesh.metrics import detect_chip, detect_ram_gb
+from sanctum_cli.upkeep import mint_local_pki
 
 console = Console()
 app = typer.Typer(
@@ -182,6 +180,11 @@ def is_fleet_satellite_or_pinned() -> bool:
         config.instance_role(root / "instance.yaml") == "satellite"
         or (root / "bin" / "sanctum-mlx.manifest.json").is_file()
     )
+
+
+def has_daily_upkeep() -> bool:
+    """False on an operator hub and on a satellite: other tools look after their files."""
+    return not (is_operator_haus() or is_fleet_satellite_or_pinned())
 
 
 OPERATOR_HUB_SUITE_SKIP = (
@@ -366,155 +369,6 @@ def _write_secret_file(path: Path, content: bytes, mode: int = 0o600) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-
-
-def mint_local_pki(
-    certs_dir: Path,
-    *,
-    force: bool = False,
-    leaf_days: int = 365,
-    ca_days: int = 1825,
-) -> dict[str, Path]:
-    """Mint a unique per-machine ECDSA P-384 mTLS CA + loopback certs (idempotent, zero RSA)."""
-    paths = {
-        "ca_cert": certs_dir / "ca.crt",
-        "ca_key": certs_dir / "ca.key",
-        "server_cert": certs_dir / "server.crt",
-        "server_key": certs_dir / "server.key",
-        "client_cert": certs_dir / "client.crt",
-        "client_key": certs_dir / "client.key",
-    }
-    if not force and all(
-        paths[k].is_file() for k in ("ca_cert", "server_cert", "server_key", "client_cert", "client_key")
-    ):
-        return paths
-
-    certs_dir.mkdir(parents=True, exist_ok=True)
-    now = dt.datetime.now(dt.UTC)
-    valid_from = now - dt.timedelta(minutes=5)
-    ca_valid_to = now + dt.timedelta(days=ca_days)
-    leaf_valid_to = now + dt.timedelta(days=leaf_days)
-
-    # 1. Local Root CA (ECDSA P-384 / SHA-384 — zero RSA)
-    ca_key = ec.generate_private_key(ec.SECP384R1())
-    ca_subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Sanctum Local CA")])
-    ca_cert = (
-        x509.CertificateBuilder()
-        .subject_name(ca_subject)
-        .issuer_name(ca_subject)
-        .public_key(ca_key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(valid_from)
-        .not_valid_after(ca_valid_to)
-        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
-        .add_extension(
-            x509.KeyUsage(
-                digital_signature=True,
-                key_cert_sign=True,
-                crl_sign=True,
-                content_commitment=False,
-                key_encipherment=False,
-                data_encipherment=False,
-                key_agreement=False,
-                encipher_only=False,
-                decipher_only=False,
-            ),
-            critical=True,
-        )
-        .sign(ca_key, hashes.SHA384())
-    )
-
-    # 2. Loopback Server Cert (sanctum-mlx :1337 + proxyd :4040 — 365-day leaf lifetime)
-    srv_key = ec.generate_private_key(ec.SECP384R1())
-    srv_cert = (
-        x509.CertificateBuilder()
-        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")]))
-        .issuer_name(ca_subject)
-        .public_key(srv_key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(valid_from)
-        .not_valid_after(leaf_valid_to)
-        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-        .add_extension(
-            x509.KeyUsage(
-                digital_signature=True,
-                key_cert_sign=False,
-                crl_sign=False,
-                content_commitment=False,
-                key_encipherment=False,
-                data_encipherment=False,
-                key_agreement=False,
-                encipher_only=False,
-                decipher_only=False,
-            ),
-            critical=True,
-        )
-        .add_extension(
-            x509.SubjectAlternativeName(
-                [
-                    x509.DNSName("localhost"),
-                    x509.IPAddress(ipaddress.IPv4Address("127.0.0.1")),
-                    x509.IPAddress(ipaddress.IPv6Address("::1")),
-                ]
-            ),
-            critical=False,
-        )
-        .add_extension(
-            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
-            critical=False,
-        )
-        .sign(ca_key, hashes.SHA384())
-    )
-
-    # 3. Client Cert (proxyd → sanctum-mlx mTLS, PKCS#8 key — 365-day leaf lifetime)
-    cli_key = ec.generate_private_key(ec.SECP384R1())
-    cli_cert = (
-        x509.CertificateBuilder()
-        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "sanctum-client")]))
-        .issuer_name(ca_subject)
-        .public_key(cli_key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(valid_from)
-        .not_valid_after(leaf_valid_to)
-        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-        .add_extension(
-            x509.KeyUsage(
-                digital_signature=True,
-                key_cert_sign=False,
-                crl_sign=False,
-                content_commitment=False,
-                key_encipherment=False,
-                data_encipherment=False,
-                key_agreement=False,
-                encipher_only=False,
-                decipher_only=False,
-            ),
-            critical=True,
-        )
-        .add_extension(
-            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]),
-            critical=False,
-        )
-        .sign(ca_key, hashes.SHA384())
-    )
-
-    def _pem_cert(c: x509.Certificate) -> bytes:
-        return c.public_bytes(serialization.Encoding.PEM)
-
-    def _pem_key(k: ec.EllipticCurvePrivateKey) -> bytes:
-        return k.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-
-    _write_secret_file(paths["ca_cert"], _pem_cert(ca_cert), mode=0o644)
-    _write_secret_file(paths["ca_key"], _pem_key(ca_key), mode=0o600)
-    _write_secret_file(paths["server_cert"], _pem_cert(srv_cert), mode=0o644)
-    _write_secret_file(paths["server_key"], _pem_key(srv_key), mode=0o600)
-    _write_secret_file(paths["client_cert"], _pem_cert(cli_cert), mode=0o644)
-    _write_secret_file(paths["client_key"], _pem_key(cli_key), mode=0o600)
-    return paths
 
 
 def ensure_local_tokens(secrets_dir: Path, *, sync_keychain: bool = False) -> None:
@@ -1785,6 +1639,11 @@ def haus_install(
     # Step 2: Per-machine mTLS PKI, IPC tokens, Keychain & hub support files
     console.print("[bold]Step 2.[/] Provisioning unique per-machine mTLS PKI, Keychain & Memory Vault…")
     mint_local_pki(certs_dir, force=False)
+    if has_daily_upkeep():
+        fine, said = upkeep.renew_at_install(certs_dir)
+        if said:
+            console.print(f"  {'[green]✓[/]' if fine else '[yellow]![/]'} {escape(said)}")
+        upkeep.check_again(root)
     ensure_local_tokens(secrets_dir, sync_keychain=True)
     prewarm_path, ablation_path = ensure_hub_support_files(root)
     console.print("  [green]✓[/] mTLS certs, IPC tokens, Memory Vault & cathedral prewarm ready")
@@ -2006,6 +1865,7 @@ def haus_status(
         p.name for p in bin_dir.iterdir() if p.is_file() and not p.name.startswith(".")
     ) if bin_dir.is_dir() else []
 
+    certificates, problems = upkeep.report(sanctum_root()) if has_daily_upkeep() else (None, [])
     info = {
         "installed": is_rust_suite_installed() or is_operator_haus(),
         "operator_haus": is_operator_haus(),
@@ -2014,6 +1874,8 @@ def haus_status(
         "feed_error": feed_error,
         "binary_count": len(installed_bins),
         "probes": probes,
+        "certificates_end": certificates.ends.isoformat() if certificates else None,
+        "upkeep_problems": problems,
     }
     if json_output:
         print(json.dumps(info, indent=2))
@@ -2030,6 +1892,11 @@ def haus_status(
         f"(latest {latest_tag or f'unknown: {feed_error}'}) · "
         f"{info['binary_count']} artifacts in {bin_dir}[/]"
     )
+    if certificates and not certificates.urgent:
+        who = "Sanctum does not renew them" if certificates.cannot else "Sanctum renews them itself"
+        console.print(f"[dim]Certificates: valid until {certificates.ends:%Y-%m-%d}. {who}.[/]")
+    for problem in problems:
+        console.print(f"[red]✗[/] {escape(problem)}")
 
 
 @app.command("update", help="Update all sanctum-rs Rust binaries and mlx.metallib to latest.")
@@ -2053,6 +1920,8 @@ def haus_update(
 
 @app.command("start", help="Start/kickstart all installed Sanctum Rust LaunchAgents.")
 def haus_start() -> None:
+    if has_daily_upkeep():
+        upkeep.check_again(sanctum_root())
     agents_dir = Path.home() / "Library" / "LaunchAgents"
     installed = [label for label, _ in CORE_LAUNCHAGENTS if (agents_dir / f"{label}.plist").is_file()]
     refused = [label for label in installed if not start_job(agents_dir / f"{label}.plist", label)]
@@ -2160,12 +2029,22 @@ def haus_seats(
     )
 
 
-@app.command("heartbeat", help="Post an R2D2 supervisor cycle heartbeat to chitti (:2188).")
+@app.command(
+    "heartbeat",
+    help="Post an R2D2 supervisor cycle heartbeat to chitti (:2188), and do the upkeep of the day.",
+)
 def haus_heartbeat() -> None:
-    if post_r2d2_heartbeat():
+    posted = post_r2d2_heartbeat()
+    if posted:
         console.print("[green]✓[/] Posted heartbeat to chitti (:2188)")
     else:
         console.print("[yellow]chitti (:2188) unreachable[/]")
+    problems: list[str] = []
+    if has_daily_upkeep():
+        problems = upkeep.run(sanctum_root(), has_brain=has_local_model(load_rust_state()))
+    for problem in problems:
+        console.print(f"[red]✗[/] {escape(problem)}")
+    if problems or not posted:
         raise typer.Exit(code=1)
 
 
