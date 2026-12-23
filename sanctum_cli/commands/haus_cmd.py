@@ -660,6 +660,12 @@ def _download_pinned(
             "GET", f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{file.name}"
         ) as resp,
     ):
+        if resp.status_code in (401, 403, 404, 410):  # moved, private or deleted
+            raise RuntimeError(
+                f"Hugging Face no longer gives {file.name} ({model.repo} at {model.revision[:8]}). "
+                "A newer Sanctum can know another place: run `sanctum update`, then try again. "
+                "When that does not help, run `sanctum bug-report`."
+            )
         resp.raise_for_status()
         with _make_download_progress() as progress, part.open("wb") as fh:
             task_id = progress.add_task(label, total=file.size, visible=file.size >= 1_000_000)
@@ -1711,6 +1717,11 @@ def haus_install(
             download_hf_snapshot(hf_repo, model_dir)
         except Exception as exc:
             console.print(f"[red]Model download failed:[/] {exc}")
+            if isinstance(exc, httpx.HTTPError):
+                console.print(
+                    "Check your internet connection, then run [cyan]sanctum haus install[/] again. "
+                    "It keeps each file that is complete."
+                )
             raise typer.Exit(code=1) from exc
         if adapter_dir is not None:
             console.print(f"  Installing Dragon champion LoRA ({dragon_rel['dragon_tag']})…")

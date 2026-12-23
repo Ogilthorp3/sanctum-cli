@@ -144,3 +144,68 @@ def test_the_second_model_of_a_big_mac(
     res = CliRunner().invoke(app, ["haus", "install", "--skip-boot"])
     assert res.exit_code == exit_code, res.output
     assert ("config.json is not the file" in res.output) is tampered
+
+
+def _install(
+    monkeypatch: pytest.MonkeyPatch, site: Any, *, ram_gb: int, broken: str
+) -> tuple[int, str]:
+    """``sanctum haus install`` with stand-ins, where Hugging Face answers for the model ``broken``."""
+    real = haus_cmd.download_hf_snapshot
+
+    def download(repo: str, folder: Path, **_k: Any) -> None:
+        if repo == broken:
+            real(repo, folder, transport=httpx.MockTransport(site))
+
+    monkeypatch.setattr(haus_cmd.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(haus_cmd.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(haus_cmd, "detect_ram_gb", lambda: ram_gb)
+    monkeypatch.setattr(
+        haus_cmd, "download_and_install_rust_suite", lambda *_a, **_k: ("a" * 64, ["sanctum-mlx"])
+    )
+    monkeypatch.setattr(haus_cmd, "download_hf_snapshot", download)
+    monkeypatch.setattr(dragon_cmd, "_download_and_verify_bundle", lambda *_a, **_k: "b" * 64)
+    monkeypatch.setattr(haus_cmd, "ensure_local_tokens", lambda *_a, **_k: None)
+    monkeypatch.setattr(haus_cmd, "write_and_bootstrap_launchagents", lambda *_a, **_k: [])
+    res = CliRunner().invoke(app, ["haus", "install", "--skip-boot"])
+    return res.exit_code, " ".join(res.output.split())
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 410])
+def test_a_revision_that_is_gone_says_what_to_do(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a newer version of the program can know another place for the file."""
+
+    def gone(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, request=request)
+
+    code, text = _install(monkeypatch, gone, ram_gb=16, broken=dragon_cmd.MODEL_9B)
+    assert code == 1
+    assert "Hugging Face no longer gives README.md" in text
+    assert "`sanctum update`" in text
+    assert "developer.mozilla.org" not in text
+    # A Mac with 2 models works without the second one.
+    code, text = _install(monkeypatch, gone, ram_gb=64, broken=dragon_cmd.MODEL_9B)
+    assert code == 0, text
+    assert "continuing with primary" in text
+
+
+@pytest.mark.parametrize("fault", ["no network", "the line breaks", "busy"])
+def test_a_lost_connection_says_that_a_second_try_goes_on(
+    fault: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def half_a_file() -> Any:
+        yield b"x" * 100
+        raise httpx.RemoteProtocolError("peer closed connection")
+
+    def site(request: httpx.Request) -> httpx.Response:
+        if fault == "no network":
+            raise httpx.ConnectError("nodename nor servname provided")
+        if fault == "busy":
+            return httpx.Response(503, request=request)
+        return httpx.Response(200, content=half_a_file())
+
+    code, text = _install(monkeypatch, site, ram_gb=16, broken=dragon_cmd.MODEL_9B)
+    assert code == 1
+    assert "run sanctum haus install again" in text
+    assert "keeps each file that is complete" in text
