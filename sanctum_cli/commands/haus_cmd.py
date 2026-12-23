@@ -12,6 +12,7 @@ EventBus, RAM triage, Watchdog, Memory Vault) runs natively on any Apple Silicon
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import ipaddress
@@ -81,6 +82,8 @@ DEFAULT_RUST_SHA256 = "77473652f74686281cf052b9110a226da72594f397a30140911fc3182
 # The oldest macOS that can run the suite above. The field min_macos of the update feed wins.
 DEFAULT_RUST_MIN_MACOS = "27.3"
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+# How long an old process may take to end before launchd takes its successor.
+JOB_END_WAIT_S = 60.0
 
 
 def _is_valid_sha256(digest: str | None) -> bool:
@@ -1091,6 +1094,7 @@ def build_launchagent_specs(
             _plist(
                 "haus.sanctum.force-flow",
                 [str(bin_dir / "sanctum-force-flow")],
+                env={**base_env, **_force_flow_ha_env()},
                 log_name="force-flow.log",
                 workdir=home / ".sanctum" / "force-flow",
             ),
@@ -1167,8 +1171,8 @@ def write_and_bootstrap_launchagents(
     (sanctum_root() / "logs").mkdir(parents=True, exist_ok=True)
     (Path.home() / ".openclaw" / "logs").mkdir(parents=True, exist_ok=True)
     (Path.home() / ".openclaw" / "state").mkdir(parents=True, exist_ok=True)
-    uid = os.getuid()
     written: list[Path] = []
+    refused: list[str] = []
     for spec in specs:
         label = str(spec["Label"])
         bin_path = Path(str(spec["ProgramArguments"][0]))
@@ -1181,18 +1185,87 @@ def write_and_bootstrap_launchagents(
         with plist_path.open("wb") as fh:
             plistlib.dump(spec, fh)
         written.append(plist_path)
-        if boot:
-            subprocess.run(
-                ["launchctl", "bootout", f"gui/{uid}/{label}"],
-                capture_output=True,
-                check=False,
-            )
-            subprocess.run(
-                ["launchctl", "bootstrap", f"gui/{uid}", str(plist_path)],
-                capture_output=True,
-                check=False,
-            )
+        if boot and not load_job(plist_path, label):
+            refused.append(label)
+    if refused:
+        console.print(
+            f"  [yellow]macOS did not take {len(refused)} service(s):[/] {', '.join(refused)}. "
+            "Run [cyan]sanctum haus start[/]"
+        )
     return written
+
+
+def _launchctl(*args: str) -> int:
+    return subprocess.run(["launchctl", *args], capture_output=True, check=False).returncode
+
+
+def load_job(plist_path: Path, label: str) -> bool:
+    """Give launchd this job in place of the old one with its label. False when it refuses.
+
+    launchd keeps a label until the old process has ended, and refuses the new job until then
+    (error 5). A refused job stays away. The brain needs seconds to give its memory back, so
+    without this wait an update could leave the Mac without one.
+    """
+    domain = f"gui/{os.getuid()}"
+    _launchctl("bootout", f"{domain}/{label}")
+    deadline = time.monotonic() + JOB_END_WAIT_S
+    while _launchctl("bootstrap", domain, str(plist_path)) != 0:
+        if _launchctl("print", f"{domain}/{label}") != 0:  # it is gone, so this try decides
+            return _launchctl("bootstrap", domain, str(plist_path)) == 0
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
+    return True
+
+
+def _force_flow_ha_env() -> dict[str, str]:
+    """What Force Flow needs to send its alerts through the Home Assistant that was paired."""
+    from sanctum_cli.devices import ha_green
+
+    paired = ha_green.pairing()
+    if paired is None:
+        return {}
+    env = {"FORCE_FLOW_HA_URL": paired.url}
+    if paired.phone:
+        env["FORCE_FLOW_HA_NOTIFY_SERVICE"] = paired.phone
+    return env
+
+
+def refresh_force_flow_agent() -> bool:
+    """Give the job of Force Flow the pairing of now. True when it runs again with it.
+
+    False where this CLI does not own the job (no suite, an operator hub, a satellite with its
+    own lane), and where the job does not run: then only its file changes.
+    """
+    label = "haus.sanctum.force-flow"
+    agents_dir = Path.home() / "Library" / "LaunchAgents"
+    if not is_rust_suite_installed() or is_operator_haus() or is_fleet_satellite_or_pinned():
+        return False
+    try:
+        spec = plistlib.loads((agents_dir / f"{label}.plist").read_bytes())
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        return False
+    old = spec.get("EnvironmentVariables") or {}
+    kept = {name: value for name, value in old.items() if not name.startswith("FORCE_FLOW_HA_")}
+    spec["EnvironmentVariables"] = {**kept, **_force_flow_ha_env()}
+    runs = _launchctl("print", f"gui/{os.getuid()}/{label}") == 0
+    return bool(write_and_bootstrap_launchagents([spec], agents_dir=agents_dir, boot=runs)) and runs
+
+
+def force_flow_reaches_phone(*, wait_s: float = 15.0) -> bool:
+    """Does Force Flow itself say that it reaches the paired Home Assistant?
+
+    It asks Home Assistant right after its start, so a fresh one gets a few seconds.
+    """
+    deadline = time.monotonic() + wait_s
+    while True:
+        with contextlib.suppress(httpx.HTTPError, ValueError, TypeError, KeyError):
+            health = httpx.get("http://127.0.0.1:4077/health", timeout=2.0).json()
+            if health["channels"]["iphone"]["reachable"] is True:
+                return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(1)
 
 
 def first_breath_greeting(

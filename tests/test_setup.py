@@ -592,12 +592,24 @@ def test_firewalla_save_no_token_anywhere(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def _patch_ha(
-    monkeypatch: pytest.MonkeyPatch, *, running: bool, stored_token: str | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    running: bool,
+    stored_token: str | None = None,
+    phones: tuple[str, ...] = (),
 ) -> dict[str, object]:
-    from sanctum_cli.commands import onboard
+    from sanctum_cli.commands import haus_cmd, onboard
     from sanctum_cli.devices import ha_green
 
-    log: dict[str, object] = {"persisted": None, "checked": None}
+    log: dict[str, object] = {"persisted": None, "checked": None, "engine": 0}
+    monkeypatch.setattr(
+        ha_green,
+        "phone_services",
+        lambda *, url=None, token=None: list(phones) if url and running else [],
+    )
+    monkeypatch.setattr(
+        haus_cmd, "refresh_force_flow_agent", lambda: bool(log.__setitem__("engine", 1))
+    )
     monkeypatch.setattr(ha_green, "_ha_url", lambda: "http://homeassistant.local:8123")
     monkeypatch.setattr(ha_green, "_read_ha_token", lambda: stored_token)
     monkeypatch.setattr(
@@ -615,6 +627,7 @@ def test_ha_save_unverified_persists_nothing(monkeypatch: pytest.MonkeyPatch) ->
     res = setup.do_action("ha", "save", {"url": "http://ha.local:8123", "token": "t"})
     assert res["ok"] is False
     assert log["persisted"] is None
+    assert log["engine"] == 0
 
 
 def test_ha_save_verifies_then_persists_host_port(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -626,6 +639,26 @@ def test_ha_save_verifies_then_persists_host_port(monkeypatch: pytest.MonkeyPatc
     assert persisted["host"] == "ha.example"  # type: ignore[index]
     assert persisted["port"] == 8123  # type: ignore[index]
     assert "2026.7.2" in res["detail"]
+
+
+def test_ha_save_records_the_address_and_tells_the_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    log = _patch_ha(monkeypatch, running=True)
+    res = setup.do_action("ha", "save", {"url": "https://ha.example/", "token": "tok9"})
+    assert res["ok"] is True
+    persisted = log["persisted"]
+    assert (persisted["url"], persisted["port"]) == ("https://ha.example", 443)  # type: ignore[index]
+    assert persisted["phone"] == ""  # type: ignore[index]
+    assert log["engine"] == 1
+    assert "sanctum onboard" not in res["detail"]
+
+
+def test_ha_save_never_picks_somebody_s_phone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The browser page has no list to choose from, so it sends the person to the terminal."""
+    log = _patch_ha(monkeypatch, running=True, phones=("mobile_app_ada", "mobile_app_ben"))
+    res = setup.do_action("ha", "save", {"url": "http://ha.example:8123", "token": "tok9"})
+    assert res["ok"] is True
+    assert log["persisted"]["phone"] == ""  # type: ignore[index]
+    assert "To choose the phone that gets alerts, run `sanctum onboard`" in res["detail"]
 
 
 def test_ha_save_blank_token_reverifies_stored(monkeypatch: pytest.MonkeyPatch) -> None:

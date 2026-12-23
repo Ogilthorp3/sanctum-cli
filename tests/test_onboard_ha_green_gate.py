@@ -57,6 +57,8 @@ def _no_live_ha(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         ha_green, "tailscale_node_present", lambda name=ha_green._TAILNET_NODE: False
     )
+    monkeypatch.setattr(ha_green, "phone_services", lambda *, url=None, token=None: [])
+    monkeypatch.setattr(onboard.haus_cmd, "refresh_force_flow_agent", lambda: False)
 
 
 # ── 1. Gate registered + dispatched + skippable ──────────────────────
@@ -121,13 +123,13 @@ def test_gate_existing_token_verifies_records_without_prompt(
         ha_green, "tailscale_node_present", lambda name=ha_green._TAILNET_NODE: True
     )
     captured: dict[str, Any] = {}
-    monkeypatch.setattr(onboard, "_persist_ha_green", lambda *, token: captured.update(token=token))
+    monkeypatch.setattr(onboard, "_persist_ha_green", lambda **k: captured.update(k))
     # No prompt must be reached (a stray prompt would hang on the closed stdin).
     monkeypatch.setattr(
         onboard.Confirm, "ask", staticmethod(lambda *a, **k: pytest.fail("should not prompt"))
     )
     assert onboard._run_ha_green(yes=False) is True
-    assert captured == {"token": None}  # re-used the on-disk token; nothing re-written
+    assert captured == {"token": None, "phone": ""}  # re-used the on-disk token
 
 
 def test_gate_prompts_and_records_only_after_token_verifies(
@@ -146,9 +148,9 @@ def test_gate_prompts_and_records_only_after_token_verifies(
     monkeypatch.setattr(onboard.Confirm, "ask", staticmethod(lambda *a, **k: True))
     monkeypatch.setattr(onboard.Prompt, "ask", staticmethod(lambda *a, **k: "good-token"))
     captured: dict[str, Any] = {}
-    monkeypatch.setattr(onboard, "_persist_ha_green", lambda *, token: captured.update(token=token))
+    monkeypatch.setattr(onboard, "_persist_ha_green", lambda **k: captured.update(k))
     assert onboard._run_ha_green(yes=False) is True
-    assert captured == {"token": "good-token"}  # the verified token is what gets recorded
+    assert captured == {"token": "good-token", "phone": ""}  # the verified token is recorded
 
 
 def test_gate_rejected_token_persists_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -172,6 +174,80 @@ def test_gate_declined_pairing_persists_nothing(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(onboard, "_persist_ha_green", lambda **k: persisted.append(k))
     assert onboard._run_ha_green(yes=False) is False
     assert persisted == []
+
+
+# ── 2b. the phone that gets the alerts ───────────────────────────────
+
+
+def _choose(
+    monkeypatch: pytest.MonkeyPatch, phones: list[str], *, before: str = "", answer: str | None = None
+) -> tuple[str, list[dict[str, Any]], str]:
+    asked: list[dict[str, Any]] = []
+
+    def ask(text: str, **k: Any) -> str:
+        asked.append(k)
+        return answer if answer is not None else k["default"]
+
+    monkeypatch.setattr(ha_green, "phone_services", lambda *, url=None, token=None: phones)
+    paired = ha_green.Pairing("http://ha.example:8123", before) if before else None
+    monkeypatch.setattr(ha_green, "pairing", lambda: paired)
+    monkeypatch.setattr(onboard.Prompt, "ask", staticmethod(ask))
+    with onboard.console.capture() as said:
+        phone = onboard._choose_ha_phone(token="t")
+    return phone, asked, " ".join(said.get().split())
+
+
+def test_one_phone_is_the_default_and_two_phones_have_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    phone, asked, _said = _choose(monkeypatch, ["mobile_app_ada"])
+    assert (phone, asked) == ("mobile_app_ada", [{"choices": ["0", "1"], "default": "1"}])
+    phone, asked, said = _choose(monkeypatch, ["mobile_app_ada", "mobile_app_ben"], answer="2")
+    assert (phone, asked) == ("mobile_app_ben", [{"choices": ["0", "1", "2"]}])
+    assert "1 mobile_app_ada 2 mobile_app_ben" in said
+
+
+def test_a_person_can_choose_no_phone(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _choose(monkeypatch, ["mobile_app_ada"], answer="0")[0] == ""
+
+
+def test_the_phone_of_the_last_pairing_stays_without_a_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    both = ["mobile_app_ada", "mobile_app_ben"]
+    assert _choose(monkeypatch, both, before="mobile_app_ben")[:2] == ("mobile_app_ben", [])
+    # Home Assistant gives no list: that is no reason to forget the phone.
+    assert _choose(monkeypatch, [], before="mobile_app_ben")[:2] == ("mobile_app_ben", [])
+    # The phone is gone from Home Assistant: ask again.
+    assert _choose(monkeypatch, ["mobile_app_ada"], before="mobile_app_ben")[0] == "mobile_app_ada"
+
+
+def test_no_phone_at_all_is_said(monkeypatch: pytest.MonkeyPatch) -> None:
+    phone, asked, said = _choose(monkeypatch, [])
+    assert (phone, asked) == ("", [])
+    assert "no phone gets alerts" in said
+
+
+@pytest.mark.parametrize(
+    ("restarted", "reaches", "phone", "says"),
+    [
+        (True, True, "mobile_app_ada", "its alerts go to mobile_app_ada"),
+        (True, False, "mobile_app_ada", "does not reach Home Assistant yet"),
+        (False, False, "mobile_app_ada", "sanctum haus install"),
+        (True, True, "", ""),
+        (False, False, "", ""),
+    ],
+)
+def test_the_wizard_says_what_the_engine_really_reaches(
+    monkeypatch: pytest.MonkeyPatch, restarted: bool, reaches: bool, phone: str, says: str
+) -> None:
+    monkeypatch.setattr(onboard.haus_cmd, "refresh_force_flow_agent", lambda: restarted)
+    monkeypatch.setattr(onboard.haus_cmd, "force_flow_reaches_phone", lambda: reaches)
+    monkeypatch.setattr(onboard.haus_cmd, "is_operator_haus", lambda: False)
+    with onboard.console.capture() as said:
+        onboard._give_ha_to_engine(phone)
+    text = " ".join(said.get().split())
+    assert says in text
+    assert bool(text) is bool(says)
+    assert ("✓" in text) is (restarted and reaches and bool(phone))
 
 
 # ── 3. set_ha_green: services block + 0600 token file ────────────────
@@ -206,6 +282,26 @@ def test_set_ha_green_writes_services_block_and_token_file(tmp_path: Path) -> No
     assert "owner-token-abc" not in inst.read_text(encoding="utf-8")
     assert token_file.read_text(encoding="utf-8").strip() == "owner-token-abc"
     assert (token_file.stat().st_mode & 0o777) == 0o600
+
+
+def test_set_ha_green_records_the_address_and_the_phone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the wizard records is what :func:`ha_green.pairing` gives the engine."""
+    inst = tmp_path / "instance.yaml"
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
+    onboard.set_ha_green(
+        token=None,
+        host="ha.example",
+        port=443,
+        device_mac="",
+        tailnet_node="homeassistant",
+        url="https://ha.example",
+        phone="mobile_app_ada",
+        path=inst,
+        token_file=tmp_path / "ha-token",
+    )
+    assert ha_green.pairing() == ha_green.Pairing("https://ha.example", "mobile_app_ada")
 
 
 def test_set_ha_green_none_token_writes_block_only(tmp_path: Path) -> None:
@@ -276,6 +372,12 @@ def test_full_onboard_ha_green_gate_records_verified_pairing(
     monkeypatch.setattr(
         ha_green, "tailscale_node_present", lambda name=ha_green._TAILNET_NODE: True
     )
+    # The list of phones is read with the token that was just typed, not with one on disk.
+    monkeypatch.setattr(
+        ha_green,
+        "phone_services",
+        lambda *, url=None, token=None: ["mobile_app_ada"] if token == "OWNER-TOKEN-XYZ" else [],
+    )
 
     with (
         patch("sanctum_cli.commands.onboard.backup_cmd.backup_estimate"),
@@ -311,7 +413,8 @@ def test_full_onboard_ha_green_gate_records_verified_pairing(
             ["onboard", "--recipe", "family"],
             input="\n\n"  # proceed? / run the real backup now? (defaults)
             "y\n"  # pair the HA Green now?
-            "OWNER-TOKEN-XYZ\n",  # the owner token
+            "OWNER-TOKEN-XYZ\n"  # the owner token
+            "\n",  # the only phone gets the alerts
         )
 
     out = " ".join(result.stdout.split())
@@ -322,6 +425,8 @@ def test_full_onboard_ha_green_gate_records_verified_pairing(
     data = yaml.safe_load(inst.read_text(encoding="utf-8"))
     assert data["services"]["ha_green"]["host"] == "homeassistant.local"
     assert data["services"]["ha_green"]["device_mac"] == ""
+    assert data["services"]["ha_green"]["url"] == "http://homeassistant.local:8123"
+    assert data["services"]["ha_green"]["phone"] == "mobile_app_ada"
     assert token_file.read_text(encoding="utf-8").strip() == "OWNER-TOKEN-XYZ"
     assert (token_file.stat().st_mode & 0o777) == 0o600
     assert "OWNER-TOKEN-XYZ" not in result.stdout  # masked prompt

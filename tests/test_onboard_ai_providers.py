@@ -4,8 +4,9 @@ The chapter reuses the P4 cred-capture pattern (prompt → fail-closed Keychain 
 best-effort trifecta mirror → health-probe → revoke-on-failure), generalized from
 device admin secrets to AI-provider API keys:
 
-  * Claude — offer subscription (default, ``via=proxy``, no Keychain write) OR an
-    Anthropic API key (``via=direct``, Keychain ``anthropic-api-key``/``sanctum``).
+  * Claude — an Anthropic API key (``via=direct``, Keychain
+    ``anthropic-api-key``/``sanctum``). Only where a local Claude proxy already answers is
+    that proxy offered too (``via=proxy``, no Keychain write).
   * Gemini — Google AI / Gemini API key (Keychain ``google-ai-api-key``/``sanctum``).
 
 Military-grade fail-closed contract (mirrors ``_run_network_gear``): a provider is
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 runner = CliRunner()
+REAL_LISTENS = onboard._listens
 
 
 def _ok() -> HealthSnapshot:
@@ -72,8 +74,9 @@ def _no_real_keychain_write(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_proxy_wiring(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The subscription path's proxy-wiring seam never touches launchctl by default."""
+    """A local Claude proxy answers by default, and wiring it never touches launchctl."""
     monkeypatch.setattr("sanctum_cli.commands.onboard._ensure_claude_proxy", lambda: None)
+    monkeypatch.setattr("sanctum_cli.commands.onboard._listens", lambda url: True)
 
 
 # ── Persistence helper (atomic YAML write, mirrors set_device_reference) ──
@@ -488,6 +491,58 @@ def test_claude_api_key_rejected_revokes_and_persists_no_direct(
     claude = data.get("cli", {}).get("providers", {}).get("claude")
     assert claude is None or claude.get("via") != "direct"
     assert "not configured" in out or "rejected" in out
+
+
+# ── No local Claude proxy: the normal Mac ────────────────────────────
+
+
+def test_without_a_local_proxy_claude_only_takes_an_api_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No question about a login: the first answer after the 2 defaults is already the key."""
+    inst = tmp_path / "instance.yaml"
+    inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
+    asked: list[str] = []
+    monkeypatch.setattr(onboard, "_listens", lambda url: bool(asked.append(url)))
+    monkeypatch.setattr(onboard, "_provider_health", lambda kind, cfg: _ok())
+
+    code, out = _invoke_family_onboard_interactive("\n\nsk-ant-secret\n\n")
+    assert code == 0, out
+    assert asked == ["http://127.0.0.1:3456"]
+    assert "How do you want to connect Claude" not in out
+    assert "subscription" not in out
+    assert "https://platform.claude.com/settings/keys" in out
+    assert "sk-ant-secret" not in out
+    data = yaml.safe_load(inst.read_text(encoding="utf-8"))
+    assert data["cli"]["providers"]["claude"]["via"] == "direct"
+
+
+def test_without_a_local_proxy_enter_skips_claude(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inst = tmp_path / "instance.yaml"
+    inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
+    monkeypatch.setattr(onboard, "_listens", lambda url: False)
+    monkeypatch.setattr(onboard, "_provider_health", lambda kind, cfg: pytest.fail("no key, no probe"))
+
+    code, out = _invoke_family_onboard_interactive("\n\n\n\n")
+    assert code == 0, out
+    assert "Claude skipped" in out
+    assert "cli" not in (yaml.safe_load(inst.read_text(encoding="utf-8")) or {})
+
+
+def test_listens_tells_an_open_door_from_a_closed_one() -> None:
+    import socket
+
+    with socket.socket() as door:
+        door.bind(("127.0.0.1", 0))
+        door.listen(1)
+        url = f"http://127.0.0.1:{door.getsockname()[1]}/v1"
+        assert REAL_LISTENS(url) is True
+    assert REAL_LISTENS(url) is False
+    assert REAL_LISTENS("http://127.0.0.1:port") is False
 
 
 # ── Gemini API-key path ──────────────────────────────────────────────

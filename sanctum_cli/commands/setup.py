@@ -918,7 +918,7 @@ def _act_ha(payload: dict[str, Any]) -> dict[str, Any]:
     """Verify-before-store HA Green pairing — mirrors the onboard ha-green gate:
     persist ONLY after the live "API running." marker answers for the candidate
     (or already-stored, same-origin) token. A blank token means "re-verify the stored one"."""
-    from sanctum_cli.commands import onboard
+    from sanctum_cli.commands import haus_cmd, onboard
     from sanctum_cli.devices import ha_green
 
     default_url = ha_green._ha_url()
@@ -945,6 +945,7 @@ def _act_ha(payload: dict[str, Any]) -> dict[str, Any]:
             ),
         }
     host, port = ha_green._url_host_port(url)
+    phone = onboard.phone_without_asking(ha_green.phone_services(url=url, token=token_arg))
     try:
         onboard.set_ha_green(
             token=token_arg,
@@ -952,12 +953,18 @@ def _act_ha(payload: dict[str, Any]) -> dict[str, Any]:
             port=port,
             device_mac=onboard._HA_GREEN_MAC,
             tailnet_node=ha_green._TAILNET_NODE,
+            url=url.rstrip("/"),
+            phone=phone or "",
         )
     except ConfigError as exc:  # raised before the pairing or the token is written
         return {"ok": False, "detail": f"not saved — {_config_error_detail(exc)}"}
+    haus_cmd.refresh_force_flow_agent()
     version = ha_green.ha_version(url=url, token=token_arg)
     suffix = f" {version}" if version else ""
-    return {"ok": True, "detail": f"verified ✓ — Home Assistant{suffix} is running"}
+    detail = f"verified ✓ — Home Assistant{suffix} is running"
+    if phone is None:
+        detail += ". To choose the phone that gets alerts, run `sanctum onboard` in the terminal"
+    return {"ok": True, "detail": detail}
 
 
 def _os_open(url: str) -> bool:

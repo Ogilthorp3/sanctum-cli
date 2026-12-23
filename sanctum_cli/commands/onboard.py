@@ -26,10 +26,12 @@ import enum
 import os
 import re
 import shutil
+import socket
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
+from urllib.parse import urlsplit
 
 import typer
 import yaml
@@ -1096,9 +1098,11 @@ def _run_family_setup(*, yes: bool) -> bool:
 # The first chapter that connects the user's models. It reuses the P4 cred-capture
 # pattern (prompt → fail-closed Keychain → best-effort trifecta mirror → health-
 # probe → revoke-on-failure), generalized from device admin secrets to AI-provider
-# API keys. Claude is offered two ways, defaulting to the $0 Max/Pro subscription
-# (``via=proxy``, no Keychain write); the Anthropic-API-key path and Gemini both
-# capture a masked key into the Keychain and earn their persisted config ONLY on a
+# API keys. Claude takes an Anthropic API key. Only on a Mac where a local Claude proxy
+# already answers is that proxy offered too (``via=proxy``, no Keychain write): it is not
+# in the download, and Anthropic does not let a product for other people offer a
+# claude.ai login (https://code.claude.com/docs/en/legal-and-compliance). Both keys are
+# captured masked into the Keychain and earn their persisted config ONLY on a
 # green health-probe — a rejected key REVOKES the entry and persists nothing
 # (fail-closed, mirroring _run_network_gear). Interactive by design, so ``--yes``
 # SKIPS the whole chapter (a scripted run against a closed stdin would hang). Every
@@ -1115,6 +1119,17 @@ _GEMINI_KEYCHAIN = ("google-ai-api-key", "sanctum")
 #: The local claude-max-proxy endpoint the subscription path points the provider at
 #: (:3456; the old anthropic-proxy on :2001 was retired — see instance.yaml services).
 _CLAUDE_PROXY_ENDPOINT = "http://127.0.0.1:3456"
+
+
+def _listens(url: str) -> bool:
+    """Read-only: does a program accept a connection at this address? A module-level seam."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        socket.create_connection((parts.hostname or "127.0.0.1", port), timeout=1.0).close()
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def _claude_logged_in() -> bool:
@@ -1286,9 +1301,15 @@ def _run_claude_api_key() -> dict[str, Any] | None:
     ``{via: direct, endpoint}`` config; on a REJECTED key REVOKES the Keychain entry
     and returns None (persist nothing — fail-closed). An empty key skips Claude.
     """
-    key = Prompt.ask("  Anthropic API key", password=True).strip()
+    console.print(
+        "\n  Claude takes your own Anthropic API key. Anthropic bills what you use.\n"
+        "  [dim]Make one at https://platform.claude.com/settings/keys[/]"
+    )
+    key = Prompt.ask(
+        "  Anthropic API key (enter to skip)", password=True, default="", show_default=False
+    ).strip()
     if not key:
-        console.print("  [dim]no key entered — Claude skipped (add later)[/]")
+        console.print("  [dim]no key entered — Claude skipped (add it later with `sanctum onboard`)[/]")
         return None
     service, account = _CLAUDE_KEYCHAIN
     store_device_secret(service=service, account=account, secret=key)
@@ -1367,15 +1388,15 @@ def _config_with_provider_overrides(
 
 
 def _run_ai_providers(*, yes: bool) -> bool:
-    """AI-provider chapter — connect Claude (sub/API) + Gemini, fail-closed.
+    """AI-provider chapter — connect Claude + Gemini, fail-closed.
 
     Returns True iff a provider was actually VERIFIED and persisted (so the chapter
     honestly reports "connected" vs "skipped"); an interactive run where the user
     enters no key / a rejected key configures nothing and returns False — never a
     false "connected" (design spec §2/§11). Interactive by design, so ``--yes``
     SKIPS (a scripted run against a closed stdin would hang) and returns False.
-    Claude is offered two ways, defaulting to the $0 Max/Pro subscription; both the
-    Anthropic-API-key and the Gemini paths capture a masked key into the Keychain
+    Claude takes an API key; a local Claude proxy is offered only where one answers. Both
+    the Anthropic and the Gemini path capture a masked key into the Keychain
     and earn their persisted config ONLY on a green health-probe — a rejected key
     REVOKES the entry and persists nothing. Each provider is independent: a
     failed/declined one never blocks the other. On success the verified
@@ -1397,12 +1418,14 @@ def _run_ai_providers(*, yes: bool) -> bool:
     )
 
     # ── Claude ──
-    console.print(
-        "\n  How do you want to connect Claude?\n"
-        "    [bold]1[/] Claude Max/Pro subscription (free — recommended)\n"
-        "    [bold]2[/] Anthropic API key"
-    )
-    choice = Prompt.ask("  choose", choices=["1", "2"], default="1")
+    choice = "2"
+    if _listens(_CLAUDE_PROXY_ENDPOINT):
+        console.print(
+            "\n  How do you want to connect Claude?\n"
+            f"    [bold]1[/] the Claude proxy that runs on this Mac ({_CLAUDE_PROXY_ENDPOINT})\n"
+            "    [bold]2[/] Anthropic API key"
+        )
+        choice = Prompt.ask("  choose", choices=["1", "2"], default="1")
     claude_cfg = _run_claude_subscription() if choice == "1" else _run_claude_api_key()
 
     # ── Gemini ──
@@ -1558,8 +1581,8 @@ def _run_firewalla_pairing(*, yes: bool) -> bool:
     """Interactive Firewalla bridge pairing — fail-closed.
 
     Returns True ONLY on a genuine authenticated 200 that persisted the pairing;
-    returns False when ``--yes`` skips, the operator declines, or every attempt is
-    rejected — so the recap reads "skipped" rather than a false "paired" (design
+    returns False when ``--yes`` skips, no bridge answers, the operator declines, or every
+    attempt is rejected — so the recap reads "skipped" rather than a false "paired" (design
     spec §2/§11). Collects the bridge URL/token + device IP/MAC, runs an
     AUTHENTICATED probe (:func:`screen_time.validate_firewalla_pairing`), and
     persists the pairing ONLY on a genuine authenticated 200. A wrong token, an
@@ -1569,6 +1592,7 @@ def _run_firewalla_pairing(*, yes: bool) -> bool:
     bedtime. ``--yes`` skips (interactive); re-run later via the same gate.
     """
     from sanctum_cli.commands import screen_time
+    from sanctum_cli.devices import firewalla
 
     if yes:
         console.print(
@@ -1576,11 +1600,18 @@ def _run_firewalla_pairing(*, yes: bool) -> bool:
             "--yes to pair the Firewalla bridge"
         )
         return False
+    url = firewalla._bridge_url()
+    if not _listens(url):
+        console.print(
+            f"  [dim]skipped — no Firewalla bridge answers at {url}. The download does not "
+            "contain that bridge yet, so there is nothing to pair[/]"
+        )
+        return False
     if not Confirm.ask("  pair the Firewalla screen-time bridge now?", default=True):
         console.print("  [dim]skipped — curfews stay inert until the bridge is paired[/]")
         return False
 
-    url = Prompt.ask("  bridge URL", default="http://127.0.0.1:1984").strip()
+    url = Prompt.ask("  bridge URL", default=url).strip()
     for attempt in range(3):
         token = Prompt.ask("  bridge token", password=True).strip()
         result = screen_time.validate_firewalla_pairing(url, token)
@@ -1677,12 +1708,15 @@ def set_ha_green(
     port: int,
     device_mac: str,
     tailnet_node: str,
+    url: str = "",
+    phone: str = "",
     path: Path | None = None,
     token_file: Path | None = None,
 ) -> None:
     """Persist a VERIFIED HA Green pairing — mirrors :func:`set_firewalla_bridge`.
 
-    Writes ``services.ha_green`` (enabled + host + port + device_mac + tailnet_node)
+    Writes ``services.ha_green`` (enabled + host + port + device_mac + tailnet_node, and
+    the ``url`` and ``phone`` that the local engine gets, see :func:`ha_green.pairing`)
     into instance.yaml via raw read-modify-write (sibling blocks preserved, a
     ``<file>.bak`` written first), and — when a ``token`` is given — the owner token
     into the mode-600 secrets file (``~/.sanctum/secrets/ha-token`` by default, the
@@ -1701,6 +1735,8 @@ def set_ha_green(
         "port": port,
         "device_mac": device_mac,
         "tailnet_node": tailnet_node,
+        **({"url": url} if url else {}),
+        **({"phone": phone} if phone else {}),
     }
     if target.exists():
         backup = target.parent / (target.name + ".bak")
@@ -1744,17 +1780,84 @@ def _report_ha_remote_access(node_present: bool) -> None:
         )
 
 
-def _persist_ha_green(*, token: str | None) -> None:
+def _persist_ha_green(*, token: str | None, phone: str) -> None:
     """Record the verified HA Green pairing (services block + optional token)."""
     from sanctum_cli.devices import ha_green
 
-    host, port = ha_green._url_host_port()
+    url = ha_green._ha_url()
+    host, port = ha_green._url_host_port(url)
     set_ha_green(
         token=token,
         host=host,
         port=port,
         device_mac=_HA_GREEN_MAC,
         tailnet_node=ha_green._TAILNET_NODE,
+        url=url,
+        phone=phone,
+    )
+
+
+def phone_without_asking(phones: list[str]) -> str | None:
+    """The phone for alerts when nobody has to choose one, else ``None``.
+
+    That is the phone of the last pairing, as long as Home Assistant still knows it or
+    gives no list at all.
+    """
+    from sanctum_cli.devices import ha_green
+
+    paired = ha_green.pairing()
+    before = paired.phone if paired else ""
+    if not phones or before in phones:
+        return before
+    return None
+
+
+def _choose_ha_phone(*, token: str | None) -> str:
+    """Which phone gets Sanctum's alerts, through the Home Assistant app. "" means none."""
+    from sanctum_cli.devices import ha_green
+
+    phones = ha_green.phone_services(token=token)
+    known = phone_without_asking(phones)
+    if known is not None:
+        if not known:
+            console.print(
+                "  [dim]no phone with the Home Assistant app found, so no phone gets alerts "
+                "(install the app on it, then run `sanctum onboard` again)[/]"
+            )
+        return known
+    console.print("  Which phone gets Sanctum's alerts?\n    [bold]0[/] none")
+    for number, name in enumerate(phones, 1):
+        console.print(f"    [bold]{number}[/] {name}")
+    choices = [str(number) for number in range(len(phones) + 1)]
+    # One phone is the likely answer. With more, a default would pick somebody's phone.
+    choice = (
+        Prompt.ask("  choose", choices=choices, default="1")
+        if len(phones) == 1
+        else Prompt.ask("  choose", choices=choices)
+    )
+    return "" if choice == "0" else phones[int(choice) - 1]
+
+
+def _give_ha_to_engine(phone: str) -> None:
+    """Let the local engine use the pairing, and say what it really reaches."""
+    if not haus_cmd.refresh_force_flow_agent():
+        if phone and not haus_cmd.is_operator_haus():
+            console.print(
+                f"  [dim]alerts will go to {phone} once the local engine runs "
+                "(`sanctum haus install`)[/]"
+            )
+        return
+    if not phone:
+        return
+    if haus_cmd.force_flow_reaches_phone():
+        console.print(
+            f"  [green]✓[/] the local engine reaches Home Assistant — its alerts go to [bold]{phone}[/]"
+        )
+        return
+    console.print(
+        "  [yellow]the local engine does not reach Home Assistant yet[/], so no alert gets to "
+        f"{phone}. If macOS asked whether sanctum-force-flow may find devices on your local "
+        "network, allow it: System Settings > Privacy & Security > Local Network"
     )
 
 
@@ -1791,7 +1894,8 @@ def _run_ha_green(*, yes: bool) -> bool:
     if not ha_green.lan_reachable():
         console.print(
             f"  [dim]no HA Green detected at {host}:{port} — nothing to verify "
-            "(re-run `sanctum onboard` after powering it on)[/]"
+            "(re-run `sanctum onboard` after powering it on. At another address: "
+            "HA_GREEN_URL=http://address:8123 sanctum onboard)[/]"
         )
         return False
 
@@ -1800,12 +1904,14 @@ def _run_ha_green(*, yes: bool) -> bool:
     # Already verified by the token on disk → record + report, no prompt.
     if ha_green.api_running():
         version = ha_green.ha_version()
-        _persist_ha_green(token=None)
         console.print(
             f"  [green]✓[/] HA Core verified — API running"
             f"{f' (version {version})' if version else ''}"
         )
+        phone = _choose_ha_phone(token=None)
+        _persist_ha_green(token=None, phone=phone)
         _report_ha_remote_access(ha_green.tailscale_node_present())
+        _give_ha_to_engine(phone)
         return True
 
     # Reachable but not verified → offer to capture the owner token.
@@ -1822,12 +1928,14 @@ def _run_ha_green(*, yes: bool) -> bool:
             return False
         if ha_green.api_running(token=token):
             version = ha_green.ha_version(token=token)
-            _persist_ha_green(token=token)
+            phone = _choose_ha_phone(token=token)
+            _persist_ha_green(token=token, phone=phone)
             console.print(
                 f"  [green]✓[/] HA Green verified + recorded — API running"
                 f"{f' (version {version})' if version else ''}"
             )
             _report_ha_remote_access(ha_green.tailscale_node_present())
+            _give_ha_to_engine(phone)
             return True
         console.print(
             "  [red]✗[/] not verified — GET /api/ did not return the running marker "

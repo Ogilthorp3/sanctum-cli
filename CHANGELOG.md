@@ -19,9 +19,22 @@ This release is for the years after the first hour.
 - **You hear about a backup that fails.** A problem that needs you shows a message on your screen.
   `sanctum status` and `sanctum self-test` name it too. macOS can ask if the backup may read your
   Documents and Desktop: click Allow. After an update of Homebrew it can ask again.
+- **Alerts on your phone, through your Home Assistant.** The setup asks which phone gets them. The phone
+  needs the Home Assistant app. Before, the setup stored a token, but the local engine did not know
+  the address or the phone.
+
+### Changed
+
+- **Claude takes your own Anthropic API key.** That is the way that Anthropic gives for programs like
+  this one. The setup does not talk about a Claude subscription any more.
+- **No question about a Firewalla when no bridge answers.** The download does not contain that bridge
+  yet.
 
 ### Fixed
 
+- **Every service comes back after an update.** macOS refuses to start a service again while the old
+  one still ends, and the brain needs a few seconds for that. `sanctum update` now waits. Is a service
+  missing after an older update? `sanctum haus start` brings it back.
 - **A backup that misses files says which ones, and why.** Before, it stopped with `rc=3`. Files that are
   only in iCloud, and not on your Mac, are not in the backup. The message says how to change that.
 - **The store still knows your Mac when a router gives it another name.** Before, the next backup read

@@ -355,12 +355,12 @@ def _recap_ai_status(out: str) -> str:
 def test_interactive_ai_chapter_configuring_nothing_persists_nothing_and_recap_says_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Interactive AI chapter, API path + EMPTY keys → on-disk providers empty AND
+    """Interactive AI chapter + EMPTY keys → on-disk providers empty AND
     the recap says 'skipped' — never a false 'connected'.
 
     This is the contract the false-"connected" bug violated: the recap row claims to
-    summarize what was PERSISTED. We choose the API-key path (option 2), enter an
-    empty Anthropic key, and skip Gemini (empty key) — so NOTHING is written. The
+    summarize what was PERSISTED. We enter an empty Anthropic key and skip Gemini
+    (empty key) — so NOTHING is written. The
     expectation is derived from the on-disk instance.yaml (a different source than
     the orchestrator): if `cli.providers` is empty/None, the AI recap row MUST read
     'skipped' and the green-check MUST NOT say 'AI connected'.
@@ -369,8 +369,9 @@ def test_interactive_ai_chapter_configuring_nothing_persists_nothing_and_recap_s
     inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
 
-    # proceed? / run real backup? (defaults) → API path → empty key → skip Gemini.
-    code, out = _invoke_onboard_interactive("\n\n2\n\n\n")
+    monkeypatch.setattr(onboard, "_listens", lambda url: False)  # no local Claude proxy
+    # proceed? / run real backup? (defaults) → empty Anthropic key → skip Gemini.
+    code, out = _invoke_onboard_interactive("\n\n\n\n")
     assert code == 0, out
 
     # 1) Nothing persisted on disk — the AUTHORITATIVE source, written by production.
