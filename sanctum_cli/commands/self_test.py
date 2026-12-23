@@ -265,12 +265,30 @@ def probe_node_identity() -> ProbeResult:
     )
 
 
-def _start_it() -> str:
+def _start_it(then: str = "") -> str:
     """The way out when a service does not run. Empty where another tool starts the services."""
     from sanctum_cli.commands import haus_cmd
 
-    ours = _is_user_rust_hub() and haus_cmd.has_daily_upkeep()
-    return ". `sanctum haus start` starts it" if ours else ""
+    if not haus_cmd.has_daily_upkeep():
+        return ""
+    if not haus_cmd.is_rust_suite_installed():
+        return f". {haus_cmd.NO_SUITE}"
+    return f". `sanctum haus start` starts it{then}"
+
+
+def _no_model_yet(which: str) -> ProbeResult | None:
+    """n/a after ``sanctum haus install --skip-model``: a brain without a model does not start."""
+    from sanctum_cli.commands import haus_cmd
+
+    state = haus_cmd.load_rust_state()
+    skipped = state.get(which) and not haus_cmd.has_local_model(state, which)
+    if not (skipped and haus_cmd.has_daily_upkeep()):
+        return None
+    return ProbeResult(
+        True,
+        not_applicable=True,
+        reason="there is no model on this Mac yet, and `sanctum haus install` downloads it",
+    )
 
 
 def probe_yoda_cathedral() -> ProbeResult:
@@ -279,9 +297,10 @@ def probe_yoda_cathedral() -> ProbeResult:
     An open port is not enough: it is also open when the model cannot answer.
     """
     if not _tcp_reachable("127.0.0.1", 1337, 1.5):
-        start = _start_it()
-        slow = " and then it loads its model, which can take some minutes" if start else ""
-        return ProbeResult(False, f"no response on :1337{start}{slow}")
+        slow = " and then it loads its model, which can take some minutes"
+        return _no_model_yet("model_dir") or ProbeResult(
+            False, f"no response on :1337{_start_it(slow)}"
+        )
     try:
         answer = brain.wait_for_answer(timeout_s=brain.SELF_TEST_TIMEOUT_S)
     except brain.BrainError as exc:
@@ -295,16 +314,25 @@ def probe_yoda_cathedral() -> ProbeResult:
 
 
 def _is_user_rust_hub() -> bool:
-    """True when provisioned via ``sanctum haus install`` (user-domain LaunchAgents)."""
-    return (Path.home() / ".sanctum/state/rust-suite.json").is_file()
+    """True when provisioned via ``sanctum haus install`` (user-domain LaunchAgents).
+
+    True after ``sanctum uninstall`` too. The settings that stay still say ``role: hub``, and
+    what the suite does not need does not become a fault then.
+    """
+    from sanctum_cli.commands import haus_cmd
+
+    state = Path.home() / ".sanctum/state/rust-suite.json"
+    return state.is_file() or haus_cmd.has_daily_upkeep()
 
 
 def probe_coder_cathedral() -> ProbeResult:
     """Coder cathedral listens on :3301 (n/a on <60 GB single-cathedral Rust hubs)."""
+    from sanctum_cli.commands import haus_cmd
+
     ok = _tcp_reachable("127.0.0.1", 3301, 1.5)
     if ok:
         return ProbeResult(True, "port reachable")
-    if _is_user_rust_hub() and not (
+    if haus_cmd.is_rust_suite_installed() and not (
         Path.home() / "Library/LaunchAgents/haus.sanctum.mlx-coder.plist"
     ).is_file():
         return ProbeResult(
@@ -312,7 +340,9 @@ def probe_coder_cathedral() -> ProbeResult:
             not_applicable=True,
             reason="single-cathedral tier (<60 GB RAM): coder runs on primary :1337",
         )
-    return ProbeResult(False, f"no response on :3301{_start_it()}")
+    return _no_model_yet("coder_model_dir") or ProbeResult(
+        False, f"no response on :3301{_start_it()}"
+    )
 
 
 def probe_proxyd() -> ProbeResult:
@@ -461,14 +491,14 @@ def probe_r2d2_heartbeat() -> ProbeResult:
             data = json.loads(resp.read())
         actions = data.get("actions", [])
         if not actions:
-            return ProbeResult(False, "no chitti heartbeat for r2d2")
+            return ProbeResult(False, f"no chitti heartbeat for r2d2{_start_it()}")
         a = actions[0]
         return ProbeResult(
             True,
             f"attempts={a.get('attempts')}, success_rate={a.get('success_rate')}",
         )
     except Exception as e:
-        return ProbeResult(False, f"chitti unreachable: {e}")
+        return ProbeResult(False, f"chitti unreachable: {e}{_start_it()}")
 
 
 def probe_audit_log_bounded() -> ProbeResult:
@@ -812,7 +842,7 @@ def probe_service_user_wave1() -> ProbeResult:
         return ProbeResult(
             True,
             not_applicable=True,
-            reason="user LaunchAgents active (optional root hardening: sanctum service-user install)",
+            reason="not set up (optional root hardening: sanctum service-user install)",
         )
 
     report = su.check_wave1()

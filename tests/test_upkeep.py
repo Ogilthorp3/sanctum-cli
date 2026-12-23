@@ -449,6 +449,9 @@ def test_a_failure_is_visible_until_it_is_repaired(
     assert len(mac.messages) == 2
 
     # The user repairs it and starts the services. He does not wait for the next day.
+    agents = Path.home() / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    (agents / f"{upkeep.PROXY}.plist").touch()
     mac.proxy.reply = (200, WORDS)
     assert runner.invoke(app, ["haus", "start"]).exit_code == 0
     assert heartbeat(monkeypatch, NOON + DAY).exit_code == 0

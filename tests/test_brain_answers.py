@@ -158,22 +158,72 @@ def test_an_open_port_without_an_answer_is_red(
 
 def test_a_closed_port_is_red_at_once(clock: list[float]) -> None:
     result = st.probe_yoda_cathedral()
-    assert (result.passed, result.detail) == (False, "no response on :1337")
+    assert not result.passed
+    assert result.detail.startswith("no response on :1337")
     assert clock == []
+
+
+@pytest.fixture
+def suite() -> Path:
+    """The programs of the suite are there, with the job of the coder. Gives their folder."""
+    programs = haus_cmd.sanctum_root() / "bin"
+    agents = haus_cmd.Path.home() / "Library/LaunchAgents"
+    for file in (programs / "sanctum-mlx", agents / "haus.sanctum.mlx-coder.plist"):
+        file.parent.mkdir(parents=True)
+        file.touch()
+    haus_cmd.save_rust_state({"release_tag": "rust-v1.0.12"})
+    return programs
 
 
 @pytest.mark.parametrize(
     "probe",
-    [st.probe_yoda_cathedral, st.probe_proxyd, st.probe_force_flow, st.probe_chitti_samskara],
+    [
+        st.probe_yoda_cathedral,
+        st.probe_coder_cathedral,
+        st.probe_proxyd,
+        st.probe_force_flow,
+        st.probe_chitti_samskara,
+        st.probe_r2d2_heartbeat,
+    ],
 )
 def test_a_service_that_does_not_run_names_the_way_out(
-    probe: Callable[[], st.ProbeResult], monkeypatch: pytest.MonkeyPatch
+    probe: Callable[[], st.ProbeResult], monkeypatch: pytest.MonkeyPatch, suite: Path
 ) -> None:
-    haus_cmd.save_rust_state({"release_tag": "rust-v1.0.12"})
     assert "`sanctum haus start` starts it" in probe().detail
     # On the hub of a house this command would restart services that other tools look after.
-    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
-    assert "sanctum haus start" not in probe().detail
+    with monkeypatch.context() as patch:
+        patch.setattr(haus_cmd, "is_operator_haus", lambda: True)
+        assert "`sanctum haus" not in probe().detail
+
+    (suite / "sanctum-mlx").unlink()
+    said = probe().detail
+    assert "There is no Rust suite on this Mac. `sanctum haus install` installs it" in said
+    assert "haus start" not in said
+
+
+@pytest.mark.usefixtures("suite")
+@pytest.mark.parametrize(
+    ("probe", "which"),
+    [(st.probe_yoda_cathedral, "model_dir"), (st.probe_coder_cathedral, "coder_model_dir")],
+)
+def test_a_brain_is_no_fault_before_its_model_is_there(
+    probe: Callable[[], st.ProbeResult], which: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``sanctum haus install --skip-model`` made the self-test red for good."""
+    model = tmp_path / "model"
+    haus_cmd.save_rust_state({"release_tag": "rust-v1.0.12", which: str(model)})
+    result = probe()
+    assert (result.passed, result.not_applicable) == (True, True)
+    assert result.reason == (
+        "there is no model on this Mac yet, and `sanctum haus install` downloads it"
+    )
+    with monkeypatch.context() as patch:  # other tools put the model somewhere else
+        patch.setattr(haus_cmd, "is_operator_haus", lambda: True)
+        assert not probe().passed
+
+    model.mkdir()
+    (model / "model.safetensors").touch()
+    assert not probe().passed
 
 
 # ── sanctum haus install ─────────────────────────────────────────────

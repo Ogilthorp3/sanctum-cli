@@ -264,6 +264,18 @@ def test_start_names_the_services_that_did_not_start(
     assert "macOS did not start 1 service(s): haus.sanctum.mlx." in said
 
 
+def test_start_without_a_suite_names_the_command_that_installs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """After ``sanctum uninstall`` it said "Started/reloaded 0 services" with a green mark."""
+    _core(monkeypatch, tmp_path)
+    with pytest.raises(typer.Exit) as stopped:
+        haus_cmd.haus_start()
+    assert stopped.value.exit_code == 1
+    said = " ".join(capsys.readouterr().out.split())
+    assert said == "✗ There is no Rust suite on this Mac. `sanctum haus install` installs it."
+
+
 def test_stop_counts_a_service_that_is_still_ending(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -200,6 +200,8 @@ SATELLITE_SUITE_SKIP = (
     "(`sanctum haus update --force` replaces them with the public suite)"
 )
 
+NO_SUITE = "There is no Rust suite on this Mac. `sanctum haus install` installs it"
+
 
 def fetch_latest_rust_release(
     *, transport: httpx.BaseTransport | None = None
@@ -1800,9 +1802,9 @@ def update_rust_suite_if_needed(
     return False, _go_back(st, done, said, proxy_counts=proxy_counts)
 
 
-def has_local_model(state: dict[str, Any]) -> bool:
+def has_local_model(state: dict[str, Any], which: str = "model_dir") -> bool:
     """False after ``--skip-model``: then there is no brain that could answer."""
-    folder = str(state.get("model_dir") or "")
+    folder = str(state.get(which) or "")
     return bool(folder) and any(Path(folder).glob("*.safetensors"))
 
 
@@ -2279,10 +2281,13 @@ def haus_rollback() -> None:
 
 @app.command("start", help="Start/kickstart all installed Sanctum Rust LaunchAgents.")
 def haus_start() -> None:
-    if has_daily_upkeep():
-        upkeep.check_again(sanctum_root())
     agents_dir = Path.home() / "Library" / "LaunchAgents"
     installed = [label for label, _ in CORE_LAUNCHAGENTS if (agents_dir / f"{label}.plist").is_file()]
+    if has_daily_upkeep():
+        if not installed:  # after `sanctum uninstall`, for example
+            console.print(f"[red]✗[/] {NO_SUITE}.")
+            raise typer.Exit(code=1)
+        upkeep.check_again(sanctum_root())
     refused = [label for label in installed if not start_job(agents_dir / f"{label}.plist", label)]
     console.print(f"[green]✓[/] Started/reloaded {len(installed) - len(refused)} Sanctum Rust services.")
     if refused:
