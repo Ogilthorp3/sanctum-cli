@@ -1511,10 +1511,6 @@ def _run_ai_providers(*, yes: bool) -> bool:
         )
         return False
 
-    console.print(
-        "  [dim]Sanctum routes your prompts to the best model — let's connect yours.[/]"
-    )
-
     # ── Claude ──
     choice = "2"
     if _listens(_CLAUDE_PROXY_ENDPOINT):
