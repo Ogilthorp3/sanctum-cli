@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import enum
 import os
+import platform
 import re
 import shutil
 import socket
@@ -42,7 +43,7 @@ from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.text import Text
 
-from sanctum_cli import config, keychain, recipes
+from sanctum_cli import config, keychain, preflight, recipes, release_feed
 from sanctum_cli.backends import b2, gdrive, r2
 from sanctum_cli.commands import backup as backup_cmd
 from sanctum_cli.commands import backup_schedule, haus_cmd, keys_backup
@@ -51,6 +52,7 @@ from sanctum_cli.devices.base import NetContext as _NetContext
 from sanctum_cli.errors import ConfigError, LocalError, SanctumError, UserError
 from sanctum_cli.gear.scan import build_default_scan, discover_haus
 from sanctum_cli.keychain import KeychainEntryMissingError
+from sanctum_cli.mesh.metrics import detect_ram_gb
 from sanctum_cli.net import heal, link, system
 from sanctum_cli.onboard_experience import chapter_banner, green_check, recap_card
 from sanctum_cli.providers.base import HealthSnapshot
@@ -481,11 +483,11 @@ def _no_backup_yet(*, has_store: bool) -> str:
     if has_store:
         return (
             "No backup yet, because the keys of your backup store are not on this Mac. Bring them "
-            "back with [cyan]sanctum keys restore FILE[/], or run [cyan]sanctum onboard[/] again."
+            "back with `sanctum keys restore FILE`, or run `sanctum onboard` again."
         )
     if not shutil.which("restic"):
-        return "No backup yet. Run [cyan]brew install restic[/], then [cyan]sanctum onboard[/] again."
-    return "No backup yet. Run [cyan]sanctum onboard[/] again when you have an account."
+        return "No backup yet. Run `brew install restic`, then `sanctum onboard` again."
+    return "No backup yet. Run `sanctum onboard` again when you have an account."
 
 
 def _offer_daily_backup(*, recipe: str, yes: bool) -> None:
@@ -662,11 +664,10 @@ def onboard_command(
 
     # ── You're Alive — recap card + the celebratory ending ──
     recap_rows.insert(0, ("Welcome", "ready"))
-    recap_rows.append(("Offline fallback", "always on (mlx_local)"))
     console.print(recap_card(recap_rows))
     if canary is CanaryOutcome.FAILED:
         # Honest finish: never claim "verified" over a recap that shows a failed
-        # backup canary. The Sanctum is alive (mlx_local floor), but say what's true.
+        # backup canary. The Sanctum is alive, but say what's true.
         console.print(
             "[yellow]Your Sanctum is alive — your backup canary needs attention (see above).[/]"
         )
@@ -698,16 +699,22 @@ def onboard_command(
         _intro = _no_backup_yet(has_store=_store(cfg, rcp) is not None) + "\n"
     else:
         _intro = _tail
+    _try = (
+        "  [cyan]sanctum status[/]            the whole haus at a glance\n"
+        "  [cyan]sanctum doctor[/]            deep health check\n"
+    )
+    if canary is not CanaryOutcome.NO_BACKUP:
+        _try += "  [cyan]sanctum backup snapshots[/]  list your backup history\n"
+    no_brain = no_local_brain()
+    if no_brain:
+        _intro += f"\n{no_brain}\n"
+    if not no_brain or config.instance_value("cli.default_provider"):  # somebody answers
+        _try += "  [cyan]sanctum chat[/]              ask a question\n"
     body = Group(
         Text.from_markup(f"[bold green]Your Sanctum is alive, {who}.[/]\n"),
         Text.from_markup(_intro),
         Text.from_markup("[dim]A few things to try when you're curious:[/]"),
-        Text.from_markup(
-            "  [cyan]sanctum status[/]            the whole haus at a glance\n"
-            "  [cyan]sanctum doctor[/]            deep health check\n"
-            "  [cyan]sanctum backup snapshots[/]  list your backup history\n"
-            "  [cyan]sanctum chat[/]              talk to your local agents\n"
-        ),
+        Text.from_markup(_try),
         Text.from_markup("[dim italic]Welcome to your haus.[/]"),
     )
 
@@ -1448,6 +1455,38 @@ def _config_with_provider_overrides(
     return cfg.model_copy(update={"cli": new_cli})
 
 
+def _brain_needs() -> str:
+    """Why this Mac cannot run the local brain, or "". `sanctum haus install` asks the same."""
+    ram_gb, macos = detect_ram_gb(), preflight.macos_version()
+    if platform.machine() != "arm64":
+        return "It needs a Mac with Apple Silicon (M1 or newer)."
+    if 0 < ram_gb < preflight.MIN_RAM_GB:
+        return f"It needs {preflight.MIN_RAM_GB} GB of memory, and this Mac has {ram_gb} GB."
+    if macos and release_feed.is_newer(haus_cmd.DEFAULT_RUST_MIN_MACOS, macos):
+        return (
+            f"It needs macOS {haus_cmd.DEFAULT_RUST_MIN_MACOS} or newer, "
+            f"and this Mac has macOS {macos}."
+        )
+    return ""
+
+
+def no_local_brain() -> str:
+    """What to say when there is no local brain on this Mac, else ""."""
+    if not haus_cmd.has_daily_upkeep():  # an operator hub or a satellite: it came another way
+        return ""
+    if haus_cmd.is_rust_suite_installed() and haus_cmd.has_local_model(haus_cmd.load_rust_state()):
+        return ""
+    if needs := _brain_needs():
+        return f"Local brain: not on this Mac. {needs}"
+    return "Local brain: not on this Mac yet. Run `sanctum haus install`."
+
+
+def where_chat_goes(provider: str) -> str:
+    """With a key, the questions leave this Mac. Say so, and name the way that stays here."""
+    here = "" if _brain_needs() else "\n`sanctum chat --provider mlx_local` asks this Mac."
+    return f"`sanctum chat` now sends your questions to {provider.title()}.{here}"
+
+
 def _run_ai_providers(*, yes: bool) -> bool:
     """AI-provider chapter — connect Claude + Gemini, fail-closed.
 
@@ -1462,9 +1501,8 @@ def _run_ai_providers(*, yes: bool) -> bool:
     REVOKES the entry and persists nothing. Each provider is independent: a
     failed/declined one never blocks the other. On success the verified
     ``cli.providers.{claude,gemini}`` blocks + ``cli.default_provider`` are written
-    atomically (siblings preserved); ``mlx_local`` always remains as the offline
-    floor, so the chapter is fully skippable. Non-blocking: the backup already
-    succeeded, so a provider miss never fails the run.
+    atomically (siblings preserved). The chapter is fully skippable. Non-blocking: the
+    backup already succeeded, so a provider miss never fails the run.
     """
     if yes:
         console.print(
@@ -1474,8 +1512,7 @@ def _run_ai_providers(*, yes: bool) -> bool:
         return False
 
     console.print(
-        "  [dim]Sanctum routes your prompts to the best model — let's connect "
-        "yours. (Your local offline model always stays as a fallback.)[/]"
+        "  [dim]Sanctum routes your prompts to the best model — let's connect yours.[/]"
     )
 
     # ── Claude ──
@@ -1494,14 +1531,11 @@ def _run_ai_providers(*, yes: bool) -> bool:
 
     # ── Persist what was verified (each independent) ──
     if claude_cfg is None and gemini_cfg is None:
-        console.print(
-            "  [dim]no cloud providers configured — your local offline model "
-            "(mlx_local) remains the default[/]"
-        )
+        console.print("  [dim]no AI provider connected[/]")
         return False
 
     # Default to Claude when it configured, else Gemini — the verified provider the
-    # user most likely wants first; mlx_local stays the floor regardless.
+    # user most likely wants first.
     default_provider = "claude" if claude_cfg is not None else "gemini"
     set_provider_config(claude=claude_cfg, gemini=gemini_cfg, default_provider=default_provider)
     summary = " · ".join(
@@ -1509,11 +1543,12 @@ def _run_ai_providers(*, yes: bool) -> bool:
         for bit in (
             "Claude ✓" if claude_cfg is not None else "",
             "Gemini ✓" if gemini_cfg is not None else "",
-            "offline fallback ✓",
         )
         if bit
     )
     console.print(f"  [green]✓[/] AI configured — {summary}")
+    for line in where_chat_goes(default_provider).splitlines():
+        console.print(f"  {line}")
     return True
 
 

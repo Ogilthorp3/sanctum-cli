@@ -382,7 +382,7 @@ def test_without_a_new_key_the_setup_goes_on(
     said = after_uninstall.mac.sanctum("onboard", "--no-open", *options, answers="\n" * 60)
     assert GONE in said
     assert "Your Data no backup yet" in said
-    assert "Bring them back with sanctum keys restore FILE, or run sanctum onboard again." in said
+    assert "Bring them back with `sanctum keys restore FILE`, or run `sanctum onboard` again." in said
 
 
 def test_without_the_key_of_the_store_no_new_key_helps(after_uninstall: Cloud) -> None:
@@ -416,7 +416,8 @@ def test_the_setup_goes_on_without_an_account(mac: Mac, backend: str, answer: st
     assert ("invalid format" in said) == (answer == "")
     assert "Step 5 of 5" in said
     assert "Your Data no backup yet" in said
-    assert "No backup yet. Run sanctum onboard again when you have an account." in said
+    assert "No backup yet. Run `sanctum onboard` again when you have an account." in said
+    assert "list your backup history" not in said
     assert "Backups do not run by themselves yet" not in said
     assert config.load().cli.cloud_backup is None
 
@@ -427,7 +428,7 @@ def test_without_restic_the_last_screen_names_it(mac: Mac, monkeypatch: pytest.M
     monkeypatch.setattr(shutil, "which", lambda name, **kw: name != "restic" and which(name, **kw))
     said = mac.sanctum("onboard", "--no-open", answers="\n" * 60)
     assert "Your Data no backup yet" in said
-    assert "No backup yet. Run brew install restic, then sanctum onboard again." in said
+    assert "No backup yet. Run `brew install restic`, then `sanctum onboard` again." in said
 
 
 def test_a_store_that_restic_cannot_make_is_no_missing_restic(cloud: Cloud) -> None:
