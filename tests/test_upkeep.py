@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import http.server
 import json
+import os
 import socket
 import ssl
 import subprocess
@@ -456,6 +457,106 @@ def test_a_silent_chitti_does_not_stop_the_upkeep(
     assert end_of(certs / "server.crt") > NOW + 300 * DAY
 
 
+# ── The logs ─────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def logs() -> Path:
+    folder = Path.home() / ".sanctum" / "logs"
+    folder.mkdir()
+    return folder
+
+
+def care(now: dt.datetime = NIGHT) -> list[str]:
+    return upkeep.run(Path.home() / ".sanctum", has_brain=False, now=now)
+
+
+def test_a_log_over_10_mb_is_cut_while_its_service_writes_on(logs: Path) -> None:
+    log, small = logs / "proxyd.log", logs / "chitti.log"
+    log.write_bytes(b"old line\n" + b"x" * 10_000_000)
+    log.chmod(0o600)
+    small.write_bytes(b"x" * 10_000_000)
+    (logs / "proxyd.log.1").write_text("the copy of last month")
+    with log.open("ab", buffering=0) as service:  # as launchd opens it: always at the end
+        service.write(b"last line\n")
+        assert care() == []
+        assert log.stat().st_size == 0
+        service.write(b"the next line\n")
+    assert log.read_bytes() == b"the next line\n"
+    kept = (logs / "proxyd.log.1").read_bytes()
+    assert len(kept) == 10_000_000  # the end, because a log of months can fill the disk
+    assert kept.endswith(b"xxx" + b"last line\n")
+    assert (logs / "proxyd.log.1").stat().st_mode & 0o777 == 0o600
+    assert small.stat().st_size == 10_000_000
+    assert {path.name for path in logs.iterdir()} == {"proxyd.log", "proxyd.log.1", "chitti.log"}
+
+
+def test_the_logs_wait_for_the_next_day(logs: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(upkeep, "LOG_BYTES", 10)
+    log = logs / "a.log"
+    for now, size in ((NIGHT, 0), (NOON, 20), (NIGHT + DAY, 0)):
+        log.write_bytes(b"x" * 20)
+        assert care(now) == []
+        assert log.stat().st_size == size
+
+
+def test_only_real_files_are_cut(
+    logs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(upkeep, "LOG_BYTES", 10)
+    mine = tmp_path / "my diary"
+    mine.write_bytes(b"x" * 20)
+    (logs / "link.log").symlink_to(mine)
+    (logs / "folder.log").mkdir()
+    os.mkfifo(logs / "pipe.log")
+    (logs / "notes.txt").write_bytes(b"x" * 20)
+    before = sorted(logs.iterdir())
+    assert care() == []
+    assert mine.read_bytes() == b"x" * 20
+    assert (logs / "notes.txt").read_bytes() == b"x" * 20
+    assert sorted(logs.iterdir()) == before
+
+
+def test_a_log_that_cannot_be_cut_is_named_and_the_others_are_cut(
+    logs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(upkeep, "LOG_BYTES", 10)
+    for name in ("a.log", "b.log", "c.log"):
+        (logs / name).write_bytes(b"x" * 20)
+    (logs / "b.log").chmod(0o400)
+    (problem,) = care()
+    assert "b.log (Permission denied)" in problem
+    assert [(logs / name).stat().st_size for name in ("a.log", "b.log", "c.log")] == [0, 20, 0]
+
+    def full(_source: Any, target: Any) -> None:
+        target.write(b"half")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(upkeep.shutil, "copyfileobj", full)
+    (logs / "a.log").write_bytes(b"x" * 20)
+    (problem,) = care(NIGHT + DAY)
+    assert "a.log (No space left on device)" in problem
+    assert (logs / "a.log").stat().st_size == 20  # no copy, so no cut
+    assert (logs / "a.log.1").read_bytes() == b"x" * 10  # the older copy is still whole
+    assert not list(logs.glob("*.new"))
+
+
+def test_the_old_daily_logs_of_the_proxy_go(tmp_path: Path) -> None:
+    folder = Path.home() / ".openclaw" / "logs"
+    folder.mkdir(parents=True)
+
+    def name(days: int) -> str:
+        return f"proxyd.log.{(NIGHT - days * DAY):%Y-%m-%d}"
+
+    for path in (name(0), name(30), name(31), name(400), "proxyd.log", "proxyd.log.old", "my.log"):
+        (folder / path).write_text("line\n")
+    (folder / name(500)).symlink_to(tmp_path)
+    assert care() == []
+    assert {path.name for path in folder.iterdir()} == {
+        name(0), name(30), "proxyd.log", "proxyd.log.old", "my.log", name(500)
+    }  # fmt: skip
+
+
 # ── Where Sanctum keeps its hands off ────────────────────────────────
 
 
@@ -481,6 +582,8 @@ def test_an_operator_hub_and_a_satellite_are_left_alone(
 ) -> None:
     kind(certs.parent)
     haus_cmd.mint_local_pki(certs, leaf_days=5, force=True)
+    (certs.parent / "logs").mkdir()
+    (certs.parent / "logs" / "a.log").write_bytes(b"x" * 10_000_001)
     before = content(certs)
     for command in ("run", "report", "check_again", "check_certificates", "renew_at_install"):
         monkeypatch.setattr(upkeep, command, lambda *_a, **_k: pytest.fail("it looked"))
@@ -489,6 +592,7 @@ def test_an_operator_hub_and_a_satellite_are_left_alone(
     assert json.loads(runner.invoke(app, ["haus", "status", "--json"]).output)
     assert content(certs) == before
     assert mac.restarted == []
+    assert (certs.parent / "logs" / "a.log").stat().st_size == 10_000_001
     assert not (certs.parent / "state" / "upkeep.json").exists()
 
 

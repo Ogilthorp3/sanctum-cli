@@ -1,8 +1,9 @@
-"""The daily upkeep of an installed Mac: certificates that never end.
+"""The daily upkeep of an installed Mac: certificates that never end, and logs that stay small.
 
-The local certificates last 1 year, and nobody looks after a private Mac. So
-``sanctum haus heartbeat``, a job that runs every 5 minutes, calls :func:`run`. Each part works at
-most once a day. A problem stays visible until its part works again.
+The local certificates last 1 year, the background services write their logs without end, and
+nobody looks after a private Mac. So ``sanctum haus heartbeat``, a job that runs every 5 minutes,
+calls :func:`run`. Each part works at most once a day. A problem stays visible until its part works
+again.
 """
 
 from __future__ import annotations
@@ -12,10 +13,14 @@ import datetime as dt
 import ipaddress
 import json
 import os
+import re
+import shutil
 import ssl
+import stat
 import subprocess
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from cryptography import x509
@@ -28,7 +33,6 @@ from sanctum_cli import brain
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
-    from pathlib import Path
 
 CA_NAME = "Sanctum Local CA"
 CA_DAYS = 1825
@@ -44,6 +48,10 @@ PORTS = {PROXY: 4040, BRAIN: 1337, "haus.sanctum.mlx-coder": 3301}
 # These services read only ca.crt, so only a new CA concerns them.
 CA_READERS = ("haus.sanctum.triage", "haus.sanctum.watchdog", "haus.sanctum.yoda-signal")
 STOPPED = "stopped"
+
+LOG_BYTES = 10_000_000
+PROXY_LOG_DAYS = 30
+_PROXY_LOG = re.compile(r"proxyd\.log\.(\d{4}-\d{2}-\d{2})")
 
 
 # ── The files ────────────────────────────────────────────────────────
@@ -425,6 +433,54 @@ def _care_for_certificates(
     return _restart_and_ask(labels, now, has_brain=has_brain)
 
 
+# ── The logs ─────────────────────────────────────────────────────────
+
+
+def _cut(path: Path, size: int) -> None:
+    """Keep the end of a log as NAME.log.1, then cut the log to 0 bytes in place.
+
+    launchd opens the log of a job to append (``lsof +fg`` shows the flag AP), and the job keeps it
+    open. So the job goes on at the new end. In a new file with the old name nobody would write.
+    A line that comes between the copy and the cut is lost.
+    """
+    old = path.with_name(f"{path.name}.1")
+    tmp = path.with_name(f"{path.name}.1.new")
+    tmp.unlink(missing_ok=True)
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), "r+b") as log:
+        mode = stat.S_IMODE(os.fstat(log.fileno()).st_mode)
+        try:
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "wb") as copy:
+                # Not more than the limit: a log of many months can be larger than the free space.
+                log.seek(max(0, size - LOG_BYTES))
+                shutil.copyfileobj(log, copy)
+            tmp.replace(old)
+        finally:
+            tmp.unlink(missing_ok=True)
+        os.ftruncate(log.fileno(), 0)
+
+
+def _care_for_logs(root: Path, now: dt.datetime) -> str:
+    """Cut each log over 10 MB, and remove the logs that the proxy made more than 30 days ago."""
+    failed = []
+    for path in sorted((root / "logs").glob("*.log")):
+        try:
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_size > LOG_BYTES:
+                _cut(path, info.st_size)
+        except OSError as exc:
+            failed.append(f"{path.name} ({exc.strerror})")
+    # The proxy also writes 1 file of its own each day, and it never removes one.
+    oldest = (now - dt.timedelta(days=PROXY_LOG_DAYS)).date().isoformat()
+    for path in sorted((Path.home() / ".openclaw" / "logs").glob("proxyd.log.*")):
+        day = _PROXY_LOG.fullmatch(path.name)
+        try:
+            if day and day[1] < oldest and stat.S_ISREG(path.lstat().st_mode):
+                path.unlink()
+        except OSError as exc:
+            failed.append(f"{path.name} ({exc.strerror})")
+    return f"Sanctum could not cut or remove these logs: {', '.join(failed)}." if failed else ""
+
+
 # ── Once a day ───────────────────────────────────────────────────────
 
 
@@ -477,7 +533,10 @@ def run(root: Path, *, has_brain: bool, now: dt.datetime | None = None) -> list[
         failed_before = bool(state.get("certificates", {}).get("problem"))
         return _care_for_certificates(root, now, has_brain=has_brain, failed_before=failed_before)
 
-    parts: dict[str, Callable[[], str | None]] = {"certificates": certificates}
+    parts: dict[str, Callable[[], str | None]] = {
+        "certificates": certificates,
+        "logs": lambda: _care_for_logs(root, now),
+    }
     for name, work in parts.items():
         if state.get(name, {}).get("day") == today:
             continue
