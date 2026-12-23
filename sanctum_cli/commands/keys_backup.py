@@ -648,20 +648,18 @@ def _what_next(mine: list[str], theirs: list[str], file: Path) -> str:
             "  2. Remove the part [cyan]cloud_backup:[/] from ~/.sanctum/instance.yaml.\n"
             f"  3. Run this again:\n     [cyan]sanctum keys restore {escape(str(file))}[/]"
         )
-    drive = any(address.startswith(_ON_GOOGLE_DRIVE) for address in theirs) and not mine
-    login = (
-        "Google Drive needs your login again. Do this first:\n"
-        "  [cyan]sanctum cloud setup --backend gdrive[/]\n\n"
-        if drive
-        else ""
-    )
+    login = ""
+    if not mine and any(address.startswith(_ON_GOOGLE_DRIVE) for address in theirs):
+        login = (
+            "Google Drive needs your login again. Do this first:\n"
+            "  [cyan]sanctum cloud setup --backend gdrive[/]\n\n"
+        )
     return (
         f"{login}Do you need your old files? Get them before you go on:\n"
         "  [cyan]sanctum backup snapshots[/]\n"
-        f"  [cyan]sanctum backup restore {'ID' if drive else 'latest'} ~/Restored[/]\n"
-        "The first command shows your backups. The second brings back the files of "
-        + ("the backup with that ID" if drive else "the newest one")
-        + ", into the folder Restored.\n\n"
+        "  [cyan]sanctum backup restore latest ~/Restored[/]\n"
+        "The first command shows your backups. The second brings back the files of the newest "
+        "one, into the folder Restored.\n\n"
         "Then set up the rest:\n"
         "  [cyan]sanctum onboard[/]"
     )

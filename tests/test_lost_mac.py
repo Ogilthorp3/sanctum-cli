@@ -193,7 +193,8 @@ def test_a_store_on_google_drive_needs_the_login_first(mac: Mac) -> None:
     mac.is_new()
 
     said = mac.sanctum("keys", "restore", str(mac.stick))
-    assert said.index("sanctum cloud setup --backend gdrive") < said.index("sanctum backup snapshots")
+    steps = ["sanctum cloud setup --backend gdrive", "backup snapshots", "backup restore latest"]
+    assert sorted(steps, key=said.index) == steps
     store = config.load().cli.cloud_backup
     assert store is not None
     assert store.primary is None  # else the setup says that everything is there
@@ -277,7 +278,7 @@ def test_the_setup_uses_the_old_store_again(cloud: Cloud) -> None:
     assert "holiday-photos" not in said
     assert cloud.store_in_the_settings() == store
     assert cloud.made == []
-    # It only looks. A new test backup would be `latest`, and the old files would be behind it.
+    # It only looks: the store of the old Mac gets no test backup.
     assert (cloud.mac.stores / "calls").read_text(encoding="utf-8") == "cat\n"
     assert "1a2b3c4d" in cloud.mac.sanctum("backup", "snapshots")
 
