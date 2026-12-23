@@ -30,7 +30,7 @@ import sys
 import tarfile
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 
 import typer
 import yaml
@@ -43,9 +43,10 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
+from rich.text import Text
 
 from sanctum_cli import config, keychain
-from sanctum_cli.errors import LocalError
+from sanctum_cli.errors import ConfigError, LocalError
 
 console = Console()
 
@@ -99,11 +100,22 @@ def _addresses(store: config.CloudBackup | None) -> list[str]:
     return [slot.repo for slot in slots if slot]
 
 
+def _stop(exc: ConfigError) -> NoReturn:
+    """Nobody can read or change the settings: say why, and what to do."""
+    console.print(Text.assemble(("error:", "bold red"), f" {exc.message}"), soft_wrap=True)
+    if exc.fix:
+        console.print(Text.assemble(("fix:", "dim"), f" {exc.fix}"), soft_wrap=True)
+    raise typer.Exit(code=int(exc.exit_code)) from exc
+
+
 def _store_of_this_mac() -> config.CloudBackup | None:
     """The backup store in the settings. A new Mac has none, and no settings at all."""
     if not config.instance_path().exists():
         return None
-    store = config.load().cli.cloud_backup
+    try:
+        store = config.load().cli.cloud_backup
+    except ConfigError as exc:
+        _stop(exc)
     return store if _addresses(store) else None
 
 
@@ -616,7 +628,10 @@ def keys_restore_command(
         else:
             failed.append(service)
     if theirs and not mine:
-        _give_this_mac(theirs)
+        try:
+            _give_this_mac(theirs)
+        except ConfigError as exc:
+            _stop(exc)
 
     console.print()
     body = f"[bold green]Restored {restored} key(s) into the Keychain.[/]"

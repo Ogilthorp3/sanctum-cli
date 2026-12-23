@@ -17,6 +17,7 @@ from sanctum_cli.backends import b2, r2
 from sanctum_cli.cli import app
 from sanctum_cli.commands import backup, uninstall
 from sanctum_cli.commands import keys_backup as kb
+from sanctum_cli.errors import ExitCode
 
 ACCOUNT = "0123456789abcdef" * 2
 OLD_STORE = f"s3:https://{ACCOUNT}.r2.cloudflarestorage.com/sanctum-restic-old-mac-ab12"
@@ -198,6 +199,32 @@ def test_a_store_on_google_drive_needs_the_login_first(mac: Mac) -> None:
     store = config.load().cli.cloud_backup
     assert store is not None
     assert store.primary is None  # else the setup says that everything is there
+
+
+@pytest.mark.parametrize("command", ["backup", "restore"])
+def test_settings_that_nobody_can_read_stop_the_command(old_mac: Mac, command: str) -> None:
+    """Without the settings nobody knows which store this Mac has, and which key it needs."""
+    old_mac.settings.write_text("cli: [broken\n", encoding="utf-8")
+    old_mac.keychain[BACKUP_KEY] = "the key of the new store"
+    file = old_mac.stick if command == "restore" else old_mac.stick.with_name("second.enc")
+    result = CliRunner().invoke(app, ["keys", command, str(file)], input="y\n")
+    assert result.exit_code == ExitCode.CONFIG_ERROR, result.exception
+    assert "error: YAML parse error in" in result.output
+    assert "fix: fix the YAML syntax error noted above, then re-run" in result.output
+    assert old_mac.keychain[BACKUP_KEY] == "the key of the new store"
+    assert not old_mac.stick.with_name("second.enc").exists()
+
+
+def test_settings_that_nobody_can_change_get_the_store_at_the_second_try(old_mac: Mac) -> None:
+    old_mac.is_new()
+    old_mac.settings.write_text("instance: {name: Test, slug: test}\n", encoding="utf-8")
+    old_mac.settings.chmod(0o444)
+    result = CliRunner().invoke(app, ["keys", "restore", str(old_mac.stick)])
+    assert result.exit_code == ExitCode.CONFIG_ERROR, result.exception
+    assert "fix: make it writable (chmod u+w" in result.output
+    old_mac.settings.chmod(0o644)
+    old_mac.sanctum("keys", "restore", str(old_mac.stick))
+    assert "1a2b3c4d" in old_mac.sanctum("backup", "snapshots")
 
 
 def test_a_password_in_the_address_stays_out_of_the_file(mac: Mac) -> None:
