@@ -194,6 +194,8 @@ def test_doctor_failed_provider_degrades_overall(
     [
         (False, "", set()),  # a new Mac: nothing is set up, so nothing is broken
         (False, "cli:\n  default_provider: claude\n  providers: {claude: {via: direct}}\n", {"claude"}),
+        (False, "cli:\n  default_provider: claude\n  providers: {claude: {via: direct}, gemini: {}}\n",
+         {"claude", "gemini"}),
         (True, "cli:\n  default_provider: claude\n  providers: {claude: {via: direct}}\n",
          {"claude", "mlx_local"}),
         (True, "", {"mlx_local"}),

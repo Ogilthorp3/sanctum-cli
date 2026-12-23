@@ -151,6 +151,8 @@ def test_a_certificate_that_does_not_fit_gets_a_fix_that_helps(
     monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: own_certificates)
     other = haus_cmd.mint_local_pki(tmp_path / "other")
     monkeypatch.setenv(proxyd.CA_ENV, str(other["ca_cert"]))
+    monkeypatch.setattr(brain, "_is_on", lambda: True)
+    monkeypatch.setattr(brain, "wait_for_answer", lambda **_: pytest.fail("no wait repairs that"))
     res = runner.invoke(app, ["chat", "hello"])
     assert res.exit_code == 2, res.output
     text = " ".join(res.output.split())

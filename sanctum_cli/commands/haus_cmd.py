@@ -1578,7 +1578,13 @@ def first_breath_greeting(
     }
 
 
-def _probe_http(url: str, *, ca_cert: Path | None = None, client_cert: tuple[Path, Path] | None = None) -> bool:
+def _probe_http(
+    url: str,
+    *,
+    ca_cert: Path | None = None,
+    client_cert: tuple[Path, Path] | None = None,
+    any_answer: bool = False,
+) -> bool:
     try:
         verify: ssl.SSLContext | bool = True
         if ca_cert and ca_cert.is_file():
@@ -1588,7 +1594,7 @@ def _probe_http(url: str, *, ca_cert: Path | None = None, client_cert: tuple[Pat
             verify = ctx
         with httpx.Client(timeout=2.0, verify=verify) as client:
             r = client.get(url)
-            return r.status_code < 500
+            return any_answer or r.status_code < 500
     except Exception:
         return False
 
@@ -1609,8 +1615,10 @@ def _resolve_client_cert(certs_dir: Path) -> tuple[Path, Path] | None:
 
 
 def proxyd_health(*, certs_dir: Path | None = None) -> bool:
+    """The proxy answers. After a question that came while the brain was loading, its ``/health``
+    says 503 for some time. That is about the model behind it, and no fault of the proxy."""
     cdir = certs_dir or (sanctum_root() / "certs")
-    return _probe_http("https://127.0.0.1:4040/health", ca_cert=cdir / "ca.crt")
+    return _probe_http("https://127.0.0.1:4040/health", ca_cert=cdir / "ca.crt", any_answer=True)
 
 
 def mlx_health(*, certs_dir: Path | None = None, port: int = 1337) -> bool:
@@ -1631,7 +1639,7 @@ def probe_core_services(*, certs_dir: Path | None = None) -> dict[str, bool]:
     return {
         "sanctum-mlx (:1337 mTLS)": _probe_http("https://127.0.0.1:1337/health", ca_cert=ca, client_cert=cli_cert),
         "mlx-coder (:3301 mTLS)": _probe_http("https://127.0.0.1:3301/health", ca_cert=ca, client_cert=cli_cert),
-        "proxyd (:4040 TLS)": _probe_http("https://127.0.0.1:4040/health", ca_cert=ca),
+        "proxyd (:4040 TLS)": proxyd_health(certs_dir=cdir),
         "sanctum-presidio (:5002)": _probe_http("http://127.0.0.1:5002/health"),
         "sanctum-memory (:18097)": _probe_http("http://127.0.0.1:18097/health"),
         "sanctum-force-flow (:4077)": _probe_http("http://127.0.0.1:4077/health"),
@@ -2163,7 +2171,7 @@ def haus_install(
         time.sleep(2)
         post_r2d2_heartbeat()
         presidio_ok = _probe_http("http://127.0.0.1:5002/health")
-        proxyd_ok = _probe_http("https://127.0.0.1:4040/health", ca_cert=certs_dir / "ca.crt")
+        proxyd_ok = proxyd_health(certs_dir=certs_dir)
         mem_ok = _probe_http("http://127.0.0.1:18097/health")
         mlx_ok = _probe_http(
             "https://127.0.0.1:1337/health",

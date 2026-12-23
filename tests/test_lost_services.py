@@ -10,6 +10,7 @@ import datetime as dt
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 from typer.testing import CliRunner
 
@@ -130,6 +131,20 @@ def test_a_start_removes_the_valve(launchd: Launchd) -> None:
     assert launchd.has == {VAULT, *OTHERS}
 
 
+def test_an_install_removes_the_valve(launchd: Launchd, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(haus_cmd.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(haus_cmd.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(haus_cmd, "detect_ram_gb", lambda: 16)
+    monkeypatch.setattr(
+        haus_cmd, "download_and_install_rust_suite", lambda *_a, **_k: ("a" * 64, ["sanctum-mlx"])
+    )
+    monkeypatch.setattr(haus_cmd, "ensure_local_tokens", lambda *_a, **_k: None)
+    monkeypatch.setattr(haus_cmd, "write_and_bootstrap_launchagents", lambda *_a, **_k: [])
+    res = runner.invoke(app, ["haus", "install", "--skip-model", "--skip-boot"])
+    assert res.exit_code == 0, res.output
+    assert not launchd.has_a_job_for(VALVE)
+
+
 @pytest.mark.parametrize("who", ["is_operator_haus", "is_fleet_satellite_or_pinned"])
 def test_where_other_tools_look_after_the_services_nothing_changes(
     launchd: Launchd, monkeypatch: pytest.MonkeyPatch, who: str
@@ -170,6 +185,28 @@ def test_the_self_test_names_a_lost_service(launchd: Launchd) -> None:
     stopped = self_test.probe_background_services()
     assert not stopped.passed
     assert stopped.detail == "nothing runs. `sanctum haus start` starts it"
+
+
+@pytest.mark.parametrize(("status", "runs"), [(200, True), (503, True), (None, False)])
+def test_a_proxy_that_answers_runs(
+    monkeypatch: pytest.MonkeyPatch, status: int | None, runs: bool
+) -> None:
+    """After an error of the model behind it, its ``/health`` says 503 for some time. The status
+    called it offline then, and ``sanctum yoda chat`` said that no engine runs."""
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        if status is None:
+            msg = "refused"
+            raise httpx.ConnectError(msg)
+        return httpx.Response(status)
+
+    client = httpx.Client
+    transport = httpx.MockTransport(answer)
+    monkeypatch.setattr(haus_cmd.httpx, "Client", lambda **_: client(transport=transport))
+    assert haus_cmd.proxyd_health() is runs
+    services = haus_cmd.probe_core_services()
+    assert services["proxyd (:4040 TLS)"] is runs
+    assert services["sanctum-mlx (:1337 mTLS)"] is (status == 200)  # elsewhere 503 is a fault
 
 
 def test_the_self_test_asks_for_the_services() -> None:

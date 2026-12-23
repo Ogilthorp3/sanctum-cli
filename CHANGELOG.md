@@ -100,6 +100,9 @@ The setup and the checks:
   Tailscale, and you can go on without it. It no longer shows permissions that your Mac does not need.
 - **`sanctum doctor` names real faults only.** Before, it said "failed" about a brain that works, a
   provider that you did not set up, and a system user that a normal install does not have.
+- **`sanctum haus status` sees that the proxy works.** After a question that came while the brain was
+  loading, it said "offline" for some time. `sanctum yoda chat` and the chat of `sanctum ui` then
+  found no engine.
 
 The backup:
 

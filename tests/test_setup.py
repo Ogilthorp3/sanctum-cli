@@ -105,6 +105,14 @@ def test_a_normal_install_is_not_sent_to_a_script_that_it_does_not_have(
     policy.write_text("{}", encoding="utf-8")
     assert setup.gather_state()["policy"] is True
 
+    # `brew install` alone leaves Tailscale switched off, and the next step fails.
+    assert "brew install tailscale && sudo brew services start tailscale" in PAGE
+
+
+def test_a_step_that_waits_for_the_user_is_not_red() -> None:
+    red = next(line for line in PAGE.splitlines() if "background: var(--down)" in line)
+    assert ".todo" not in red.split("}")[0]
+
 
 def test_the_list_of_recipes_starts_with_the_one_that_is_in_use(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path

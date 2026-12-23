@@ -306,6 +306,7 @@ def test_after_an_uninstall_each_red_line_names_the_install(monkeypatch, tmp_pat
         "proxyd routing (:4040)",
         "proxy key provisioned",
         "Force Flow (:4077)",
+        "background services",
         "chitti samskara (:2188)",
         "R2D2 supervisor heartbeat",
     ]

@@ -138,7 +138,7 @@ def mac(monkeypatch: pytest.MonkeyPatch) -> Mac:
     monkeypatch.setenv("SANCTUM_HIVE_PULSE_URL", "https://hive.test")
     monkeypatch.setattr(upkeep.subprocess, "run", state.launchctl)
     monkeypatch.setattr(brain, "wait_for_answer", state.ask)
-    monkeypatch.setattr(haus_cmd, "proxyd_health", lambda: state.works("proxyd"))
+    monkeypatch.setattr(haus_cmd, "proxyd_health", lambda **_: state.works("proxyd"))
     slept: list[float] = []
     real = time.monotonic
     monkeypatch.setattr(time, "sleep", slept.append)

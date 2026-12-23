@@ -9,6 +9,7 @@ from sanctum_cli.config import GeminiProvider as GeminiProviderConfig
 from sanctum_cli.config import KeychainRef
 from sanctum_cli.providers.base import ChatOpts, Message, Usage
 from sanctum_cli.providers.gemini import (
+    DIRECT_MODELS,
     INPUT_USD_PER_M,
     OUTPUT_USD_PER_M,
     GeminiProvider,
@@ -28,6 +29,12 @@ def _cfg() -> GeminiProviderConfig:
 def _make(client_mock: MagicMock) -> GeminiProvider:
     with patch("google.genai.Client", return_value=client_mock):
         return GeminiProvider(_cfg(), api_key="key-test")
+
+
+def test_a_new_setup_asks_for_a_model_that_google_still_has() -> None:
+    """Google shut down gemini-2.5-pro on December 1, 2026. Older settings still name it."""
+    assert GeminiProviderConfig().model == DIRECT_MODELS[0]
+    assert DIRECT_MODELS.index("gemini-2.5-pro") > 0
 
 
 def test_chat_streaming_yields_text_from_chunks() -> None:
