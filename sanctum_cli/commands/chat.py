@@ -17,7 +17,7 @@ from typing import Annotated, Literal, cast
 import typer
 
 from sanctum_cli import config, telemetry
-from sanctum_cli.commands.haus_cmd import is_rust_suite_installed
+from sanctum_cli.commands import haus_cmd
 from sanctum_cli.errors import ProviderError, UserError
 from sanctum_cli.haus import haus_required
 from sanctum_cli.providers import ChatOpts, Message, make_provider
@@ -65,7 +65,7 @@ def chat_command(
         attachments=[],
         flags=Flags(provider=_validate_provider(provider)),
         cfg=cfg.cli,
-        local_brain=is_rust_suite_installed(),
+        local_brain=haus_cmd.is_rust_suite_installed(),
     )
 
     if provider is not None and provider not in {"claude", "gemini", "mlx_local"}:
@@ -83,12 +83,6 @@ def chat_command(
             intent="chat",
             prompt=text,
         )
-        fix = "run `sanctum doctor` to probe provider health"
-        if decision.provider == "mlx_local":
-            fix = (
-                "start the local brain with `sanctum haus start`, "
-                "then check it with `sanctum self-test --only yoda`"
-            )
         said_something = False
         try:
             for chunk in p.chat(messages, opts):
@@ -97,12 +91,30 @@ def chat_command(
                 sys.stdout.flush()
         except Exception as exc:
             msg = f"{decision.provider} call failed: {type(exc).__name__}: {exc}"
-            raise ProviderError(msg, fix=fix) from exc
+            raise ProviderError(msg, fix=_next_step(decision.provider, msg)) from exc
         if not said_something:
-            raise ProviderError(f"{decision.provider} gave an empty answer", fix=fix)
+            msg = f"{decision.provider} gave an empty answer"
+            raise ProviderError(msg, fix=_next_step(decision.provider, msg))
 
     sys.stdout.write("\n")
     sys.stdout.flush()
+
+
+def _next_step(provider: str, problem: str) -> str:
+    """What the user can do about ``problem``."""
+    if provider != "mlx_local":
+        return "run `sanctum doctor` to probe provider health"
+    if "CERTIFICATE_VERIFY_FAILED" not in problem:
+        return (
+            "start the local brain with `sanctum haus start`, "
+            "then check it with `sanctum self-test --only yoda`"
+        )
+    if haus_cmd.is_operator_haus() or haus_cmd.is_fleet_satellite_or_pinned():
+        return "check the certificates in ~/.sanctum/certs"  # Sanctum did not make these
+    return (
+        "the certificates in ~/.sanctum/certs are too old or do not belong together. Move that "
+        "folder to another place, then run `sanctum haus install`, which makes new ones"
+    )
 
 
 def _resolve_prompt(prompt: str | None, file: Path | None) -> str:

@@ -122,6 +122,25 @@ def test_chat_without_an_answer_names_the_next_step(proxy: Proxy) -> None:
         proxy.status, proxy.words = 200, []
 
 
+@pytest.mark.usefixtures("proxy", "installed")
+@pytest.mark.parametrize("own_certificates", [False, True])
+def test_a_certificate_that_does_not_fit_gets_a_fix_that_helps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own_certificates: bool
+) -> None:
+    """To start the brain again does not repair a certificate. The install makes new ones, but it
+    must not send a user to move away the certificates that Sanctum did not make."""
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: own_certificates)
+    other = haus_cmd.mint_local_pki(tmp_path / "other")
+    monkeypatch.setenv(proxyd.CA_ENV, str(other["ca_cert"]))
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    text = " ".join(res.output.split())
+    assert "certificate verify failed" in text
+    assert "~/.sanctum/certs" in text
+    assert "sanctum haus start" not in text
+    assert ("sanctum haus install" in text) is not own_certificates
+
+
 def test_chat_before_an_install_names_the_install(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sanctum_cli.haus.is_present", lambda _component: False)
     assert "sanctum haus install" in runner.invoke(app, ["chat", "hello"]).output
