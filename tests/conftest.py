@@ -2,18 +2,37 @@
 
 from __future__ import annotations
 
+import errno
+import ipaddress
 import os
 import shutil
+import socket
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 _INSTANCE_ENV = "SANCTUM_INSTANCE_FILE"
 # The CA bundles proxyd, council and brainstorm read before ~/.sanctum/certs/ca.crt.
 _CA_ENVS = ("SANCTUM_PROXYD_CA", "SANCTUM_COUNCIL_CACERT", "SANCTUM_COUNCIL_CA")
 _saved_env: list[dict[str, str | None]] = []
-_test_ca_dirs: list[Path] = []
+_test_dirs: list[Path] = []
+
+# Programs that read or change the Mac that runs the tests: its services, its Keychain, its
+# packages, its network, its screen. A test gives its own fake, or patches the call.
+REAL_TOOLS = frozenset(
+    {"brew", "launchctl", "networksetup", "open", "osascript", "security", "sudo", "tailscale"}
+)
+_SYSTEM_PLACES = ("/usr/", "/bin/", "/sbin/", "/opt/", "/System/", "/Applications/")
+_TOOLS_ENV = "SANCTUM_TEST_STAND_INS"  # the folder of the stand-ins for REAL_TOOLS
+# Ports that this test process opened itself. Every other port belongs to somebody else.
+_own_ports: set[int] = set()
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -30,12 +49,33 @@ def pytest_configure(config: pytest.Config) -> None:
     On every machine, with or without a real CA (and whatever the shell exports), point
     all three at a throwaway CA minted here, so no test loads the developer's CA and a
     CA-less CI box still has a valid cafile.
+
+    ``HOME`` moves to a throwaway folder too. Many defaults are bound to ``Path.home()``
+    when their module is imported, which is before any fixture runs.
+
+    Each name in ``REAL_TOOLS`` gets a stand-in that fails, first on ``PATH``. So a call
+    during the import of a test module, or from a script that a test starts, ends there.
     """
-    _saved_env.append({name: os.environ.get(name) for name in (_INSTANCE_ENV, *_CA_ENVS)})
+    names = ("HOME", "PATH", _TOOLS_ENV, _INSTANCE_ENV, *_CA_ENVS)
+    _saved_env.append({name: os.environ.get(name) for name in names})
     missing = Path(tempfile.gettempdir()) / f"sanctum-tests-{os.getpid()}-absent"
     os.environ[_INSTANCE_ENV] = str(missing / "instance.yaml")
+    home = Path(tempfile.mkdtemp(prefix="sanctum-test-home-"))
+    _test_dirs.append(home)
+    os.environ["HOME"] = str(home)
+    tools = Path(tempfile.mkdtemp(prefix="sanctum-test-tools-"))
+    _test_dirs.append(tools)
+    for name in REAL_TOOLS:
+        stand_in = tools / name
+        stand_in.write_text(
+            f"#!/bin/sh\necho 'a test reached for the real {name}' >&2\nexit 1\n",
+            encoding="utf-8",
+        )
+        stand_in.chmod(0o755)
+    os.environ["PATH"] = f"{tools}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
+    os.environ[_TOOLS_ENV] = str(tools)
     ca_dir = Path(tempfile.mkdtemp(prefix="sanctum-test-ca-"))
-    _test_ca_dirs.append(ca_dir)
+    _test_dirs.append(ca_dir)
     ca = _mint_test_ca(ca_dir / "ca.crt")
     for name in _CA_ENVS:
         os.environ[name] = str(ca)
@@ -48,8 +88,8 @@ def pytest_unconfigure(config: pytest.Config) -> None:
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = saved
-    while _test_ca_dirs:
-        shutil.rmtree(_test_ca_dirs.pop(), ignore_errors=True)
+    while _test_dirs:
+        shutil.rmtree(_test_dirs.pop(), ignore_errors=True)
 
 
 def _mint_test_ca(dest: Path) -> Path:
@@ -117,6 +157,96 @@ def _home_is_never_the_operators(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             continue
         if hasattr(mod, attr):
             monkeypatch.setattr(mod, attr, fake / rel, raising=False)
+
+
+def real_tool(args: Any, env: Mapping[str, str] | None = None) -> str | None:
+    """The name of the program of this Mac that ``args`` would start, or None.
+
+    A fake that a test wrote does not count: it lives in the folder of that test."""
+    first = args if isinstance(args, str | bytes | os.PathLike) else next(iter(args), "")
+    words = os.fsdecode(first).split()
+    word = words[0] if words else ""
+    name = os.path.basename(word)  # noqa: PTH119 - tests replace parts of pathlib
+    if name not in REAL_TOOLS:
+        return None
+    path = (os.environ if env is None else env).get("PATH")
+    found = word if "/" in word else shutil.which(word, path=path)
+    return name if found is None or found.startswith(_SYSTEM_PLACES) else None
+
+
+@pytest.fixture(autouse=True)
+def _tools_of_this_mac_are_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that starts ``launchctl``, ``security`` or ``brew`` of this Mac gets the stand-in.
+
+    The stand-in fails and says so. The guard sits at ``Popen``, the last step that every
+    ``subprocess`` call shares, so it also holds for a call that a test forgot to patch and
+    for a call by full path."""
+    real_popen = subprocess.Popen
+    stand_ins = os.environ[_TOOLS_ENV]
+
+    class GuardedPopen(real_popen):  # type: ignore[type-arg,misc,valid-type]
+        def __init__(self, args: Any, *rest: Any, **kwargs: Any) -> None:
+            name = real_tool(args, kwargs.get("env"))
+            if name is not None:
+                args = [f"{stand_ins}/{name}"]
+                kwargs.pop("executable", None)
+                kwargs["shell"] = False
+            super().__init__(args, *rest, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", GuardedPopen)
+
+
+@pytest.fixture(autouse=True)
+def _services_of_this_mac_are_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test connects only to a port that this process opened. Every other port is closed.
+
+    The Mac that runs the tests can have the real services on the same well-known ports
+    (4040, 1337, 4077, 8765 and more). A test that reached one would pass or fail by what
+    happens to run there, and could send it a real message."""
+    real_bind, real_connect = socket.socket.bind, socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+
+    def refusal(sock: socket.socket, address: Any) -> OSError | None:
+        if sock.family not in (socket.AF_INET, socket.AF_INET6):
+            return None
+        host, port = str(address[0]), int(address[1])
+        try:
+            local = host in ("", "localhost") or ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            local = False
+        if not local:
+            return OSError(errno.ENETUNREACH, f"tests have no network: {host}:{port}")
+        if port in _own_ports:
+            return None
+        return ConnectionRefusedError(errno.ECONNREFUSED, f"no test opened port {port}")
+
+    def bind(self: socket.socket, address: Any) -> None:
+        real_bind(self, address)
+        if self.family in (socket.AF_INET, socket.AF_INET6):
+            _own_ports.add(self.getsockname()[1])
+
+    def connect(self: socket.socket, address: Any) -> None:
+        error = refusal(self, address)
+        if error is not None:
+            raise error
+        real_connect(self, address)
+
+    def connect_ex(self: socket.socket, address: Any) -> int:
+        error = refusal(self, address)
+        return real_connect_ex(self, address) if error is None else int(error.errno or 1)
+
+    monkeypatch.setattr(socket.socket, "bind", bind)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+
+
+@pytest.fixture(autouse=True)
+def _the_program_lives_in_a_private_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``sanctum`` refuses to run from a folder that everybody can write.
+
+    It looks at ``argv[0]``, which is pytest here. Without this line every test of a command
+    fails when the virtual environment is below ``/tmp``."""
+    monkeypatch.setattr(sys, "argv", ["/usr/bin/sanctum", *sys.argv[1:]])
 
 
 @pytest.fixture(autouse=True)
