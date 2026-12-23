@@ -30,6 +30,7 @@ The beta-safe command set runs on any Mac:
 | `sanctum dragon install / chat / update` | Install, talk to, and update the local Apple Silicon Dragon (`dragon-3` on `Arete-27B` for 32 GB+, 9B tier on 16 GB). `sanctum haus start` starts it | ✅ |
 | `sanctum yoda setup / status / chat / update` | Guided Yoda on Signal (`signal-cli` + OpenClaw + `@openclaw/signal` + Dragon) | ✅ |
 | `sanctum haus install / start / status / seats` | For Apple Silicon with macOS 27.3 or newer and 16 GB of memory or more: full 31-binary Rust engine suite (`sanctum-mlx`, `proxyd`, `presidio`, `castellan`, Memory Vault) + `$0` flat-rate subscription seat proxies | ✅ |
+| `sanctum haus rollback` | Go back to the Rust suite from before the last update | ✅ |
 | `sanctum ui` | Local zero-cloud web dashboard (`127.0.0.1:1119`): 12 Rust services, Castellan RAM gauge, `$0` seats, local Dragon/Council chat, Gold Sovereign Seal theme | ✅ |
 | `sanctum bug-report` | Secret- & PII-redacted diagnostic report copied to clipboard + pre-filled GitHub issue | ✅ |
 | `sanctum hive join / seal / leave / stats` | Opt-in zero-PII Hive counter + cryptographic Sovereign Seal (`Seed #1` & `Founding Circle #2–#10`) + local SVG crest | ✅ |

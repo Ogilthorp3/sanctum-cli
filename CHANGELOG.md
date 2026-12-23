@@ -30,6 +30,13 @@ This release is for the years after the first hour.
 - **No question about a Firewalla when no bridge answers.** The download does not contain that bridge
   yet.
 
+### Added
+
+- **A way back from a bad update.** An update now keeps the Rust suite from before it. That takes about
+  0.5 GB. When the new suite does not work on your Mac, Sanctum puts the old one back and tells you.
+  Do you find a problem later? `sanctum haus rollback` goes back too. After that, `sanctum update`
+  leaves out the suite that you went back from, and installs the next newer one.
+
 ### Fixed
 
 - **Every service comes back after an update.** macOS refuses to start a service again while the old

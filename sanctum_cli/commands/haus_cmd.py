@@ -30,7 +30,7 @@ import tempfile
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import httpx
 import typer
@@ -62,6 +62,9 @@ from sanctum_cli import (
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.mesh.metrics import detect_chip, detect_ram_gb
 from sanctum_cli.upkeep import mint_local_pki
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 console = Console()
 app = typer.Typer(
@@ -314,8 +317,12 @@ def download_and_install_rust_suite(
     bin_dir: Path,
     *,
     transport: httpx.BaseTransport | None = None,
+    before_install: Callable[[], None] | None = None,
 ) -> tuple[str, list[str]]:
-    """Download, verify (SHA-256 and Apple signature) and atomically install the Rust suite."""
+    """Download, verify (SHA-256 and Apple signature) and atomically install the Rust suite.
+
+    ``before_install`` runs after all checks, right before the first file is replaced.
+    """
     clean_sha = (expected_sha256 or "").strip()
     if not _is_valid_sha256(clean_sha):
         msg = "expected_sha256 must be a valid 64-character hex SHA-256 digest"
@@ -354,8 +361,188 @@ def download_and_install_rust_suite(
             # The hash comes from the same feed as the address. The signature does not.
             staged = Path(td) / "staged"
             release_trust.require_signed_suite(staged, _safe_extract_tar_gz(tar_path, staged))
+        if before_install is not None:
+            before_install()
         binaries = _safe_extract_tar_gz(tar_path, bin_dir)
         return actual_sha, binaries
+
+
+# ── The way back to the suite from before ────────────────────────────
+
+
+def kept_suite_dir() -> Path:
+    return sanctum_root() / "state" / "suite-before"
+
+
+def kept_suite() -> dict[str, Any]:
+    """The state of the suite from before the last update. Empty when none is kept."""
+    try:
+        data = json.loads((kept_suite_dir() / "rust-suite.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _is_kept(state: dict[str, Any]) -> bool:
+    """True when the kept suite is the one that this state names."""
+    kept = kept_suite()
+    return bool(kept) and all(kept.get(k) == state.get(k) for k in ("release_tag", "tar_sha256"))
+
+
+def suite_files(state: dict[str, Any]) -> list[str]:
+    """The files in ``~/.sanctum/bin`` that this state calls ours. Only plain names, never a path."""
+    names = state.get("binaries")
+    if not isinstance(names, list):
+        return []
+    return [n for n in names if isinstance(n, str) and n and "/" not in n and not n.startswith(".")]
+
+
+def _give_another_name(source: Path, target: Path) -> None:
+    """A second name for the same file. A copy, where the disk cannot do that."""
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copy2(source, target)
+
+
+def _keep_suite(new_sha256: str) -> None:
+    """Keep the programs of now and their state, right before new programs replace them.
+
+    A second name needs no space. The old program stays whole under it, because
+    :func:`_safe_extract_tar_gz` never writes into a file that is there: it moves a new file over
+    the old name. Only 1 older suite is kept, and a second install of the same suite does not push
+    it out.
+
+    When the state names the kept suite, an update or a rollback stopped in the middle. Then the
+    programs are a mix of 2 suites, and the kept ones are the good ones.
+    """
+    state = load_rust_state()
+    if _is_kept(state) or str(state.get("tar_sha256")).lower() == new_sha256.lower():
+        return
+    bin_dir, kept = sanctum_root() / "bin", kept_suite_dir()
+    ours = [bin_dir / name for name in suite_files(state)]
+    ours = [path for path in ours if path.is_file() and not path.is_symlink()]
+    if not ours:
+        return
+    new = kept.with_name("suite-before.new")
+    shutil.rmtree(new, ignore_errors=True)
+    new.mkdir(parents=True)
+    for path in ours:
+        _give_another_name(path, new / path.name)
+    state["binaries"] = [path.name for path in ours]
+    (new / "rust-suite.json").write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    shutil.rmtree(kept, ignore_errors=True)
+    new.replace(kept)
+
+
+def _put_suite_back() -> None:
+    """Make the kept suite the installed one again, and remember to leave out the one that goes.
+
+    The state changes first, so that :func:`_keep_suite` and a second try know what happened when
+    this one stops in the middle.
+    """
+    kept, before, now = kept_suite_dir(), kept_suite(), load_rust_state()
+    bin_dir, names = sanctum_root() / "bin", suite_files(before)
+    missing = [name for name in names if not (kept / name).is_file()]
+    if missing or not names:
+        msg = f"the older suite is not complete: {', '.join(missing) or 'it has no files'}"
+        raise RuntimeError(msg)
+    if not _is_kept(now):
+        now["went_back_from"] = {k: now.get(k) for k in ("release_tag", "tar_sha256", "binaries")}
+        now.update({k: before.get(k) for k in (*now["went_back_from"], "updated_at")})
+        save_rust_state(now)
+    for name in names:
+        target = bin_dir / name
+        if target.is_file() and target.samefile(kept / name):
+            continue
+        # Never ".NAME.tmp": _safe_extract_tar_gz writes into a file of that name.
+        tmp = bin_dir / f".{name}.back"
+        tmp.unlink(missing_ok=True)
+        _give_another_name(kept / name, tmp)
+        tmp.replace(target)
+    for name in set(suite_files(refused_suite(now))) - set(names):
+        (bin_dir / name).unlink(missing_ok=True)
+    _stage_ablation_banks(sanctum_root())
+    (kept / "rust-suite.json").unlink()
+    shutil.rmtree(kept, ignore_errors=True)
+
+
+def _undo_half_an_update() -> str:
+    """After an error in the middle, some programs can be new and others old. Says what it did."""
+    state = load_rust_state()
+    if not _is_kept(state):
+        return ""  # no program was replaced yet
+    try:
+        _put_suite_back()
+    except (OSError, RuntimeError) as exc:
+        return _not_put_back(state, exc)
+    return f". You still have {state['release_tag']}"
+
+
+def _not_put_back(state: dict[str, Any], exc: Exception) -> str:
+    return (
+        f". Sanctum could not put {state.get('release_tag')} back: {exc}. "
+        "`sanctum haus rollback` tries it again"
+    )
+
+
+def refused_suite(state: dict[str, Any]) -> dict[str, Any]:
+    """The suite that this Mac went back from. Empty when there is none."""
+    left = state.get("went_back_from")
+    return left if isinstance(left, dict) and left.get("release_tag") else {}
+
+
+def _is_refused(state: dict[str, Any], sha256: str) -> bool:
+    """The SHA-256 decides: a repaired suite with the same tag is another suite."""
+    return str(refused_suite(state).get("tar_sha256")).lower() == sha256.lower()
+
+
+def _refusal(tag: str) -> str:
+    return (
+        f"`sanctum update` leaves out {tag} and installs the next newer suite. "
+        f"`sanctum haus update --force` installs {tag} anyway."
+    )
+
+
+def _way_back_line() -> str:
+    tag = kept_suite().get("release_tag")
+    return f"\n[cyan]sanctum haus rollback[/] puts the suite from before back: {tag}." if tag else ""
+
+
+NOBODY_TO_ASK = (
+    "The services are stopped, so there is nobody to ask. `sanctum haus start` starts them"
+)
+
+
+def _restart_suite(state: dict[str, Any]) -> bool:
+    """Restart the core services. False when somebody stopped one that :func:`_ask_suite` needs."""
+    outcome = upkeep.restart(label for label, _ in CORE_LAUNCHAGENTS)
+    needed = (upkeep.PROXY, upkeep.BRAIN) if has_local_model(state) else (upkeep.PROXY,)
+    return all(outcome[label] != upkeep.STOPPED for label in needed)
+
+
+def _ask_suite(state: dict[str, Any], *, proxy_counts: bool = True) -> tuple[bool, str]:
+    """Does the suite work? Yes or no, and the reason for the user.
+
+    The brain must answer a question. A Mac without a model has no brain. There the proxy decides,
+    because every other part talks through it.
+    """
+    if has_local_model(state):
+        console.print(f"  [dim]{brain.WAITING}[/]")
+        try:
+            with console.status("[bold cyan]Waiting for the local brain…[/]", spinner="dots"):
+                answer = brain.wait_for_answer(timeout_s=brain.START_TIMEOUT_S)
+        except brain.BrainError as exc:
+            return False, f"the local brain does not answer: {exc}"
+        return True, f"the local brain answered in {answer.seconds:.1f}s"
+    if not proxy_counts:
+        return True, ""
+    deadline = time.monotonic() + 60
+    while not proxyd_health():
+        if time.monotonic() >= deadline:
+            return False, "the proxy on port 4040 does not answer"
+        time.sleep(2)
+    return True, "the proxy answers"
 
 
 def _write_secret_file(path: Path, content: bytes, mode: int = 0o600) -> None:
@@ -444,6 +631,21 @@ def ensure_sanctum_fonts(*, fonts_dir: Path | None = None) -> tuple[bool, str]:
         return False, str(exc)[:120]
 
 
+def _stage_ablation_banks(root: Path) -> Path | None:
+    """Copy the ablation vectors of the suite to their own folder. Returns the best one there."""
+    best: Path | None = None
+    # Prefer Arete-27B calibrated bank (dragon-3) when present; stage legacy Qwen3.8 bank too.
+    for name in ("refusal_dirs_arete27b_v1.safetensors", "refusal_dirs_38_v2.safetensors"):
+        src, dst = root / "bin" / name, root / "ablation" / name
+        if src.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            dst.chmod(0o644)
+        if best is None and dst.is_file():
+            best = dst
+    return best
+
+
 def ensure_hub_support_files(root: Path) -> tuple[Path, Path | None]:
     """Initialize Memory Vault, cathedral prewarm, ablation vectors, .node_id, and boot-ready."""
     # 1. Memory Vault directory tree
@@ -464,21 +666,7 @@ def ensure_hub_support_files(root: Path) -> tuple[Path, Path | None]:
         prewarm_path.write_text(CATHEDRAL_PREWARM_TXT, encoding="utf-8")
 
     # 3. Stage ablation vectors for :6669 heretic/ablation seat if shipped in bin/
-    # Prefer Arete-27B calibrated bank (dragon-3) when present; stage legacy Qwen3.8 bank too.
-    ablation_candidates = (
-        "refusal_dirs_arete27b_v1.safetensors",
-        "refusal_dirs_38_v2.safetensors",
-    )
-    ablation_path: Path | None = None
-    for bank_name in ablation_candidates:
-        src = root / "bin" / bank_name
-        dst = root / "ablation" / bank_name
-        if src.is_file():
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-            dst.chmod(0o644)
-        if ablation_path is None and dst.is_file():
-            ablation_path = dst
+    ablation_path = _stage_ablation_banks(root)
 
     # 4. Node identity (.node_id) & boot-ready state
     node_id_path = root / ".node_id"
@@ -1425,6 +1613,8 @@ def update_rust_suite_if_needed(
     sentinel compares to the installed file. The public suite would replace all of them
     at once and restart the core agents, so it is skipped there unless ``force`` is set.
     The decision comes before any network call.
+
+    When the new suite does not work on this Mac, the programs from before come back.
     """
     st = load_rust_state()
     if not st.get("release_tag"):
@@ -1437,6 +1627,7 @@ def update_rust_suite_if_needed(
 
     cur_tag = str(st.get("release_tag") or "")
     cur_sha = str(st.get("tar_sha256") or "")
+    old = dict(st)
     try:
         latest = fetch_latest_rust_release(transport=transport)
     except release_feed.FeedError as exc:
@@ -1446,6 +1637,8 @@ def update_rust_suite_if_needed(
         return True, f"already up-to-date ({cur_tag}; the update feed still names {new_tag})"
     if not release_feed.is_newer(new_tag, cur_tag) and cur_sha.lower() == latest["rust_sha256"].lower():
         return True, f"already up-to-date ({cur_tag})"
+    if not force and _is_refused(st, latest["rust_sha256"]):
+        return True, f"still {cur_tag}. {_refusal(new_tag)}"
     problem = preflight.problem(
         ram_gb=detect_ram_gb(),
         download_bytes=preflight.SUITE_BYTES,
@@ -1458,19 +1651,18 @@ def update_rust_suite_if_needed(
     if dry_run:
         return True, f"would upgrade {cur_tag} -> {new_tag}"
 
+    # Without a model the proxy decides. It counts only when it works now.
+    proxy_counts = not has_local_model(st) and proxyd_health()
     try:
-        root = sanctum_root()
-        bin_dir = root / "bin"
         actual_sha, binaries = download_and_install_rust_suite(
-            latest["rust_url"], latest["rust_sha256"], bin_dir, transport=transport
+            latest["rust_url"],
+            latest["rust_sha256"],
+            sanctum_root() / "bin",
+            transport=transport,
+            before_install=lambda: _keep_suite(latest["rust_sha256"]),
         )
-        for bank_name in ("refusal_dirs_arete27b_v1.safetensors", "refusal_dirs_38_v2.safetensors"):
-            src = bin_dir / bank_name
-            if src.is_file():
-                dst = root / "ablation" / bank_name
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
-                dst.chmod(0o644)
+        _stage_ablation_banks(sanctum_root())
+        st.pop("went_back_from", None)
         st.update(
             {
                 "release_tag": new_tag,
@@ -1480,24 +1672,38 @@ def update_rust_suite_if_needed(
             }
         )
         save_rust_state(st)
-        uid = os.getuid()
-        for label, _ in CORE_LAUNCHAGENTS:
-            subprocess.run(
-                ["launchctl", "kickstart", "-k", f"gui/{uid}/{label}"],
-                capture_output=True,
-                check=False,
-            )
     except Exception as exc:
-        return False, f"failed: {exc}"
+        return False, f"failed: {exc}{_undo_half_an_update()}"
+
     done = f"upgraded {cur_tag} -> {new_tag} ({len(binaries)} binaries)"
-    if not has_local_model(st):
-        return True, done
-    console.print(f"  [dim]{brain.WAITING}[/]")
+    way_back = f". `sanctum haus rollback` puts {cur_tag} back" if _is_kept(old) else ""
+    if not _restart_suite(st):
+        return True, f"{done}{way_back}. {NOBODY_TO_ASK}"
+    works, said = _ask_suite(st, proxy_counts=proxy_counts)
+    if works:
+        return True, f"{done}{', and ' if said else ''}{said}{way_back}"
+    if not way_back:
+        return False, f"{done}, but {said}.\n{brain.NEXT_STEPS}"
+
+    console.print(f"  [yellow]With {new_tag}, {escape(said)}. Putting {cur_tag} back…[/]")
     try:
-        answer = brain.wait_for_answer(timeout_s=brain.START_TIMEOUT_S)
-    except brain.BrainError as exc:
-        return False, f"{done}, but the local brain does not answer: {exc}.\n{brain.NEXT_STEPS}"
-    return True, f"{done}, and the local brain answered in {answer.seconds:.1f}s"
+        _put_suite_back()
+    except (OSError, RuntimeError) as exc:
+        return False, f"{done}, but {said}{_not_put_back(old, exc)}"
+    _restart_suite(st)
+    old_works, old_said = _ask_suite(st, proxy_counts=proxy_counts)
+    if old_works:
+        return False, (
+            f"{new_tag} does not work on this Mac: {said}.\n"
+            f"Sanctum put {cur_tag} back, and {old_said}. {_refusal(new_tag)}"
+        )
+    st = load_rust_state()
+    st.pop("went_back_from", None)
+    save_rust_state(st)
+    return False, (
+        f"{done}, but {said}.\nSanctum put {cur_tag} back, and there is no answer either. "
+        f"So {new_tag} is probably not the cause.\n{brain.NEXT_STEPS}"
+    )
 
 
 def has_local_model(state: dict[str, Any]) -> bool:
@@ -1556,10 +1762,14 @@ def haus_install(
         if note:
             console.print(f"[yellow]{note}[/]")
     suite = load_rust_state()
-    keep_suite = is_rust_suite_installed() and release_feed.is_newer(
-        str(suite["release_tag"]), rust_rel["rust_tag"]
-    )
-    if keep_suite:  # the feed did not answer, or it is behind: never go back to an older suite
+    keep_because = ""
+    if is_rust_suite_installed():
+        if release_feed.is_newer(str(suite["release_tag"]), rust_rel["rust_tag"]):
+            # The feed did not answer, or it is behind: never go back to an older suite.
+            keep_because = "it is the newest one known"
+        elif _is_refused(suite, rust_rel["rust_sha256"]):
+            keep_because = f"this Mac went back to it from {rust_rel['rust_tag']}"
+    if keep_because:
         rust_rel = {**rust_rel, "rust_tag": str(suite["release_tag"])}
 
     home = Path.home()
@@ -1575,7 +1785,7 @@ def haus_install(
         else None
     )
 
-    suite_bytes = 0 if keep_suite else preflight.SUITE_BYTES
+    suite_bytes = 0 if keep_because else preflight.SUITE_BYTES
     model_bytes = 0
     if not skip_model:
         model_bytes = preflight.still_to_download(dragon_cmd.MODEL_BYTES[hf_repo], model_dir)
@@ -1589,7 +1799,7 @@ def haus_install(
         margin_bytes=preflight.MODEL_MARGIN_BYTES if model_bytes else 0,
         folder=model_dir,
         suite=rust_rel["rust_tag"],
-        min_macos="" if keep_suite else rust_rel["min_macos"],
+        min_macos="" if keep_because else rust_rel["min_macos"],
     )
 
     coder_line = (
@@ -1619,20 +1829,23 @@ def haus_install(
         return
 
     # Step 1: Rust Suite binaries + mlx.metallib + ablation vectors
-    if keep_suite:
+    if keep_because:
         tar_sha, binaries = str(suite.get("tar_sha256") or ""), list(suite.get("binaries") or [])
         console.print(
             f"\n[bold]Step 1.[/] Keeping the installed Rust suite {rust_rel['rust_tag']}, "
-            "because it is the newest one known"
+            f"because {keep_because}"
         )
     else:
         console.print("\n[bold]Step 1.[/] Downloading & verifying signed sanctum-rs Rust suite…")
         try:
             tar_sha, binaries = download_and_install_rust_suite(
-                rust_rel["rust_url"], rust_rel["rust_sha256"], bin_dir
+                rust_rel["rust_url"],
+                rust_rel["rust_sha256"],
+                bin_dir,
+                before_install=lambda: _keep_suite(rust_rel["rust_sha256"]),
             )
         except Exception as exc:
-            console.print(f"[red]Rust suite install failed:[/] {exc}")
+            console.print(f"[red]Rust suite install failed:[/] {exc}{_undo_half_an_update()}")
             raise typer.Exit(code=1) from exc
         console.print(f"  [green]✓[/] Installed {len(binaries)} signed Rust artifacts into {bin_dir}")
 
@@ -1772,6 +1985,7 @@ def haus_install(
             "launchagents": [p.stem for p in written],
             "installed_at": dt.datetime.now(dt.UTC).isoformat(),
             "updated_at": dt.datetime.now(dt.UTC).isoformat(),
+            **({"went_back_from": left} if keep_because and (left := refused_suite(suite)) else {}),
         }
     )
 
@@ -1814,7 +2028,7 @@ def haus_install(
                     Panel(
                         "[bold red]The files are installed, but the local brain does not answer.[/]\n"
                         f"It got 1 short question and {brain.START_TIMEOUT_S / 60:.0f} minutes. "
-                        f"Result: {exc}\n\n{brain.NEXT_STEPS}",
+                        f"Result: {exc}\n\n{brain.NEXT_STEPS}{_way_back_line()}",
                         border_style="red",
                     )
                 )
@@ -1876,6 +2090,8 @@ def haus_status(
         "probes": probes,
         "certificates_end": certificates.ends.isoformat() if certificates else None,
         "upkeep_problems": problems,
+        "suite_before": kept_suite().get("release_tag"),
+        "suite_left_out": refused_suite(st).get("release_tag"),
     }
     if json_output:
         print(json.dumps(info, indent=2))
@@ -1892,6 +2108,10 @@ def haus_status(
         f"(latest {latest_tag or f'unknown: {feed_error}'}) · "
         f"{info['binary_count']} artifacts in {bin_dir}[/]"
     )
+    if info["suite_before"]:
+        console.print(f"[dim]Before: {info['suite_before']}. `sanctum haus rollback` puts it back.[/]")
+    if info["suite_left_out"]:
+        console.print(f"[dim]{_refusal(str(info['suite_left_out']))}[/]")
     if certificates and not certificates.urgent:
         who = "Sanctum does not renew them" if certificates.cannot else "Sanctum renews them itself"
         console.print(f"[dim]Certificates: valid until {certificates.ends:%Y-%m-%d}. {who}.[/]")
@@ -1904,7 +2124,10 @@ def haus_update(
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Check only, do not apply.")] = False,
     force: Annotated[
         bool,
-        typer.Option("--force", help="Replace the engines even on an operator hub."),
+        typer.Option(
+            "--force",
+            help="Also on an operator hub, and also a suite that this Mac went back from.",
+        ),
     ] = False,
 ) -> None:
     if not is_rust_suite_installed():
@@ -1915,6 +2138,34 @@ def haus_update(
         console.print(f"[green]✓[/] Rust suite: {msg}")
     else:
         console.print(f"[red]✗[/] Rust suite {msg}")
+        raise typer.Exit(code=1)
+
+
+@app.command("rollback", help="Go back to the Rust suite from before the last update.")
+def haus_rollback() -> None:
+    tag = kept_suite().get("release_tag")
+    if not tag:
+        console.print(
+            "[yellow]There is no older Rust suite on this Mac.[/] "
+            "Each update keeps the suite from before it, and only that one."
+        )
+        raise typer.Exit(code=1)
+    try:
+        _put_suite_back()
+    except (OSError, RuntimeError) as exc:
+        console.print(f"[red]✗[/] Sanctum could not put {tag} back: {escape(str(exc))}")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]✓[/] The programs of {tag} are back.")
+    state = load_rust_state()
+    works, said = True, NOBODY_TO_ASK
+    if _restart_suite(state):
+        works, said = _ask_suite(state)
+        said = f"{'[green]✓[/]' if works else '[red]✗[/]'} {escape(said[:1].upper() + said[1:])}"
+    console.print(f"{said}.")
+    if refused_suite(state):
+        console.print(_refusal(str(refused_suite(state).get("release_tag"))))
+    if not works:
+        console.print(brain.NEXT_STEPS)
         raise typer.Exit(code=1)
 
 
