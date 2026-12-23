@@ -190,6 +190,16 @@ def _sigv4_sign(
 # ─── R2 API operations ──────────────────────────────────────────────
 
 
+# Listing and making buckets needs the Admin permission. "Object Read & Write" only opens buckets
+# that are there already: https://developers.cloudflare.com/r2/api/tokens/#permissions
+TOKEN_PERMISSION = "Admin Read & Write"
+_TOKEN_FIX = (
+    f"make a new token in the R2 dashboard with the permission '{TOKEN_PERMISSION}'. "
+    "'Object Read & Write' is not enough, because it cannot make the bucket. "
+    "If the token has that permission, check the account ID"
+)
+
+
 def _list_buckets(creds: _R2Creds) -> list[str]:
     """Auth probe: returns bucket names. Raises UserError on auth failure."""
     headers = _sigv4_sign(creds, "GET", "/")
@@ -200,14 +210,7 @@ def _list_buckets(creds: _R2Creds) -> list[str]:
         raise UserError(msg, fix="check connectivity to *.r2.cloudflarestorage.com") from exc
     if r.status_code == 403:
         msg = "R2 rejected credentials (403)"
-        raise UserError(
-            msg,
-            fix=(
-                "the access key may be missing 'Object Read & Write' permissions, "
-                "or the account ID may not match the key. Re-create the key in "
-                "the R2 dashboard with full read/write."
-            ),
-        )
+        raise UserError(msg, fix=_TOKEN_FIX)
     if r.status_code != 200:
         msg = f"R2 ListBuckets returned HTTP {r.status_code}: {r.text[:160]}"
         raise UserError(msg)
@@ -229,6 +232,9 @@ def _create_bucket(creds: _R2Creds, bucket: str) -> None:
         return
     if r.status_code == 409 and "BucketAlreadyOwnedByYou" in r.text:
         return
+    if r.status_code == 403:
+        msg = "R2 does not let this token make a bucket (403)"
+        raise UserError(msg, fix=_TOKEN_FIX)
     msg = f"R2 CreateBucket failed (HTTP {r.status_code}): {r.text[:200]}"
     raise UserError(msg)
 
@@ -366,8 +372,8 @@ def run_wizard(*, auto_open: bool = True, persist: bool = True) -> _SetupResult:
     # 1. Open the R2 API tokens page
     console.print(
         f"\n[bold]Step 1.[/] Open the R2 API Tokens page and click "
-        f"[cyan]Create API Token[/] with [bold]Object Read & Write[/] permissions, "
-        f"scoped to [bold]All buckets[/] (or your account-level bucket).\n"
+        f"[cyan]Create API Token[/]. Choose the permission [bold]{TOKEN_PERMISSION}[/]: "
+        f"the wizard makes a private bucket for you, and the other permissions cannot do that.\n"
         f"[dim]{R2_DASHBOARD_URL}[/]"
     )
     if auto_open:

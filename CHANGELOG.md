@@ -45,6 +45,15 @@ sanctum update
 
 ### Fixed
 
+- **The setup of the backup asks for the right Cloudflare permission.** It makes a bucket for you, and
+  only `Admin Read & Write` allows that. Before, it told you to choose `Object Read & Write`, and then
+  it stopped with error 403.
+- **A long restore is not cut.** Before, `sanctum backup restore` stopped after 30 minutes and
+  `sanctum backup verify` after 2 minutes, also when they were still busy.
+- **`sanctum self-test` asks your backup store for the age of the last backup.** Before, this line
+  passed on a new Mac that had no backup.
+- **`sanctum logs` finds the logs of a normal install.** Before, it looked in the folder of an older
+  setup.
 - **1 `sanctum update` is enough.** The new version of the program now does the second half of the
   update. Before, the old version did it, and the new Rust suite came only with the next update.
 - **An update tells you when it cannot reach the update list.** Before, it said that everything was

@@ -244,10 +244,10 @@ def _repo_password_env(
 # ─── Aggregator ─────────────────────────────────────────────────────
 
 
-def collect(cfg: config.Config) -> dict[str, Any]:
+def collect_backups(cfg: config.Config) -> list[BackupInfo]:
+    """The newest snapshot of each configured repo. Empty when no backup is set up."""
     import os as _os
 
-    disk = probe_disk()
     backups: list[BackupInfo] = []
     cb = cfg.cli.cloud_backup
     if cb is not None:
@@ -264,6 +264,12 @@ def collect(cfg: config.Config) -> dict[str, Any]:
             with ThreadPoolExecutor(max_workers=len(targets)) as pool:
                 futures = [pool.submit(probe_backup, repo, env) for repo, env in targets]
                 backups.extend(f.result() for f in futures)
+    return backups
+
+
+def collect(cfg: config.Config) -> dict[str, Any]:
+    disk = probe_disk()
+    backups = collect_backups(cfg)
     telemetry = probe_telemetry(
         Path(cfg.cli.telemetry.path).expanduser(),
         cfg.cli.telemetry.aggregate_window_days,

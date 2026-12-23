@@ -482,15 +482,38 @@ def probe_config_valid() -> ProbeResult:
 
 
 def probe_backup_recent() -> ProbeResult:
-    """Last backup snapshot landed within the expected window."""
+    """The newest backup is there, and it is not old.
+
+    A haus with its own daily backup job leaves a mark in ``backup-canary.status``. No other Mac
+    has that file, so there the backup store itself answers, as in ``sanctum status``.
+    """
     state_file = Path.home() / ".sanctum/state/backup-canary.status"
-    if not state_file.is_file():
-        return ProbeResult(True, "no backups yet (fresh install)")
-    age_s = time.time() - state_file.stat().st_mtime
-    age_h = age_s / 3600
-    if age_h > 36:  # daily-ish + 12h grace
-        return ProbeResult(False, f"last backup {age_h:.0f}h ago — daily cron may be down")
-    return ProbeResult(True, f"last backup {age_h:.1f}h ago")
+    if state_file.is_file():
+        age_s = time.time() - state_file.stat().st_mtime
+        age_h = age_s / 3600
+        if age_h > 36:  # daily-ish + 12h grace
+            return ProbeResult(False, f"last backup {age_h:.0f}h ago — daily cron may be down")
+        return ProbeResult(True, f"last backup {age_h:.1f}h ago")
+
+    from sanctum_cli.commands import status
+
+    try:
+        backups = status.collect_backups(config.load())
+    except Exception as e:
+        return ProbeResult(False, f"the backup settings cannot be read: {e}"[:160])
+    if not backups:
+        return ProbeResult(
+            True, not_applicable=True, reason="no backup set up yet: sanctum onboard --recipe family"
+        )
+    good = [b for b in backups if b.status in ("OPERATIONAL", "DEGRADED") and b.age_human]
+    if good:
+        return ProbeResult(True, " / ".join(f"last backup {b.age_human} ago" for b in good))
+    worst = backups[0]
+    if worst.age_human:
+        return ProbeResult(
+            False, f"last backup {worst.age_human} ago. Make one: sanctum backup run --recipe family"
+        )
+    return ProbeResult(False, f"no backup found: {worst.detail or worst.status.lower()}")
 
 
 # The router's TLS keys for a backend (sanctum-docs: architecture/dynamic-model-routing).

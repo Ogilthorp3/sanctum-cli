@@ -2,7 +2,7 @@
 
 Beta-tester-friendly: they don't need to know that R2D2's audit log is
 ``~/.sanctum/logs/r2d2-audit.jsonl`` or that proxyd's stderr lands at
-``~/.openclaw/logs/proxyd.log``. They run ``sanctum logs r2d2`` and the
+``~/.sanctum/logs/proxyd.log``. They run ``sanctum logs r2d2`` and the
 right tail-with-follow stream comes through.
 
 Defaults to ``--follow`` and ``--lines 50``. ``--once`` for a snapshot.
@@ -20,27 +20,49 @@ from rich.console import Console
 
 console = Console()
 
-LOG_MAP: dict[str, list[Path]] = {
-    "r2d2":             [Path.home() / ".sanctum/logs/r2d2-audit.jsonl"],
-    "kitchen-loop":     [Path.home() / ".sanctum/logs/kitchen-loop.log"],
-    "proxyd":           [Path.home() / ".openclaw/logs/proxyd.log"],
-    "yoda":             [Path.home() / ".openclaw/logs/sanctum-mlx.log"],
-    "coder":            [Path.home() / ".openclaw/logs/sanctum-mlx-coder.log"],
-    "cathedral":        [
-        Path.home() / ".openclaw/logs/sanctum-mlx.log",
-        Path.home() / ".openclaw/logs/sanctum-mlx-coder.log",
-    ],
-    "bridge":           [Path.home() / ".openclaw/logs/sanctum-bridge.log"],
-    "force-flow":       [Path.home() / ".openclaw/logs/force-flow.log"],
-    "watchdog":         [Path.home() / ".openclaw/logs/watchdog-rust.log"],
-    "agent-trace":      [Path.home() / ".sanctum/logs/agent-trace.log"],
-    "ram-sentinel":     [Path.home() / ".sanctum/logs/ram-sentinel.log"],
-    "launchd-health":   [Path.home() / ".sanctum/logs/launchd-health.log"],
-    "signal":           [Path.home() / ".sanctum/logs/signal-health.log"],
-    "backup":           [Path.home() / ".sanctum/logs/backup.log"],
-    "self-test":        [Path.home() / ".sanctum/logs/self-test.log"],
-    "log-rotate":       [Path.home() / ".sanctum/logs/log-rotate.log"],
+# `sanctum haus install` writes to the first folder. An older haus still writes to the second one.
+LOG_DIRS = (Path.home() / ".sanctum/logs", Path.home() / ".openclaw/logs")
+
+LOG_MAP: dict[str, list[str | Path]] = {
+    "r2d2":             ["r2d2-audit.jsonl", "r2d2-heartbeat.log"],
+    "kitchen-loop":     ["kitchen-loop.log"],
+    "proxyd":           ["proxyd.log"],
+    "yoda":             ["sanctum-mlx.log"],
+    "coder":            ["sanctum-mlx-coder.log"],
+    "cathedral":        ["sanctum-mlx.log", "sanctum-mlx-coder.log"],
+    "bridge":           ["sanctum-bridge.log"],
+    "force-flow":       ["force-flow.log"],
+    "watchdog":         ["watchdog.log", "watchdog-rust.log"],
+    "agent-trace":      ["agent-trace.log"],
+    "ram-sentinel":     ["ram-sentinel.log"],
+    "launchd-health":   ["launchd-health.log"],
+    "signal":           ["signal-health.log", "yoda-signal.log"],
+    "backup":           ["backup.log"],
+    "self-test":        ["self-test.log"],
+    "log-rotate":       ["log-rotate.log"],
+    "memory-vault":     ["memory-vault.log"],
+    "presidio":         ["presidio.log"],
+    "msg-bus":          ["msg-bus.log"],
+    "chitti":           ["chitti.log"],
+    "castellan":        ["castellan.log"],
+    "thalamus":         ["thalamus.log"],
+    "triage":           ["triage.log"],
+    "pressure-valve":   ["pressure-valve.log"],
+    "endocrine-gland":  ["endocrine-gland.log"],
+    "chi":              ["chi.log"],
+    "dragon":           ["dragon.log"],
 }
+
+
+def _log_path(name: str | Path) -> Path:
+    """This log in the folder where it was written last."""
+    found = [d / name for d in LOG_DIRS if (d / name).is_file()]
+    return max(found, key=lambda p: p.stat().st_mtime) if found else LOG_DIRS[0] / name
+
+
+def paths_for(service: str) -> list[Path]:
+    """The log files of a service. Empty when nobody knows the service."""
+    return [_log_path(name) for name in LOG_MAP.get(service.lower(), [])]
 
 
 def logs_command(
@@ -60,8 +82,8 @@ def logs_command(
 ) -> None:
     if list_services or service == "list":
         console.print("[bold]Known services:[/]")
-        for name, log_paths in sorted(LOG_MAP.items()):
-            for p in log_paths:
+        for name in sorted(LOG_MAP):
+            for p in paths_for(name):
                 marker = "✓" if p.is_file() else "·"
                 console.print(f"  {marker}  {name:18s}  {p}")
         return
@@ -71,7 +93,7 @@ def logs_command(
         console.print("Run `sanctum logs --list` to see known services.")
         raise typer.Exit(code=2)
 
-    paths: list[Path] | None = LOG_MAP.get(service.lower())
+    paths = paths_for(service)
     if not paths:
         console.print(f"[red]unknown service:[/] {service}")
         console.print("Run `sanctum logs --list` to see what's known.")
