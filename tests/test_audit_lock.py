@@ -20,7 +20,11 @@ if TYPE_CHECKING:
     from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[1]
-CONTROL = {"ghsa_id": "GHSA-control", "severity": "high"}
+CONTROL = {
+    "ghsa_id": "GHSA-control",
+    "severity": "high",
+    "vulnerabilities": [{"package": {"name": "Pygments"}}],
+}
 
 
 @pytest.fixture
@@ -52,7 +56,10 @@ def _lock(tmp_path: Path, *packages: tuple[str, str]) -> str:
 
 
 def _serve(monkeypatch: pytest.MonkeyPatch, audit: ModuleType, answers: dict[str, Any]) -> list[str]:
-    """Answer per ``name@version``. A package without an entry has no advisory."""
+    """Answer per ``name@version``. A package without an entry has no advisory.
+
+    The real list compares letter by letter when there is a version, and ignores the case when
+    there is none."""
     asked: list[str] = []
 
     def urlopen(request: Any, timeout: float) -> _Answer:
@@ -60,7 +67,12 @@ def _serve(monkeypatch: pytest.MonkeyPatch, audit: ModuleType, answers: dict[str
         asked.append(request.full_url)
         if query["type"] == ["malware"]:
             return _Answer([])
-        hits = [a for p in query["affects"][0].split(",") for a in answers.get(p, [])]
+        hits: list[Any] = []
+        for wanted in query["affects"][0].split(","):
+            for entry, found in answers.items():
+                name = entry.partition("@")[0]
+                if wanted == entry or wanted.lower() == name.lower():
+                    hits += found
         return _Answer(hits)
 
     monkeypatch.setattr(audit.urllib.request, "urlopen", urlopen)
@@ -78,7 +90,7 @@ def test_a_known_problem_is_red_and_names_the_cure(
         "severity": "critical",
         "vulnerabilities": [{"package": {"name": "bad"}, "first_patched_version": "2.0"}],
     }
-    answers = {"certifi@2022.12.7": [CONTROL], "bad@1.0": [problem]}
+    answers = {"Pygments@2.7.3": [CONTROL], "bad@1.0": [problem]}
     _serve(monkeypatch, audit, answers)
     assert audit.main([_lock(tmp_path, ("bad", "1.0"), ("good", "3.1"))]) == 1
     out = capsys.readouterr().out
@@ -86,10 +98,36 @@ def test_a_known_problem_is_red_and_names_the_cure(
     assert "bad 2.0" in out
 
 
+@pytest.mark.parametrize(
+    ("in_the_lock", "in_the_list"),
+    [("pyyaml", "PyYAML"), ("my-package", "my_package"), ("my-package", "My.Package")],
+)
+def test_a_name_that_the_list_writes_in_another_way_is_found(
+    audit: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    in_the_lock: str,
+    in_the_list: str,
+) -> None:
+    problem = {
+        "ghsa_id": "GHSA-3",
+        "vulnerabilities": [{"package": {"name": in_the_list}, "first_patched_version": "5.4"}],
+    }
+    answers = {
+        "Pygments@2.7.3": [CONTROL],
+        "certifi@2022.12.7": [CONTROL],
+        f"{in_the_list}@5.3": [problem],
+    }
+    _serve(monkeypatch, audit, answers)
+    assert audit.main([_lock(tmp_path, (in_the_lock, "5.3"))]) == 1
+    assert f"{in_the_list} 5.4" in capsys.readouterr().out
+
+
 def test_clean_packages_are_green_and_every_one_was_asked(
     audit: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    asked = _serve(monkeypatch, audit, {"certifi@2022.12.7": [CONTROL]})
+    asked = _serve(monkeypatch, audit, {"Pygments@2.7.3": [CONTROL]})
     packages = [(f"p{i}", "1.0") for i in range(120)]  # more than 1 batch
     assert audit.main([_lock(tmp_path, *packages)]) == 0
     text = urllib.parse.unquote(" ".join(asked))
@@ -101,7 +139,7 @@ def test_a_withdrawn_advisory_does_not_count(
     audit: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     withdrawn = {"ghsa_id": "GHSA-2", "withdrawn_at": "2026-01-01T00:00:00Z"}
-    _serve(monkeypatch, audit, {"certifi@2022.12.7": [CONTROL], "p@1": [withdrawn]})
+    _serve(monkeypatch, audit, {"Pygments@2.7.3": [CONTROL], "p@1": [withdrawn]})
     assert audit.main([_lock(tmp_path, ("p", "1"))]) == 0
 
 
@@ -135,15 +173,14 @@ def test_no_answer_is_a_failure(
 
 
 def test_the_next_page_is_read(audit: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-    pages = {
-        False: _Answer([{"ghsa_id": "A"}], '<https://api.github.com/advisories?after=x>; rel="next"'),
-        True: _Answer([{"ghsa_id": "B"}]),
-    }
+    following = '<https://api.github.com/advisories?after=x>; rel="next"'
 
     def urlopen(request: Any, timeout: float) -> _Answer:
         if "malware" in request.full_url:
             return _Answer([])
-        return pages["after=x" in request.full_url]
+        if "after=x" in request.full_url:
+            return _Answer([{"ghsa_id": "B"}])
+        return _Answer([{"ghsa_id": "A"}], following)
 
     monkeypatch.setattr(audit.urllib.request, "urlopen", urlopen)
     assert [a["ghsa_id"] for a in audit.advisories([("p", "1")])] == ["A", "B"]

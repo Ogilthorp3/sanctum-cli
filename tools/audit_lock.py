@@ -5,6 +5,9 @@ The answer comes from the GitHub advisory list. No answer is a failure, not a pa
 first question is about an old package that is on the list for sure. When that one does not
 come back, the check itself is broken, and it says so.
 
+The list writes some names in its own way, for example ``Pygments``. A question with a version
+finds only that spelling, so the tool first asks how the list writes our names.
+
 Usage: python3 tools/audit_lock.py [uv.lock]
 """
 
@@ -21,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 API = "https://api.github.com/advisories"
-KNOWN_BAD = ("certifi", "2022.12.7")  # CVE-2023-37920
+KNOWN_BAD = ("pygments", "2.7.3")  # CVE-2021-20270. The list writes "Pygments".
 BATCH = 50
 TIMEOUT_S = 30
 
@@ -59,15 +62,15 @@ def _get(url: str) -> tuple[Any, str | None]:
     return body, following.group(1) if following else None
 
 
-def advisories(packages: list[tuple[str, str]]) -> list[dict[str, Any]]:
-    """Every advisory of the list that touches one of ``packages``."""
+def _ask(affects: list[str]) -> list[dict[str, Any]]:
+    """Every advisory of the list for these names, each with or without ``@version``."""
     found: list[dict[str, Any]] = []
     for kind in ("reviewed", "malware"):
-        for start in range(0, len(packages), BATCH):
+        for start in range(0, len(affects), BATCH):
             query = {
                 "type": kind,
                 "ecosystem": "pip",
-                "affects": ",".join(f"{n}@{v}" for n, v in packages[start : start + BATCH]),
+                "affects": ",".join(affects[start : start + BATCH]),
                 "per_page": "100",
             }
             url: str | None = f"{API}?{urllib.parse.urlencode(query)}"
@@ -79,12 +82,33 @@ def advisories(packages: list[tuple[str, str]]) -> list[dict[str, Any]]:
     return found
 
 
+def _plain(name: str) -> str:
+    """The name as ``uv.lock`` writes it: small letters, and ``-`` for ``_`` and ``.``."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _names_in(advisory: dict[str, Any]) -> set[str]:
+    entries = advisory.get("vulnerabilities") or []
+    return {str((entry.get("package") or {}).get("name") or "") for entry in entries}
+
+
+def advisories(packages: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    """Every advisory of the list that touches one of ``packages``."""
+    spellings = {name: {name} for name, _ in packages}
+    ways = {name.replace("-", mark) for name in spellings for mark in "-_."}
+    for advisory in _ask(sorted(ways)):  # without a version, the list ignores the case
+        for name in _names_in(advisory):
+            if _plain(name) in spellings:
+                spellings[_plain(name)].add(name)
+    return _ask([f"{way}@{v}" for name, v in packages for way in sorted(spellings[name])])
+
+
 def _line(advisory: dict[str, Any], names: set[str]) -> str:
     fixes = sorted(
         {
             f"{v['package']['name']} {v.get('first_patched_version') or '(no fix yet)'}"
             for v in advisory.get("vulnerabilities") or []
-            if v.get("package", {}).get("name", "").lower() in names
+            if _plain(v.get("package", {}).get("name", "")) in names
         }
     )
     return (
