@@ -274,6 +274,8 @@ def _ha_paired() -> bool:
 def gather_state() -> dict[str, Any]:
     """A cheap, never-raising snapshot for ``GET /state``. Heavy/network probes
     (tailnet health, self-test) are fetched on demand via ``/probe/<id>``."""
+    from sanctum_cli.commands import onboard
+
     tier = _tier()
     name = _instance_name()
     steps: dict[str, dict[str, Any]] = {
@@ -306,6 +308,8 @@ def gather_state() -> dict[str, Any]:
     else:
         bstep = {"status": "todo", "detail": "no backups yet — install restic below"}
     steps["backup"] = {**backup, **bstep, "restic": restic}
+
+    steps["ai"] = {"status": "unknown", "detail": onboard.no_local_brain()}
 
     # Topology is a real (seconds-long) scan — always on-demand via /probe/network.
     steps["network"] = {
@@ -688,7 +692,7 @@ def _act_provider(kind: str, key: str) -> dict[str, Any]:
             "ok": False,
             "detail": f"the key works and is stored, but routing was not saved: {detail}",
         }
-    return {"ok": True, "detail": f"{kind.title()} connected ✓"}
+    return {"ok": True, "detail": f"{kind.title()} connected. {onboard.where_chat_goes(kind)}"}
 
 
 def _act_backup(payload: dict[str, Any]) -> dict[str, Any]:

@@ -669,3 +669,7 @@ def uninstall_command(*, purge: bool = False, yes: bool = False, dry_run: bool =
     console.print("\n[bold green]Sanctum is uninstalled.[/] The list above names what stays.")
     console.print("To install it again:")
     _type(TO_INSTALL_AGAIN, indent=2)
+    console.print(
+        "[cyan]sanctum onboard[/] sets it up again, and [cyan]sanctum haus install[/] brings the "
+        "local brain back."
+    )

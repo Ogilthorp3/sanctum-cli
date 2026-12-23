@@ -327,7 +327,7 @@ const HTML = {
 
   ai: ()=>`
     <h1>Connect an AI provider</h1>
-    <p class="lede">Optional. Sanctum always has a private local model — add a cloud key only if you want one.</p>
+    <p class="lede">Optional. With a key, <b>sanctum chat</b> sends your questions to Claude or Gemini.</p>
     <div class="card">
       <h3>Claude</h3><p class="sub">Paste an Anthropic API key. It's verified, then stored in your keychain.</p>
       <input type="password" id="claudekey" placeholder="sk-ant-..." />
@@ -340,7 +340,8 @@ const HTML = {
       <div class="row" style="margin-top:12px"><button class="btn" id="geminisave">Connect Gemini</button></div>
       <div class="result" id="geminires"></div>
     </div>
-    <p class="muted">No key? That's fine — press Continue to use the local model.</p>`,
+    <p class="muted">No key? That's fine. Press Continue.</p>
+    <p class="muted">${esc(STATE.steps.ai.detail)}</p>`,
 
   backup: ()=>{
     const b=STATE.steps.backup;

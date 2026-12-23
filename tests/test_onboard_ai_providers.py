@@ -552,6 +552,25 @@ def test_without_a_local_proxy_enter_skips_claude(
     assert "cli" not in (yaml.safe_load(inst.read_text(encoding="utf-8")) or {})
 
 
+@pytest.mark.parametrize(
+    ("keys", "provider"), [("sk-ant-secret\n\n", "Claude"), ("\nAIza-secret\n", "Gemini")]
+)
+@pytest.mark.parametrize("needs", ["", "It needs 16 GB of memory, and this Mac has 8 GB."])
+def test_after_a_key_the_user_knows_where_the_questions_go(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keys: str, provider: str, needs: str
+) -> None:
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(tmp_path / "instance.yaml"))
+    monkeypatch.setattr(onboard, "_listens", lambda url: False)
+    monkeypatch.setattr(onboard, "_provider_health", lambda kind, cfg: _ok())
+    monkeypatch.setattr(onboard, "_brain_needs", lambda: needs)
+
+    code, out = _invoke_family_onboard_interactive(f"\n\n{keys}")
+    assert code == 0, out
+    assert f"`sanctum chat` now sends your questions to {provider}." in out
+    # Nobody gets the way to a brain that this Mac can never have.
+    assert ("`sanctum chat --provider mlx_local` asks this Mac." in out) == (needs == "")
+
+
 def test_listens_tells_an_open_door_from_a_closed_one() -> None:
     import socket
 

@@ -288,6 +288,9 @@ def test_the_programs_go_and_everything_else_stays(mac: Mac, purge: bool) -> Non
     output = mac.uninstall("--yes", *(["--purge"] if purge else []))
     assert mac.exit_code == 0, output
     assert "Sanctum is uninstalled." in output
+    assert " ".join(output.split()).endswith(
+        "sanctum onboard sets it up again, and sanctum haus install brings the local brain back."
+    )
 
     after = {re.sub(r"-\d{4}-\d\d-\d\d-\d{6}", "-TIME", k): v for k, v in mac.files().items()}
     gone = {*home(PROGRAMS), *(name for name in system(SYSTEM) if "sanctum-cli" in name)}

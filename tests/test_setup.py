@@ -309,9 +309,22 @@ def test_provider_good_key_persists(monkeypatch: pytest.MonkeyPatch) -> None:
     log = _patch_provider(monkeypatch, healthy=True)
     res = setup.do_action("provider", "save", {"kind": "gemini", "key": "AIza-good"})
     assert res["ok"] is True
+    assert "`sanctum chat` now sends your questions to Gemini." in str(res["detail"])
     assert log["stored"] == "google-ai-api-key"
     assert log["revoked"] is None
     assert log["config"] is not None
+
+
+def test_the_ai_pane_says_when_there_is_no_local_brain(
+    monkeypatch: pytest.MonkeyPatch, _stub_probes: None
+) -> None:
+    from sanctum_cli.commands import onboard
+
+    monkeypatch.setattr(onboard, "no_local_brain", lambda: "Local brain: not on this Mac yet.")
+    assert setup.gather_state()["steps"]["ai"]["detail"] == "Local brain: not on this Mac yet."
+    pane = PAGE[PAGE.index("  ai: ()=>`") : PAGE.index("  backup: ()=>{")]
+    assert "esc(STATE.steps.ai.detail)" in pane
+    assert "local model" not in pane
 
 
 # ── dispatch + probe routing ───────────────────────────────────────────────────
