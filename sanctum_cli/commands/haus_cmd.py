@@ -52,7 +52,7 @@ from rich.progress import (
 )
 from rich.table import Table
 
-from sanctum_cli import config, hive_pulse, preflight, release_feed, release_trust
+from sanctum_cli import brain, config, hive_pulse, preflight, release_feed, release_trust
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.mesh.metrics import detect_chip, detect_ram_gb
 
@@ -1532,9 +1532,22 @@ def update_rust_suite_if_needed(
                 capture_output=True,
                 check=False,
             )
-        return True, f"upgraded {cur_tag} -> {new_tag} ({len(binaries)} binaries)"
     except Exception as exc:
         return False, f"failed: {exc}"
+    done = f"upgraded {cur_tag} -> {new_tag} ({len(binaries)} binaries)"
+    if not has_local_model(st):
+        return True, done
+    try:
+        answer = brain.wait_for_answer(timeout_s=brain.START_TIMEOUT_S)
+    except brain.BrainError as exc:
+        return False, f"{done}, but the local brain does not answer: {exc}.\n{brain.NEXT_STEPS}"
+    return True, f"{done}, and the local brain answered in {answer.seconds:.1f}s"
+
+
+def has_local_model(state: dict[str, Any]) -> bool:
+    """False after ``--skip-model``: then there is no brain that could answer."""
+    folder = str(state.get("model_dir") or "")
+    return bool(folder) and any(Path(folder).glob("*.safetensors"))
 
 
 @app.command(
@@ -1811,17 +1824,35 @@ def haus_install(
             f"sanctum-mlx={'[green]UP[/]' if mlx_ok else '[yellow]loading GPU weights[/]'}"
         )
 
-        if not skip_model and not no_greeting and not os.environ.get("PYTEST_CURRENT_TEST"):
+        if not skip_model:
             chip = detect_chip()
-            with console.status(
-                f"[bold cyan]Waking your local Dragon on {chip} ({ram_gb} GB)…[/]",
-                spinner="dots",
-            ):
-                breath = first_breath_greeting(
-                    certs_dir=certs_dir,
-                    chip=chip,
-                    ram_gb=ram_gb,
+            breath: dict[str, Any] = {}
+            try:
+                with console.status(
+                    f"[bold cyan]Waking your local Dragon on {chip} ({ram_gb} GB). "
+                    "The first start can take some minutes…[/]",
+                    spinner="dots",
+                ):
+                    answer = brain.wait_for_answer(timeout_s=brain.START_TIMEOUT_S)
+                    if not no_greeting:
+                        breath = first_breath_greeting(
+                            certs_dir=certs_dir,
+                            chip=chip,
+                            ram_gb=ram_gb,
+                        )
+            except brain.BrainError as exc:
+                console.print(
+                    Panel(
+                        "[bold red]The files are installed, but the local brain does not answer.[/]\n"
+                        f"It got 1 short question and {brain.START_TIMEOUT_S / 60:.0f} minutes. "
+                        f"Result: {exc}\n\n{brain.NEXT_STEPS}",
+                        border_style="red",
+                    )
                 )
+                raise typer.Exit(code=1) from exc
+            console.print(
+                f"  [green]✓[/] The local brain answered a question in {answer.seconds:.1f}s"
+            )
             if breath.get("ok"):
                 console.print(
                     Panel.fit(
@@ -1832,11 +1863,8 @@ def haus_install(
                         border_style="yellow",
                     )
                 )
-            else:
-                console.print(
-                    "  [dim]Dragon is warming Metal shaders in the background — talk anytime via "
-                    "`sanctum ui` or `sanctum yoda chat \"hello\"`.[/]"
-                )
+        else:
+            console.print("  [dim]--skip-model: there is no local brain to ask yet[/]")
 
     console.print(
         Panel(

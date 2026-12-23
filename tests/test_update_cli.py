@@ -43,7 +43,7 @@ def feed(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
             pass
 
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         monkeypatch.setenv("SANCTUM_HIVE_PULSE_URL", f"http://127.0.0.1:{server.server_port}")
         yield answer
         server.shutdown()

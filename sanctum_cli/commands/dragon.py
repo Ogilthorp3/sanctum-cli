@@ -33,7 +33,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from sanctum_cli import hive_pulse, preflight, release_feed, release_trust
+from sanctum_cli import brain, hive_pulse, preflight, release_feed, release_trust
 from sanctum_cli.mesh.metrics import detect_ram_gb
 
 console = Console()
@@ -396,7 +396,12 @@ def update_dragon_if_needed(
                 capture_output=True,
                 check=False,
             )
-            return True, f"upgraded {cur_tag} -> {new_tag} (Rust sanctum-mlx restarted)"
+            done = f"upgraded {cur_tag} -> {new_tag} (Rust sanctum-mlx restarted)"
+            try:
+                answer = brain.wait_for_answer(timeout_s=brain.START_TIMEOUT_S)
+            except brain.BrainError as exc:
+                return False, f"{done}, but it does not answer: {exc}.\n{brain.NEXT_STEPS}"
+            return True, f"{done}, and it answered in {answer.seconds:.1f}s"
         if was_running:
             _stop_server_process()
             return (

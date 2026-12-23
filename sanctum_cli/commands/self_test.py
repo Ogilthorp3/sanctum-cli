@@ -41,7 +41,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
-from sanctum_cli import config, proxyd
+from sanctum_cli import brain, config, proxyd
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -252,9 +252,17 @@ def probe_node_identity() -> ProbeResult:
 
 
 def probe_yoda_cathedral() -> ProbeResult:
-    """Yoda 35B cathedral listens on :1337."""
-    ok = _tcp_reachable("127.0.0.1", 1337, 1.5)
-    return ProbeResult(ok, "TLS port reachable" if ok else "no response on :1337")
+    """The local brain on :1337 answers 1 real, tiny question, asked through the proxy.
+
+    An open port is not enough: it is also open when the model cannot answer.
+    """
+    if not _tcp_reachable("127.0.0.1", 1337, 1.5):
+        return ProbeResult(False, "no response on :1337")
+    try:
+        answer = brain.wait_for_answer(timeout_s=brain.SELF_TEST_TIMEOUT_S)
+    except brain.BrainError as exc:
+        return ProbeResult(False, f"the port is open, but the brain does not answer: {exc}")
+    return ProbeResult(True, f"answered a question in {answer.seconds:.1f}s")
 
 
 def _is_user_rust_hub() -> bool:
