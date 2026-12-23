@@ -432,7 +432,7 @@ def renew_key(repo: str, *, auto_open: bool = True) -> None:
 
 def check_the_store_is_there(repo: str, buckets: list[str]) -> None:
     """A key of another account is a good key too, but it does not reach this store."""
-    if not any(repo.endswith((f":{name}", f"/{name}")) for name in buckets):
+    if not set(re.split("[:/]", repo)) & set(buckets):
         msg = f"the account of this key does not have your store {repo}"
         raise UserError(msg, fix="make a key in the account that has it, then run `sanctum onboard`")
 

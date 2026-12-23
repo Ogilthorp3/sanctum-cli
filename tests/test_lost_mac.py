@@ -17,7 +17,7 @@ from sanctum_cli.backends import b2, r2
 from sanctum_cli.cli import app
 from sanctum_cli.commands import backup, uninstall
 from sanctum_cli.commands import keys_backup as kb
-from sanctum_cli.errors import ExitCode
+from sanctum_cli.errors import ExitCode, UserError
 
 ACCOUNT = "0123456789abcdef" * 2
 OLD_STORE = f"s3:https://{ACCOUNT}.r2.cloudflarestorage.com/sanctum-restic-old-mac-ab12"
@@ -395,6 +395,14 @@ def test_a_key_that_does_not_reach_the_store_is_not_saved(after_uninstall: Cloud
     assert result.exit_code == 1
     assert "the account of this key does not have your store" in " ".join(result.output.split())
     assert cloud.mac.keychain == {BACKUP_KEY: OLD_KEY}
+
+
+@pytest.mark.parametrize("folder", ["", "/folder"])
+def test_the_store_can_be_a_folder_in_its_bucket(folder: str) -> None:
+    for repo in (OLD_STORE + folder, f"b2:sanctum-restic-old-mac-ab12{folder.replace('/', ':')}"):
+        b2.check_the_store_is_there(repo, ["holiday-photos", "sanctum-restic-old-mac-ab12"])
+        with pytest.raises(UserError, match="does not have your store"):
+            b2.check_the_store_is_there(repo, ["holiday-photos", "sanctum-restic-old-mac"])
 
 
 @pytest.mark.parametrize("options", [["--yes"], []], ids=["yes", "later"])
