@@ -47,7 +47,7 @@ The beta-safe command set runs on any Mac:
 | Sigstore release signing | Keyless OIDC cosign bundles + SLSA build provenance (`release.yml`) | ✅ |
 
 Some commands need a **full Sanctum haus** (the Mini + Firewalla + council) and
-are not part of the beta — `brainstorm`, `council`, `code`, `bridge`,
+are not part of the beta: `brainstorm`, `council`, `code`, `bridge`,
 `proxy`, `agent`, `screen-time`, `devices`, `schedule`, `endocrine`. Running one
 without the haus prints a short banner and exits cleanly; it never half-runs. See
 [sanctum.run](https://sanctum.run) for the full setup. `sanctum chat` shows the same

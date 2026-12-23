@@ -167,7 +167,7 @@ def _print_banner(component: Component) -> None:
     _err_console.print(f"[dim]missing:[/] {component}")
     if component == "council":
         _err_console.print(
-            "The local brain and the council come with [bold]sanctum haus install[/] "
+            "For [bold]sanctum chat[/], [bold]sanctum haus install[/] is enough "
             "(Apple Silicon, 16 GB of memory or more)."
         )
     if component in _HUB_COMPONENTS and _satellite_without_override():

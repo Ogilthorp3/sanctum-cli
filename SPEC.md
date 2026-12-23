@@ -275,7 +275,7 @@ class Provider(ABC):
 Implementations:
 - `ClaudeProvider` — POSTs to `claude-cli-proxy` (already running locally on `:1234`). Uses Anthropic streaming format.
 - `GeminiProvider` — direct Google AI Studio API.
-- `MlxLocalProvider` — asks the local brain through the local proxy on `:4040`, with the
+- `MlxLocalProvider`: asks the local brain through the local proxy on `:4040`, with the
   certificate `~/.sanctum/certs/ca.crt`. The proxy may not pass the question to a cloud model.
 - Future: `OllamaProvider`, `OpenRouterProvider`.
 

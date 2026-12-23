@@ -577,7 +577,8 @@ def _chat_with_the_rust_brain() -> None:
         said.append(Message(role="user", content=question))
         answer = ""
         try:
-            for chunk in dragon.chat(said[-40:], ChatOpts(stream=True)):
+            # An odd number, so that the talk that it gets always begins with the user.
+            for chunk in dragon.chat(said[-41:], ChatOpts(stream=True)):
                 answer += chunk
                 sys.stdout.write(chunk)
                 sys.stdout.flush()
@@ -752,7 +753,7 @@ def dragon_status(
         t.add_row(
             "latest",
             f"{info['latest_tag']}"
-            + (" [yellow](update available — run `sanctum update`)[/]" if update_available else " [green](current)[/]"),
+            + (" [yellow](update available: run `sanctum update`)[/]" if update_available else " [green](current)[/]"),
         )
     console.print(t)
     with contextlib.suppress(Exception):

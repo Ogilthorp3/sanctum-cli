@@ -1,4 +1,4 @@
-"""MlxLocalProvider — talks to the local brain through the local proxy, or to any other
+"""MlxLocalProvider talks to the local brain through the local proxy, or to any other
 server with the OpenAI API. Auto-attaches local bearer token on loopback when present."""
 
 from __future__ import annotations

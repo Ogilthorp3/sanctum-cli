@@ -146,6 +146,16 @@ def test_dragon_chat_is_a_talk_with_the_local_brain(
 
 
 @pytest.mark.usefixtures("installed")
+def test_a_long_talk_is_shortened_and_begins_with_the_user(proxy: Proxy) -> None:
+    res = runner.invoke(app, ["dragon", "chat"], input="and then?\n" * 25)
+    assert res.exit_code == 0, res.output
+    last = proxy.asked[-1]["body"]["messages"]
+    assert len(proxy.asked) == 25
+    assert len(last) == 41
+    assert last[0]["role"] == last[-1]["role"] == "user"
+
+
+@pytest.mark.usefixtures("installed")
 def test_dragon_chat_without_an_answer_is_an_error(proxy: Proxy) -> None:
     proxy.status = 503
     res = runner.invoke(app, ["dragon", "chat"], input="hello\n")
