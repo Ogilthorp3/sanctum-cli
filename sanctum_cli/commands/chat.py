@@ -130,6 +130,13 @@ def decide(cfg: config.CliConfig, wanted: ProviderName | None = None) -> Decisio
     )
 
 
+def who_answers(cfg: config.CliConfig) -> ProviderName | None:
+    """The provider that a plain ``sanctum chat`` asks. ``None`` when there is no model yet."""
+    provider = decide(cfg).provider
+    ready = haus.is_present("council") or _is_set_up_by_the_user(provider, cfg)
+    return provider if ready else None
+
+
 def _goes_through_the_proxy(provider: ProviderName, cfg: config.CliConfig) -> bool:
     """The model of Sanctum answers, not another server that the user named in the settings."""
     endpoint = cfg.providers.mlx_local.endpoint.rstrip("/")

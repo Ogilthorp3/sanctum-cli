@@ -222,7 +222,24 @@ def _provider(name: str, p: Provider) -> ProviderRow:
 
 
 def _providers(cfg: config.Config) -> list[ProviderRow]:
-    """Probe all three providers in parallel, bounded by per-call timeouts."""
+    """Probe all three providers in parallel, bounded by per-call timeouts.
+
+    A provider that nobody set up is no fault: most people have 1 of the 3.
+    """
+    from sanctum_cli.commands import chat, haus_cmd
+
+    in_use = {*cfg.cli.providers.model_fields_set, chat.who_answers(cfg.cli)}
+    if haus_cmd.is_rust_suite_installed():
+        in_use.add("mlx_local")
+    return [
+        row
+        if row.status == "OPERATIONAL" or row.name in in_use
+        else replace(row, status="REPORTING", detail="not set up")
+        for row in _probe_providers(cfg)
+    ]
+
+
+def _probe_providers(cfg: config.Config) -> list[ProviderRow]:
     names = ("claude", "gemini", "mlx_local")
     rows: list[ProviderRow] = []
     with ThreadPoolExecutor(max_workers=len(names)) as pool:

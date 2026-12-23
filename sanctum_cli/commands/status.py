@@ -274,13 +274,13 @@ def collect(cfg: config.Config) -> dict[str, Any]:
         Path(cfg.cli.telemetry.path).expanduser(),
         cfg.cli.telemetry.aggregate_window_days,
     )
-    from sanctum_cli.commands import backup_schedule
+    from sanctum_cli.commands import backup_schedule, chat
 
     return {
         "daily_backup": backup_schedule.as_dict(),
         "instance": cfg.instance.name,
         "host": socket.gethostname(),
-        "default_provider": cfg.cli.default_provider,
+        "default_provider": chat.who_answers(cfg.cli),
         "disk": disk,
         "backups": backups,
         "telemetry": telemetry,
@@ -300,7 +300,7 @@ def render_oneline(snap: dict[str, Any]) -> str:
     disk_pct = f"{disk.used_pct}%" if disk.used_pct is not None else "?%"
     return (
         f"sanctum @ {snap['instance']} · {bk_summary} · "
-        f"router→{snap['default_provider']} · disk {disk_pct} ({disk.status.lower()}) · "
+        f"router→{snap['default_provider'] or 'none'} · disk {disk_pct} ({disk.status.lower()}) · "
         f"telemetry {snap['telemetry'].request_count}r/{snap['telemetry'].error_count}e/"
         f"{snap['telemetry'].window_days}d"
     )
@@ -315,7 +315,7 @@ def render_table(snap: dict[str, Any]) -> None:
     header.add_column()
     header.add_row("instance", snap["instance"])
     header.add_row("host", snap["host"])
-    header.add_row("default provider", snap["default_provider"])
+    header.add_row("default provider", snap["default_provider"] or "none yet: sanctum haus install")
     console.print(header)
     console.print()
 

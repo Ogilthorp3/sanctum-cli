@@ -419,3 +419,26 @@ def test_the_python_dragon_keeps_its_own_chat(monkeypatch: pytest.MonkeyPatch) -
         run.return_value.returncode = 0
         assert runner.invoke(app, ["dragon", "chat"]).exit_code == 0
     assert run.call_args.args[0] == [str(folder / ".venv/bin/python"), str(folder / "chat.py")]
+
+
+@pytest.mark.parametrize(
+    ("engine", "cli", "answers"),
+    [
+        (False, {}, None),
+        (False, OWN_KEY, "claude"),
+        (True, {}, "mlx_local"),
+        (True, OWN_KEY, "claude"),
+    ],
+)
+def test_status_names_the_model_that_chat_asks(
+    monkeypatch: pytest.MonkeyPatch, engine: bool, cli: dict[str, Any], answers: str | None
+) -> None:
+    """It said "claude" on a Mac on which nobody had set up any model."""
+    _write_settings(cli)
+    monkeypatch.setattr(haus, "is_present", lambda _component: engine)
+    monkeypatch.setattr(haus_cmd, "is_rust_suite_installed", lambda: engine)
+    shown = runner.invoke(app, ["status", "--json"])
+    assert json.loads(shown.stdout)["default_provider"] == answers
+    table = " ".join(runner.invoke(app, ["status"]).output.split())
+    assert f"default provider {answers or 'none yet: sanctum haus install'}" in table
+    assert f"router→{answers or 'none'} " in runner.invoke(app, ["status", "--oneline"]).output
