@@ -304,7 +304,7 @@ def test_unified_update_includes_rust_suite_step(
         lambda *, dry_run=False: (called.append(f"rust:{dry_run}"), (True, "upgraded"))[1],
     )
 
-    res = runner.invoke(app, ["update", "--skip-self-test"])
+    res = runner.invoke(app, ["update", "--after-brew", "--skip-self-test"])
     assert res.exit_code == 0, res.output
     assert called == ["rust:False"]
 
@@ -387,7 +387,7 @@ def test_suite_update_leaves_an_operator_hub_alone_unless_forced(
     untouched()
 
     # The command a user types says so and replaces nothing.
-    res = runner.invoke(app, ["update", "--skip-self-test"])
+    res = runner.invoke(app, ["update", "--after-brew", "--skip-self-test"])
     assert res.exit_code == 0, res.output
     assert "operator hub" in res.output
     untouched()

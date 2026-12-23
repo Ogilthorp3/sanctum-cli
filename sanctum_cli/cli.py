@@ -491,8 +491,14 @@ def update_top(
         bool,
         typer.Option("--cli-only", help="Only update sanctum-cli (skip Rust suite/Dragon/Yoda)."),
     ] = False,
+    after_brew: Annotated[bool, typer.Option("--after-brew", hidden=True)] = False,
 ) -> None:
-    update_cmd.update_command(dry_run=dry_run, skip_self_test=skip_self_test, cli_only=cli_only)
+    update_cmd.update_command(
+        dry_run=dry_run,
+        skip_self_test=skip_self_test,
+        cli_only=cli_only,
+        after_brew=after_brew,
+    )
 
 
 @app.command(

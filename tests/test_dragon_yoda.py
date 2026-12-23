@@ -197,13 +197,13 @@ def test_unified_update_runs_dragon_and_yoda_when_installed(
         lambda *, dry_run=False: (called.append(f"yoda:{dry_run}"), (True, "current"))[1],
     )
 
-    res = runner.invoke(app, ["update", "--skip-self-test"])
+    res = runner.invoke(app, ["update", "--after-brew", "--skip-self-test"])
     assert res.exit_code == 0, res.output
     assert called == ["dragon:False", "yoda:False"]
 
     # --cli-only skips Dragon and Yoda
     called.clear()
-    res_only = runner.invoke(app, ["update", "--skip-self-test", "--cli-only"])
+    res_only = runner.invoke(app, ["update", "--after-brew", "--skip-self-test", "--cli-only"])
     assert res_only.exit_code == 0, res_only.output
     assert called == []
 
