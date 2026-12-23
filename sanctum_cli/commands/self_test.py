@@ -265,13 +265,23 @@ def probe_node_identity() -> ProbeResult:
     )
 
 
+def _start_it() -> str:
+    """The way out when a service does not run. Empty where another tool starts the services."""
+    from sanctum_cli.commands import haus_cmd
+
+    ours = _is_user_rust_hub() and haus_cmd.has_daily_upkeep()
+    return ". `sanctum haus start` starts it" if ours else ""
+
+
 def probe_yoda_cathedral() -> ProbeResult:
     """The local brain on :1337 answers 1 real, tiny question, asked through the proxy.
 
     An open port is not enough: it is also open when the model cannot answer.
     """
     if not _tcp_reachable("127.0.0.1", 1337, 1.5):
-        return ProbeResult(False, "no response on :1337")
+        start = _start_it()
+        slow = " and then it loads its model, which can take some minutes" if start else ""
+        return ProbeResult(False, f"no response on :1337{start}{slow}")
     try:
         answer = brain.wait_for_answer(timeout_s=brain.SELF_TEST_TIMEOUT_S)
     except brain.BrainError as exc:
@@ -302,7 +312,7 @@ def probe_coder_cathedral() -> ProbeResult:
             not_applicable=True,
             reason="single-cathedral tier (<60 GB RAM): coder runs on primary :1337",
         )
-    return ProbeResult(False, "no response on :3301")
+    return ProbeResult(False, f"no response on :3301{_start_it()}")
 
 
 def probe_proxyd() -> ProbeResult:
@@ -319,7 +329,7 @@ def probe_proxyd() -> ProbeResult:
     host = parsed.hostname or "127.0.0.1"
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     if not _tcp_reachable(host, port, 1.5):
-        return ProbeResult(False, f"no listener on {host}:{port}")
+        return ProbeResult(False, f"no listener on {host}:{port}{_start_it()}")
     # An https endpoint must pass a CA-verified TLS handshake; a plaintext one
     # uses no context. proxyd.ssl_context() is the SAME trust object the council
     # httpx client verifies through (CA-pinned by default; unverified only under
@@ -340,10 +350,11 @@ def probe_proxyd() -> ProbeResult:
 
 
 def probe_proxy_key() -> ProbeResult:
-    """The council's proxyd wire-auth key is provisioned (env or keychain).
+    """The council's proxyd wire-auth key is provisioned (env, keychain or file).
 
-    Honest about a silent failure mode: when neither ``$SANCTUM_PROXY_KEY``
-    nor the ``sanctum-proxy-client`` keychain item is set, the council falls
+    Honest about a silent failure mode: when ``$SANCTUM_PROXY_KEY``, the
+    ``sanctum-proxy-client`` keychain item and the file of the install are all
+    missing, the council falls
     back to a non-secret identifier that works only while proxyd's auth is
     lenient — and will 401 the day it enforces. A FALLBACK row makes that
     posture visible instead of letting it bite at the worst time. Resolves no
@@ -355,21 +366,21 @@ def probe_proxy_key() -> ProbeResult:
         return ProbeResult(True, "proxy key provisioned")
     return ProbeResult(
         False,
-        "proxy key: FALLBACK (not provisioned) — set $SANCTUM_PROXY_KEY or the "
-        "'sanctum-proxy-client' keychain item; council will 401 once proxyd enforces auth",
+        "proxy key: FALLBACK (not provisioned) — run `sanctum haus install`, or set "
+        "$SANCTUM_PROXY_KEY; council will 401 once proxyd enforces auth",
     )
 
 
 def probe_force_flow() -> ProbeResult:
     """Force Flow notice hub on :4077."""
     ok = _tcp_reachable("127.0.0.1", 4077, 1.5)
-    return ProbeResult(ok, "listening" if ok else "down on :4077")
+    return ProbeResult(ok, "listening" if ok else f"down on :4077{_start_it()}")
 
 
 def probe_chitti_samskara() -> ProbeResult:
     """chitti cross-agent status bus on :2188."""
     ok = _tcp_reachable("127.0.0.1", 2188, 1.5)
-    return ProbeResult(ok, "listening" if ok else "down on :2188")
+    return ProbeResult(ok, "listening" if ok else f"down on :2188{_start_it()}")
 
 
 def probe_tcc_grants() -> ProbeResult:

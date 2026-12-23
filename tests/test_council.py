@@ -14,12 +14,14 @@ is exercised against a stub — never a live proxyd.
 
 from __future__ import annotations
 
+import subprocess
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
 
 from sanctum_cli.commands import council as cc
+from sanctum_cli.commands import haus_cmd
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -1217,6 +1219,19 @@ class TestProxyKeyFallback:
 
         monkeypatch.setattr(cc.subprocess, "run", lambda *a, **k: _Miss())
         assert cc.proxy_key_provisioned() is False
+
+    def test_the_file_of_the_install_has_the_key_when_the_keychain_is_locked(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """macOS keeps the Keychain locked over ssh. So an install there leaves the key in a file."""
+        monkeypatch.delenv(cc.PROXYD_KEY_ENV, raising=False)
+        locked = subprocess.CompletedProcess(["security"], 36, stdout="", stderr="")
+        monkeypatch.setattr(cc.subprocess, "run", lambda *_a, **_k: locked)
+        secrets = haus_cmd.sanctum_root() / "secrets"
+        haus_cmd.ensure_local_tokens(secrets, sync_keychain=True)
+
+        assert cc.proxy_key_provisioned() is True
+        assert cc._proxy_key() == (secrets / "proxyd-api-key").read_text(encoding="utf-8").strip()
 
     def test_proxy_key_warns_once_on_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """CLI-7: when the key is unresolved the resolver returns the non-secret

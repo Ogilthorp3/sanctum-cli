@@ -15,6 +15,7 @@ old ones.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -52,13 +53,24 @@ def _resolve_self_test_cmd() -> list[str]:
     return [*_program_on_disk(), "self-test"]
 
 
-def _start(cmd: list[str]) -> int:
+def _start(cmd: list[str], **settings: str) -> int:
     """Run ``cmd`` in this terminal and return its exit code."""
     try:
-        return subprocess.run(cmd, check=False).returncode
+        return subprocess.run(cmd, check=False, env={**os.environ, **settings}).returncode
     except OSError as exc:
         console.print(f"  [red]could not start {cmd[0]}:[/] {exc}")
         raise typer.Exit(code=1) from exc
+
+
+def _brew(*words: str) -> None:
+    """Run Homebrew, which speaks for itself: it can work for minutes, and only it knows an error."""
+    # Homebrew asks before it also upgrades a library. The user said yes with `sanctum update`.
+    if _start(["brew", *words], HOMEBREW_NO_ASK="1") != 0:
+        console.print(
+            f"\n[red]`brew {' '.join(words)}` failed.[/] Homebrew says above why. The version from "
+            "before is still there. Then run [cyan]sanctum update[/] again."
+        )
+        raise typer.Exit(code=1)
 
 
 def update_command(
@@ -92,30 +104,13 @@ def update_command(
     if dry_run:
         console.print("  [dim](dry-run, skipping)[/]")
     else:
-        r = subprocess.run(["brew", "update"], capture_output=True, text=True)
-        if r.returncode != 0:
-            console.print(f"  [red]failed:[/] {r.stderr.strip()[:200]}")
-            raise typer.Exit(code=1)
-        console.print("  ok")
+        _brew("update")
 
     console.print("[bold]Step 2.[/] brew upgrade sanctum-haus/sanctum/sanctum-cli")
     if dry_run:
         console.print("  [dim](dry-run, skipping)[/]")
     else:
-        r = subprocess.run(
-            ["brew", "upgrade", "sanctum-haus/sanctum/sanctum-cli"],
-            capture_output=True, text=True,
-        )
-        # `brew upgrade` exits 0 even if already up-to-date; useful messages
-        # land on stderr. Look for the "already installed" hint.
-        out = (r.stdout + r.stderr).strip()
-        if r.returncode != 0:
-            console.print(f"  [red]failed:[/] {out[-300:]}")
-            raise typer.Exit(code=1)
-        if "already installed" in out.lower():
-            console.print("  [dim]already up-to-date[/]")
-        else:
-            console.print("  upgraded")
+        _brew("upgrade", "sanctum-haus/sanctum/sanctum-cli")
 
     if dry_run:  # nothing changed on disk, so this program can say the rest itself
         _update_parts(dry_run=True, skip_self_test=skip_self_test, cli_only=cli_only)
@@ -177,7 +172,7 @@ def _update_parts(*, dry_run: bool, skip_self_test: bool, cli_only: bool) -> Non
     self_test_rc = _start(_resolve_self_test_cmd())
     if self_test_rc != 0:
         console.print(Panel(
-            "[bold red]Update applied, but self-test failed.[/] Investigate before relying on the new version.",
+            "[bold red]Update applied, but self-test failed.[/] The red lines above say what to do.",
             border_style="red",
         ))
     elif extra_failed:

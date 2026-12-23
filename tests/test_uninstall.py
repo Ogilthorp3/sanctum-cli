@@ -597,6 +597,21 @@ def test_every_job_that_sanctum_writes_has_the_prefix_that_the_uninstall_looks_f
     assert {label for label in labels if not label.startswith("haus.sanctum.")} == set()
 
 
+def test_the_hub_of_a_house_is_not_uninstalled(mac: Mac) -> None:
+    """Other tools look after the services there, and `uninstall` would stop them all."""
+    mac.write(mac.home / ".sanctum/secrets/ha-token", "token")
+    mac.write(mac.home / ".sanctum/launchagents/live/haus.sanctum.signal-cli.plist", "job")
+    before = mac.files()
+
+    said = mac.uninstall("--yes")
+
+    assert mac.exit_code == 1
+    assert "`sanctum uninstall` changes nothing here" in " ".join(said.split())
+    assert (mac.files(), mac.calls()) == (before, [])
+    mac.uninstall("--dry-run")
+    assert mac.exit_code == 0
+
+
 def test_a_state_that_nobody_can_read_removes_no_program(mac: Mac) -> None:
     (mac.home / ".sanctum/state/rust-suite.json").write_text("{", encoding="utf-8")
     mac.uninstall("--yes")

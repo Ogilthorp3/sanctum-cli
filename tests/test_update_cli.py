@@ -139,6 +139,29 @@ def test_the_choices_of_the_user_reach_the_new_program(monkeypatch: pytest.Monke
     ]
 
 
+@pytest.mark.parametrize("fails", ["update", "upgrade"])
+def test_homebrew_speaks_for_itself_and_its_error_ends_the_update(
+    fails: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """1.0.22 kept the words of Homebrew back. It showed the last 300 letters: "failed: --tenacity"."""
+    started = tmp_path / "started"
+    for name, script in (
+        ("brew", f'echo "brew $1, no question: $HOMEBREW_NO_ASK"; [ "$1" != {fails} ]'),
+        ("sanctum", f"touch {started}"),
+    ):
+        program = tmp_path / name
+        program.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+
+    result = runner.invoke(app, ["update"])
+
+    assert f"brew {fails}, no question: 1" in capfd.readouterr().out, "in the terminal, at once"
+    assert result.exit_code == 1
+    assert f"`brew {fails}" in result.output
+    assert not started.exists()
+
+
 def test_a_new_program_that_does_not_start_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         if cmd[0] != "brew":

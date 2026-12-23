@@ -12,14 +12,14 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from sanctum_cli import brain
+from sanctum_cli import brain, upkeep
 from sanctum_cli.cli import app
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.commands import haus_cmd
 from sanctum_cli.commands import self_test as st
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
 runner = CliRunner()
@@ -158,9 +158,22 @@ def test_an_open_port_without_an_answer_is_red(
 
 def test_a_closed_port_is_red_at_once(clock: list[float]) -> None:
     result = st.probe_yoda_cathedral()
-    assert not result.passed
-    assert "no response on :1337" in result.detail
+    assert (result.passed, result.detail) == (False, "no response on :1337")
     assert clock == []
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [st.probe_yoda_cathedral, st.probe_proxyd, st.probe_force_flow, st.probe_chitti_samskara],
+)
+def test_a_service_that_does_not_run_names_the_way_out(
+    probe: Callable[[], st.ProbeResult], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    haus_cmd.save_rust_state({"release_tag": "rust-v1.0.12"})
+    assert "`sanctum haus start` starts it" in probe().detail
+    # On the hub of a house this command would restart services that other tools look after.
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
+    assert "sanctum haus start" not in probe().detail
 
 
 # ── sanctum haus install ─────────────────────────────────────────────
@@ -260,6 +273,75 @@ def test_a_suite_update_asks_the_brain(
     haus_cmd.save_rust_state({**old, "model_dir": str(tmp_path / "nothing")})
     assert haus_cmd.update_rust_suite_if_needed(transport=feed)[0]
     assert proxy.asked == []
+
+
+@pytest.fixture
+def launchd(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    """A Mac with 3 services of the suite. The set holds the ones that launchd has."""
+    agents = haus_cmd.Path.home() / "Library/LaunchAgents"
+    agents.mkdir(parents=True)
+    labels = {"haus.sanctum.mlx", "haus.sanctum.proxyd", "haus.sanctum.chitti"}
+    for label in labels:
+        (agents / f"{label}.plist").touch()
+
+    def launchctl(verb: str, target: str, *plist: str) -> int:
+        label = target.rsplit("/", 1)[-1] if verb != "bootstrap" else haus_cmd.Path(plist[0]).stem
+        known = label in labels
+        labels.discard(label) if verb == "bootout" else None
+        labels.add(label) if verb == "bootstrap" else None
+        return 0 if known or verb == "bootstrap" else 113
+
+    monkeypatch.setattr(haus_cmd, "_launchctl", launchctl)
+    monkeypatch.setattr(upkeep, "restart", lambda names: dict.fromkeys(names, ""))
+    return labels
+
+
+@pytest.fixture
+def same_suite(tmp_path: Path) -> httpx.MockTransport:
+    """The suite of the feed is installed, with a model."""
+    (tmp_path / "model").mkdir()
+    (tmp_path / "model" / "model.safetensors").touch()
+    release = {
+        "rust_tag": "rust-v99.0.0",
+        "rust_url": f"{RELEASES}/rust-v99.0.0/s.tar.gz",
+        "rust_sha256": "a" * 64,
+    }
+    haus_cmd.save_rust_state(
+        {"release_tag": "rust-v99.0.0", "tar_sha256": "a" * 64, "model_dir": str(tmp_path / "model")}
+    )
+    return httpx.MockTransport(lambda _r: httpx.Response(200, json=release))
+
+
+def test_an_update_brings_back_a_brain_that_macos_lost(
+    proxy: Proxy, launchd: set[str], same_suite: httpx.MockTransport
+) -> None:
+    """A second install with 1.0.22 ended without the brain, and no update repaired that."""
+    launchd.discard("haus.sanctum.mlx")
+    assert haus_cmd.update_rust_suite_if_needed(transport=same_suite, dry_run=True)[0]
+    assert "haus.sanctum.mlx" not in launchd
+
+    proxy.replies = [(503, {"error": "loading"}), (200, WORDS)]
+    ok, said = haus_cmd.update_rust_suite_if_needed(transport=same_suite)
+
+    assert ok, said
+    assert said.startswith("already up-to-date (rust-v99.0.0). Started again, because macOS had ")
+    assert "haus.sanctum.mlx. The local brain answered" in said
+    assert "haus.sanctum.mlx" in launchd
+
+    launchd.discard("haus.sanctum.mlx")
+    proxy.replies = [(503, {"error": "loading"})]
+    ok, said = haus_cmd.update_rust_suite_if_needed(transport=same_suite)
+    assert not ok
+    assert "tail -50 ~/.sanctum/logs/sanctum-mlx.log" in said
+
+
+def test_an_update_leaves_a_stopped_sanctum_stopped(
+    proxy: Proxy, launchd: set[str], same_suite: httpx.MockTransport
+) -> None:
+    launchd.clear()  # `sanctum haus stop`
+    ok, said = haus_cmd.update_rust_suite_if_needed(transport=same_suite)
+    assert (ok, said) == (True, "already up-to-date (rust-v99.0.0)")
+    assert (launchd, proxy.asked) == (set(), [])
 
 
 def test_a_dragon_update_asks_the_brain(

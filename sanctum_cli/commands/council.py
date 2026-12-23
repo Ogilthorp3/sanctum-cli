@@ -22,11 +22,13 @@ the old plaintext :4040 — the header is no longer on the wire in the clear.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, cast
 
 if TYPE_CHECKING:
@@ -143,8 +145,9 @@ def _disposition_tag() -> str:
 PROXYD_URL_ENV = proxyd.URL_ENV
 PROXYD_KEY_ENV = "SANCTUM_PROXY_KEY"
 _KEYCHAIN_SERVICE = "sanctum-proxy-client"
-# Last-resort non-secret identifier used when neither the env var nor the
-# keychain yields a real proxy key. proxyd's inference path is currently
+PROXY_KEY_FILE = ".sanctum/secrets/proxyd-api-key"  # ``sanctum haus install`` makes it
+# Last-resort non-secret identifier used when none of these 3 places yields a
+# real proxy key. proxyd's inference path is currently
 # lenient, so this keeps the council working today — but it is NOT a credential,
 # and the day proxyd enforces auth, the council will 401 with it. It is exposed
 # as a constant so the self-test/doctor can detect the fallback and warn.
@@ -449,38 +452,16 @@ def _proxyd_url() -> str:
     return proxyd.base_url()
 
 
-def proxy_key_provisioned() -> bool:
-    """True iff a REAL proxy key is resolvable (env or keychain), False iff the
-    resolver would fall back to the non-secret :data:`PROXY_KEY_FALLBACK`.
+def _found_proxy_key() -> str:
+    """The key of the local proxy: from the environment, the Keychain, or the file of the install.
 
-    Used by the self-test/doctor to surface a FALLBACK row honestly. Reads
-    nothing the resolver doesn't already read; mints/writes no secret."""
-    if os.environ.get(PROXYD_KEY_ENV, "").strip():
-        return True
-    try:
-        out = subprocess.run(
-            ["security", "find-generic-password", "-s", _KEYCHAIN_SERVICE, "-w"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (subprocess.SubprocessError, OSError):
-        return False
-    return out.returncode == 0 and bool(out.stdout.strip())
-
-
-# Fires the fallback WARN at most once per process so a chatty REPL doesn't
-# spam it on every turn — but it's loud the first time, never silent.
-_proxy_key_fallback_warned = False
-
-
-def _proxy_key() -> str:
-    global _proxy_key_fallback_warned
+    macOS keeps the Keychain locked for somebody who works over ssh. So an install over ssh leaves
+    the key in the file only. Empty when there is no key.
+    """
     key = os.environ.get(PROXYD_KEY_ENV, "").strip()
     if key:
         return key
-    try:
+    with contextlib.suppress(subprocess.SubprocessError, OSError):
         out = subprocess.run(
             ["security", "find-generic-password", "-s", _KEYCHAIN_SERVICE, "-w"],
             capture_output=True,
@@ -490,8 +471,26 @@ def _proxy_key() -> str:
         )
         if out.returncode == 0 and out.stdout.strip():
             return out.stdout.strip()
-    except (subprocess.SubprocessError, OSError):
-        pass
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        return (Path.home() / PROXY_KEY_FILE).read_text(encoding="utf-8").strip()
+    return ""
+
+
+def proxy_key_provisioned() -> bool:
+    """False when :func:`_proxy_key` can only give the non-secret :data:`PROXY_KEY_FALLBACK`."""
+    return bool(_found_proxy_key())
+
+
+# Fires the fallback WARN at most once per process so a chatty REPL doesn't
+# spam it on every turn — but it's loud the first time, never silent.
+_proxy_key_fallback_warned = False
+
+
+def _proxy_key() -> str:
+    global _proxy_key_fallback_warned
+    key = _found_proxy_key()
+    if key:
+        return key
     # Fail-soft but NOT silent: the proxy key is unprovisioned. Warn once so an
     # operator can see WHY the council will 401 the moment proxyd enforces auth,
     # instead of silently shipping a non-secret identifier as if it were a key.
@@ -499,7 +498,8 @@ def _proxy_key() -> str:
         _proxy_key_fallback_warned = True
         console.print(
             "[yellow]⚠ proxy key unresolved[/] — neither "
-            f"${PROXYD_KEY_ENV} nor the '{_KEYCHAIN_SERVICE}' keychain item is set. "
+            f"${PROXYD_KEY_ENV} nor the '{_KEYCHAIN_SERVICE}' keychain item is set, "
+            f"and ~/{PROXY_KEY_FILE} is not there. "
             "Using a non-secret fallback; the council will fail once proxyd "
             "enforces auth. Run [bold]sanctum self-test --only proxy[/] to confirm.",
             style="dim",

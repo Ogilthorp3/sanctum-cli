@@ -645,6 +645,12 @@ def _follow(plan: Plan) -> list[str]:
 
 def uninstall_command(*, purge: bool = False, yes: bool = False, dry_run: bool = False) -> None:
     """Remove sanctum from this machine. Preserve user data by default."""
+    if haus_cmd.is_operator_haus() and not dry_run:
+        console.print(
+            "[red]This Mac is the operator hub of a house, and other tools look after its services. "
+            "So `sanctum uninstall` changes nothing here.[/]"
+        )
+        raise typer.Exit(code=1)
     plan = _make_plan(purge=purge)
     _show(plan)
     if dry_run:

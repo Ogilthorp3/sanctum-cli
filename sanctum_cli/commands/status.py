@@ -435,6 +435,25 @@ def _render_first_run(*, json_output: bool, oneline: bool) -> None:
     console.print("  [cyan]sanctum onboard --recipe family[/]  one-shot: config + first backup")
 
 
+def _newer_parts(pulse: dict[str, Any]) -> list[str]:
+    """The parts that ``sanctum update`` would replace, from the last look at the update feed."""
+    from sanctum_cli import release_feed
+    from sanctum_cli.commands import dragon, haus_cmd
+
+    parts = []
+    suite = haus_cmd.load_rust_state()
+    installed, offered = str(suite.get("release_tag") or ""), str(pulse.get("cached_rust_tag") or "")
+    left_out = haus_cmd.refused_suite(suite).get("release_tag")  # after `sanctum haus rollback`
+    ours = installed and not haus_cmd.is_operator_haus()
+    if ours and offered != left_out and release_feed.is_newer(offered, installed):
+        parts.append(f"Rust suite {offered}")
+    installed = str(dragon.load_manifest().get("release_tag") or "")
+    offered = str(pulse.get("cached_dragon_tag") or "")
+    if installed and release_feed.is_newer(offered, installed):
+        parts.append(f"Dragon {offered}")
+    return parts
+
+
 def status_command(*, json_output: bool, oneline: bool) -> None:
     import sys
 
@@ -453,34 +472,8 @@ def status_command(*, json_output: bool, oneline: bool) -> None:
         render_table(snap)
         if sys.stdin.isatty() and sys.stdout.isatty():
             newer = hive_pulse.maybe_check_update()
-            notes: list[str] = []
-            if newer:
-                notes.append(f"CLI v{newer}")
-            from sanctum_cli.commands import haus_cmd
-
-            state = hive_pulse.load_state()
-            if not haus_cmd.is_operator_haus():
-                cached_rust = str(state.get("cached_rust_tag") or "").strip()
-                rust_state_file = Path.home() / ".sanctum" / "state" / "rust-suite.json"
-                if cached_rust and rust_state_file.is_file():
-                    try:
-                        cur_r = str(
-                            json.loads(rust_state_file.read_text(encoding="utf-8")).get("release_tag")
-                            or ""
-                        )
-                        if cur_r and cur_r != cached_rust:
-                            notes.append(f"Rust suite {cached_rust}")
-                    except (OSError, json.JSONDecodeError):
-                        pass
-            cached_dragon = str(state.get("cached_dragon_tag") or "").strip()
-            dragon_mf_path = Path.home() / ".sanctum" / "dragon" / "manifest.json"
-            if cached_dragon and dragon_mf_path.is_file():
-                try:
-                    cur_d = str(json.loads(dragon_mf_path.read_text(encoding="utf-8")).get("release_tag") or "")
-                    if cur_d and cur_d != cached_dragon:
-                        notes.append(f"Dragon {cached_dragon}")
-                except (OSError, json.JSONDecodeError):
-                    pass
+            notes = [f"CLI v{newer}"] if newer else []
+            notes += _newer_parts(hive_pulse.load_state())
             if notes:
                 console.print(
                     f"[dim]update available: {' · '.join(notes)} "

@@ -514,8 +514,35 @@ NOBODY_TO_ASK = (
 )
 
 
+def _start_lost_services() -> list[str]:
+    """Start each installed service that launchd does not have, and return their labels.
+
+    Up to 1.0.22 an install or an update could lose the brain: launchd refused the new job, and
+    nobody said so. When launchd has none of them, the user ran ``sanctum haus stop``.
+    """
+    agents_dir, domain = Path.home() / "Library" / "LaunchAgents", f"gui/{os.getuid()}"
+    installed = [label for label, _ in CORE_LAUNCHAGENTS if (agents_dir / f"{label}.plist").is_file()]
+    lost = [label for label in installed if _launchctl("print", f"{domain}/{label}") == 113]
+    if len(lost) == len(installed):
+        return []
+    return [label for label in lost if load_job(agents_dir / f"{label}.plist", label)]
+
+
+def _nothing_new(state: dict[str, Any], said: str, *, dry_run: bool) -> tuple[bool, str]:
+    """There is no newer suite to install. But the one that is here must run."""
+    back = [] if dry_run else _start_lost_services()
+    if not back:
+        return True, said
+    works, answer = _ask_suite(state)
+    said = f"{said}. Started again, because macOS had lost it: {', '.join(back)}"
+    if works:
+        return True, f"{said}. {answer[:1].upper()}{answer[1:]}"
+    return False, f"{said}. But {answer}.\n{brain.NEXT_STEPS}"
+
+
 def _restart_suite(state: dict[str, Any]) -> bool:
     """Restart the core services. False when somebody stopped one that :func:`_ask_suite` needs."""
+    _start_lost_services()
     outcome = upkeep.restart(label for label, _ in CORE_LAUNCHAGENTS)
     needed = (upkeep.PROXY, upkeep.BRAIN) if has_local_model(state) else (upkeep.PROXY,)
     return all(outcome[label] != upkeep.STOPPED for label in needed)
@@ -1634,11 +1661,12 @@ def update_rust_suite_if_needed(
         return False, f"not updated, because {exc}. You still have {cur_tag}."
     new_tag = latest["rust_tag"]
     if release_feed.is_newer(cur_tag, new_tag):
-        return True, f"already up-to-date ({cur_tag}; the update feed still names {new_tag})"
+        said = f"already up-to-date ({cur_tag}; the update feed still names {new_tag})"
+        return _nothing_new(st, said, dry_run=dry_run)
     if not release_feed.is_newer(new_tag, cur_tag) and cur_sha.lower() == latest["rust_sha256"].lower():
-        return True, f"already up-to-date ({cur_tag})"
+        return _nothing_new(st, f"already up-to-date ({cur_tag})", dry_run=dry_run)
     if not force and _is_refused(st, latest["rust_sha256"]):
-        return True, f"still {cur_tag}. {_refusal(new_tag)}"
+        return _nothing_new(st, f"still {cur_tag}. {_refusal(new_tag)}", dry_run=dry_run)
     problem = preflight.problem(
         ram_gb=detect_ram_gb(),
         download_bytes=preflight.SUITE_BYTES,

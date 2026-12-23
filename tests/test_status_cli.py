@@ -8,11 +8,38 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
+import pytest
+
 from sanctum_cli import config
-from sanctum_cli.commands import status
+from sanctum_cli.commands import dragon, haus_cmd, status
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+@pytest.mark.parametrize(
+    ("installed", "went_back_from", "offered", "expected"),
+    [
+        ("rust-v1.0.12", None, "rust-v1.0.13", ["Rust suite rust-v1.0.13"]),
+        ("rust-v1.0.12", "rust-v1.0.13", "rust-v1.0.13", []),
+        ("rust-v1.0.12", "rust-v1.0.13", "rust-v1.0.14", ["Rust suite rust-v1.0.14"]),
+        ("rust-v1.0.13", None, "rust-v1.0.12", []),
+        ("rust-v1.0.12", None, "", []),
+        ("", None, "rust-v1.0.13", []),
+    ],
+)
+def test_status_offers_only_a_suite_that_an_update_would_install(
+    installed: str, went_back_from: str | None, offered: str, expected: list[str]
+) -> None:
+    left = {"went_back_from": {"release_tag": went_back_from}} if went_back_from else {}
+    haus_cmd.save_rust_state({"release_tag": installed, **left})
+    assert status._newer_parts({"cached_rust_tag": offered}) == expected
+
+
+def test_status_offers_a_newer_dragon() -> None:
+    dragon.save_manifest({"release_tag": "dragon-3"})
+    assert status._newer_parts({"cached_dragon_tag": "dragon-4"}) == ["Dragon dragon-4"]
+    assert status._newer_parts({"cached_dragon_tag": "dragon-3"}) == []
 
 
 def test_restic_timeout_allows_cloud_remote_roundtrip() -> None:
