@@ -25,6 +25,7 @@ import secrets
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -37,6 +38,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from rich.console import Console
 from rich.panel import Panel
+from rich.prompt import Confirm, Prompt
 
 from sanctum_cli import keychain
 from sanctum_cli.errors import LocalError
@@ -75,6 +77,7 @@ KEYCHAIN_SERVICES = [
     ("b2-application-key", "sanctum"),
     ("sanctum-backup-key", "sanctum-backup"),  # restic passphrase — decrypts the backups
 ]
+BACKUP_KEY = "sanctum-backup-key"
 
 
 def _read_keychain(service: str, account: str = "sanctum") -> str | None:
@@ -260,8 +263,10 @@ def keys_backup_command(
     yes: Annotated[
         bool, typer.Option("--yes", "-y", help="Skip the confirmation prompt."),
     ] = False,
-) -> None:
-    """Export sanctum Keychain entries to an AES-256-GCM-encrypted bundle."""
+) -> list[str]:
+    """Export sanctum Keychain entries to an AES-256-GCM-encrypted bundle.
+
+    Returns the names of the entries in the bundle."""
     out = out.expanduser().absolute()
     if out.exists() or out.is_symlink():
         console.print(f"[red]refusing to overwrite[/] {out}")
@@ -333,6 +338,11 @@ def keys_backup_command(
         m_info.gid = 0
         tf.addfile(m_info, io.BytesIO(manifest_bytes))
 
+    if captured == 0:
+        console.print(
+            "[red]This Mac has no Sanctum keys in its Keychain.[/] No file was written."
+        )
+        raise typer.Exit(code=1)
     envelope = _encrypt_v2(bio.getvalue(), p1)
 
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -364,6 +374,61 @@ def keys_backup_command(
         border_style="green",
         padding=(1, 2),
     ))
+    return [entry["service"] for entry in manifest["services"]]
+
+
+def offer_a_copy(*, yes: bool) -> bool:
+    """The backup key is only in the Keychain of this Mac: help the user to save a copy elsewhere.
+
+    True only when the user says that the file and its passphrase are in a safe place. The key
+    itself is never shown. Without a terminal this prints 1 line and asks nothing."""
+    name = f"sanctum-keys-{datetime.now(UTC):%Y-%m-%d}.enc"
+    later = f"[cyan]sanctum keys backup ~/Desktop/{name}[/]"
+    only_here = f"Your backup key is only on this Mac. Save a copy somewhere else: {later}"
+    if yes or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        console.print(only_here, soft_wrap=True)
+        return False
+
+    console.print(
+        "\n  [bold]Save your backup key[/]\n"
+        "  Your backups are encrypted, and the key is only in the Keychain of this Mac.\n"
+        "  Without a copy of the key, nobody can open your backups when this Mac is lost.\n\n"
+        "  1. Choose a passphrase of 12 characters or more. Write it on paper, or put it in\n"
+        "     a password manager that you can open without this Mac.\n"
+        "  2. Sanctum locks the key in a file with this passphrase.\n"
+        "  3. Put the file on a USB stick or on another computer.\n"
+    )
+    while True:
+        answer = Prompt.ask(
+            "  Where do you want the file? (type [cyan]later[/] to skip)",
+            default=f"~/Desktop/{name}",
+        ).strip()
+        if answer.lower() == "later":
+            break
+        out = Path(answer).expanduser()
+        if out.is_dir():
+            out = out / name
+        try:
+            saved = keys_backup_command(out, yes=True)
+        except typer.Exit:
+            saved = []  # the command said why
+        except OSError as exc:
+            console.print(f"[red]Sanctum could not write the file:[/] {exc}")
+            saved = []
+        if BACKUP_KEY in saved:
+            if Confirm.ask(
+                "  Is the file outside this Mac now, and the passphrase in a safe place?",
+                default=False,
+            ):
+                return True
+            console.print(f"  [yellow]Please do it soon.[/] The file is here: {out}")
+            return False
+        if saved:
+            console.print("[red]The backup key is not in this file.[/] The Keychain did not give it.")
+        if not Confirm.ask("  Try again?", default=True):
+            break
+    console.print(f"  [yellow]![/] {only_here}", soft_wrap=True)
+    return False
 
 
 def _write_keychain(service: str, account: str, value: str) -> bool:
