@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from sanctum_cli.commands import backup_schedule, setup
+from sanctum_cli import recipes
+from sanctum_cli.commands import backup_schedule, haus_cmd, setup, tailnet
 from sanctum_cli.commands.setup_page import PAGE
 
 # ── gather_state / tier-awareness ──────────────────────────────────────────────
@@ -78,11 +79,39 @@ def test_state_haus_tier_shows_permission_panes(
     monkeypatch: pytest.MonkeyPatch, _stub_probes: None
 ) -> None:
     monkeypatch.setattr(setup, "_tier", lambda: "haus")
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
     state = setup.gather_state()
     assert state["tier"] == "haus"
     assert state["steps"]["fda"]["status"] == "ok"  # 17 >= 13
     assert state["steps"]["fda"]["anchor"] == setup._FDA_ANCHOR
     assert state["steps"]["automation"]["status"] == "unknown"  # honestly undetectable
+
+
+def test_a_normal_install_is_not_sent_to_a_script_that_it_does_not_have(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _stub_probes: None
+) -> None:
+    """`sanctum haus install` makes a hub too. The page told its user to run a script of the
+    operator's own Mac, and to apply a network policy that is not there."""
+    monkeypatch.setattr(setup, "_tier", lambda: "haus")
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: False)
+    policy = tmp_path / "acl.hujson"
+    monkeypatch.setattr(tailnet, "_acl_path", lambda: policy)
+    state = setup.gather_state()
+    assert "fda" not in state["steps"]
+    assert "automation" not in state["steps"]
+    assert state["policy"] is False
+    assert "firewalla" in state["steps"]  # the rest of a hub stays
+
+    policy.write_text("{}", encoding="utf-8")
+    assert setup.gather_state()["policy"] is True
+
+
+def test_the_list_of_recipes_starts_with_the_one_that_is_in_use(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without a choice the list showed "code", the first of the alphabet. The backup is "family"."""
+    _declare(tmp_path, monkeypatch, "hub")
+    assert setup._backup_state()["default_recipe"] == recipes.DEFAULT_NAME
 
 
 def _declare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role: str) -> None:
@@ -115,6 +144,7 @@ def test_state_fda_attention_when_under_threshold(
     monkeypatch: pytest.MonkeyPatch, _stub_probes: None
 ) -> None:
     monkeypatch.setattr(setup, "_tier", lambda: "haus")
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
     monkeypatch.setattr(setup, "_tcc_grant_count", lambda: 4)
     assert setup.gather_state()["steps"]["fda"]["status"] == "attention"
 
@@ -123,6 +153,7 @@ def test_state_fda_unknown_when_tcc_unreadable(
     monkeypatch: pytest.MonkeyPatch, _stub_probes: None
 ) -> None:
     monkeypatch.setattr(setup, "_tier", lambda: "haus")
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
     monkeypatch.setattr(setup, "_tcc_grant_count", lambda: None)  # no FDA to read TCC.db
     assert setup.gather_state()["steps"]["fda"]["status"] == "unknown"
 

@@ -168,12 +168,12 @@ def _backup_state() -> dict[str, Any]:
         retention = {}
     repo = config.instance_value("cli.cloud_backup.primary.repo")
     secondary = config.instance_value("cli.cloud_backup.secondary.repo")
-    default_recipe = config.instance_value("cli.default_recipe")
+    default_recipe = config.instance_value("cli.default_recipe") or recipes.DEFAULT_NAME
     return {
         "repo": str(repo) if repo else None,
         "secondary": str(secondary) if secondary else None,
         "recipes": sorted(known),
-        "default_recipe": str(default_recipe) if default_recipe else None,
+        "default_recipe": str(default_recipe),
         "keep_daily": int(retention.get("keep_daily", 7)),
         "keep_weekly": int(retention.get("keep_weekly", 4)),
         "keep_monthly": int(retention.get("keep_monthly", 12)),
@@ -279,7 +279,8 @@ def _ha_paired() -> bool:
 def gather_state() -> dict[str, Any]:
     """A cheap, never-raising snapshot for ``GET /state``. Heavy/network probes
     (tailnet health, self-test) are fetched on demand via ``/probe/<id>``."""
-    from sanctum_cli.commands import onboard
+    from sanctum_cli.commands import haus_cmd, onboard
+    from sanctum_cli.commands import tailnet as tn
 
     tier = _tier()
     name = _instance_name()
@@ -362,6 +363,8 @@ def gather_state() -> dict[str, Any]:
             "token_stored": _ha_token_stored(),
         }
 
+    # A normal install does not need these permissions, and has no script to grant them.
+    if tier == "haus" and haus_cmd.is_operator_haus():
         count = _tcc_grant_count()
         if count is None:
             fda = {
@@ -383,7 +386,14 @@ def gather_state() -> dict[str, Any]:
             "detail": "can't auto-detect — confirm once you've granted it",
             "anchor": _AUTOMATION_ANCHOR,
         }
-    return {"tier": tier, "binary": _sanctum_bin(), "version": _version(), "steps": steps}
+    return {
+        "tier": tier,
+        "binary": _sanctum_bin(),
+        "version": _version(),
+        # Only somebody with a policy file of their own can apply one.
+        "policy": tn._acl_path().is_file(),
+        "steps": steps,
+    }
 
 
 def _resolve_tailnet_peer() -> str | None:
@@ -1253,7 +1263,8 @@ def setup_command(
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{chosen}/"
 
-    console.print("\n[bold]Sanctum Setup[/] is open in your browser.")
+    where = "waits. Open this page in your browser:" if no_open else "is open in your browser."
+    console.print(f"\n[bold]Sanctum Setup[/] {where}")
     console.print(f"[dim]{url}   ·   press Ctrl-C here to close[/]\n")
     if not no_open:
         _open_window(url)

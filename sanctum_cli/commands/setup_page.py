@@ -74,7 +74,8 @@ PAGE = """<!doctype html>
 
   .dot { width:10px; height:10px; border-radius:50%; background:var(--unk); flex:0 0 auto; display:inline-block; }
   .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); }
-  .dot.down, .dot.todo { background: var(--down); } .dot.unk { background: var(--unk); }
+  /* A step that waits for the user is no fault: gray, not red. */
+  .dot.down { background: var(--down); } .dot.todo, .dot.unk { background: var(--unk); }
   .pill { font-size:12px; color:var(--muted); border:1px solid var(--line); border-radius:999px; padding:2px 10px; }
 
   label { display:block; font-size:13px; font-weight:600; margin: 12px 0 5px; }
@@ -174,8 +175,8 @@ function buildPanes(){
 function railDot(id){
   const s = STATE.steps || {};
   if(id==='name') return s.instance ? dotClass(s.instance.status) : 'unk';
-  if(id==='tailscale') return s.oauth ? dotClass(s.oauth.status) : 'unk';
-  if(id==='perms'){ if(STATE.tier!=='haus') return 'ok'; return s.fda ? dotClass(s.fda.status):'unk'; }
+  if(id==='tailscale') return dotClass((STATE.policy ? s.oauth : s.tailscale_installed).status);
+  if(id==='perms') return s.fda ? dotClass(s.fda.status) : 'ok';
   if(id==='backup') return s.backup ? dotClass(s.backup.status) : 'unk';
   if(id==='family') return s.family ? dotClass(s.family.status) : 'unk';
   if(id==='network') return local.netScanned ? 'ok' : 'unk';
@@ -267,14 +268,14 @@ const HTML = {
       <div class="card">
         <div class="row"><span class="dot ${dotClass(s.tailscale_installed.status)}"></span>
           <div class="grow"><h3>1 · Install Tailscale</h3><p class="sub">${esc(s.tailscale_installed.detail)}</p></div></div>
-        ${installed?'':cmd('brew install tailscale')+`<div class="row"><button class="btn sec" id="rcheck">Re-check</button></div>`}
+        ${installed?'':cmd('brew install tailscale && sudo brew services start tailscale')+`<div class="row"><button class="btn sec" id="rcheck">Re-check</button></div>`}
       </div>
 
       <div class="card">
         <h3>2 · Connect this Mac</h3>
         <p class="sub">Run this once and sign in with your Tailscale account (it opens your browser).</p>
         ${cmd('sudo tailscale up')}
-      </div>
+      </div>`+(STATE.policy ? `
 
       <div class="card">
         <div class="row"><span class="dot ${dotClass(s.oauth.status)}"></span>
@@ -295,21 +296,24 @@ const HTML = {
           <button class="btn sec" id="check">Check network</button></div>
         <div class="result" id="applyres"></div>
         <div id="tnrows" style="margin-top:12px"></div>
-      </div>`;
+      </div>` : `
+      <p class="muted">No Tailscale? Press Continue. Sanctum works without it.</p>`);
   },
 
-  perms: ()=> STATE.tier==='haus' ? HTML._permsHaus() : HTML._permsBasic(),
+  perms: ()=> STATE.steps.fda ? HTML._permsOperator() : HTML._permsBasic(),
 
   _permsBasic: ()=>`
     <h1>Permissions</h1>
-    <p class="lede">Good news — a personal install needs almost nothing from macOS.</p>
+    <p class="lede">Good news: Sanctum needs almost nothing from macOS.</p>
     <div class="card"><div class="row"><span class="dot ok"></span>
       <div class="grow"><h3>Keychain</h3><p class="sub">Sanctum stores keys in your login keychain. Nothing to do — just keep it unlocked as usual.</p></div></div></div>
+    ${(STATE.steps.backup||{}).daily_command ? `<div class="card"><h3>Documents and Desktop</h3>
+      <p class="sub">At the first daily backup, macOS asks if Python may read these folders. Click Allow.</p></div>` : ''}
     <div class="card"><h3>Deeper network self-healing <span class="pill">optional</span></h3>
       <p class="sub">If you want Sanctum to auto-repair your connection in the background, run this once (it'll ask for your password):</p>
       ${''}<div id="nhcmd"></div></div>`,
 
-  _permsHaus: ()=>{
+  _permsOperator: ()=>{
     const s=STATE.steps;
     return `<h1>Permissions</h1>
       <p class="lede">A hub needs a couple of macOS permissions. I'll show you exactly where — and check them off as you go.</p>
@@ -474,6 +478,7 @@ const WIRE = {
   },
   tailscale: ()=>{
     const rc=$('#rcheck'); if(rc) rc.onclick=(e)=>run(e.target, async ()=>{ await getState(); render(); });
+    if(!STATE.policy) return;
     $('#opents').onclick=(e)=>run(e.target, ()=>act('open','url',{url:'https://login.tailscale.com/admin/settings/oauth'}));
     $('#verify').onclick=(e)=>run(e.target, async ()=>{
       const r=await act('tailscale','creds',{client_id:$('#cid').value, client_secret:$('#csec').value});
@@ -492,7 +497,7 @@ const WIRE = {
     });
   },
   perms: ()=>{
-    if(STATE.tier==='haus'){
+    if(STATE.steps.fda){
       $('#fdaopen').onclick=(e)=>run(e.target, ()=>act('open','url',{url:STATE.steps.fda.anchor}));
       $('#fdarecheck').onclick=(e)=>run(e.target, async ()=>{ await getState(); render(); });
       $('#autoopen').onclick=(e)=>run(e.target, ()=>act('open','url',{url:STATE.steps.automation.anchor}));
