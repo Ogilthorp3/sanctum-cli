@@ -52,7 +52,15 @@ from rich.progress import (
 )
 from rich.table import Table
 
-from sanctum_cli import brain, config, hive_pulse, preflight, release_feed, release_trust
+from sanctum_cli import (
+    brain,
+    config,
+    hive_pulse,
+    model_pins,
+    preflight,
+    release_feed,
+    release_trust,
+)
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.mesh.metrics import detect_chip, detect_ram_gb
 
@@ -633,62 +641,71 @@ def ensure_hub_support_files(root: Path) -> tuple[Path, Path | None]:
     return prewarm_path, ablation_path
 
 
+class ModelFileError(RuntimeError):
+    """A model file is not the one that this version of Sanctum names."""
+
+
+def _download_pinned(
+    model: model_pins.Model,
+    file: model_pins.File,
+    out_path: Path,
+    label: str,
+    transport: httpx.BaseTransport | None,
+) -> None:
+    part = out_path.with_name(out_path.name + ".part")
+    digest, got = hashlib.sha256(), 0
+    with (
+        httpx.Client(timeout=600.0, follow_redirects=True, transport=transport) as client,
+        client.stream(
+            "GET", f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{file.name}"
+        ) as resp,
+    ):
+        resp.raise_for_status()
+        with _make_download_progress() as progress, part.open("wb") as fh:
+            task_id = progress.add_task(label, total=file.size, visible=file.size >= 1_000_000)
+            for chunk in resp.iter_bytes(chunk_size=4 * 1024 * 1024):
+                got += len(chunk)
+                if got > file.size:
+                    break
+                fh.write(chunk)
+                digest.update(chunk)
+                progress.update(task_id, advance=len(chunk))
+    if got != file.size or digest.hexdigest() != file.sha256:
+        part.unlink()
+        raise ModelFileError(
+            f"{file.name} is not the file that this version of Sanctum expects "
+            f"({model.repo} at {model.revision[:8]}). The download was thrown away. "
+            "Try again. When it happens a second time, run `sanctum bug-report`."
+        )
+    part.replace(out_path)
+
+
 def download_hf_snapshot(
     repo_id: str,
     dest_dir: Path,
     *,
     transport: httpx.BaseTransport | None = None,
 ) -> Path:
-    """Download public HuggingFace MLX model files cleanly using httpx (resumable, zero extra deps)."""
+    """Put the pinned files of a model in ``dest_dir``.
+
+    A file that is already there with the right SHA-256 is not fetched again. A download that
+    differs from its pin never gets the name of a model file: :class:`ModelFileError`.
+    """
+    model = model_pins.MODELS[repo_id]
     dest_dir.mkdir(parents=True, exist_ok=True)
-    api_url = f"https://huggingface.co/api/models/{repo_id}"
-    with httpx.Client(timeout=30.0, follow_redirects=True, transport=transport) as client:
-        r = client.get(api_url)
-        r.raise_for_status()
-        meta = r.json()
-
-    siblings = meta.get("siblings") or []
-    files = [
-        str(s.get("rfilename") or "")
-        for s in siblings
-        if isinstance(s, dict)
-        and str(s.get("rfilename") or "")
-        and not str(s.get("rfilename") or "").startswith(".")
-    ]
-    if not files:
-        msg = f"No files listed for HuggingFace repo {repo_id}"
-        raise RuntimeError(msg)
-
-    for idx, fname in enumerate(files, 1):
-        out_path = (dest_dir / fname).resolve()
-        if not str(out_path).startswith(str(dest_dir.resolve()) + os.sep):
-            msg = f"Unsafe HF filename rejected: {fname}"
-            raise ValueError(msg)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        dl_url = f"https://huggingface.co/{repo_id}/resolve/main/{fname}"
-
-        with (
-            httpx.Client(timeout=600.0, follow_redirects=True, transport=transport) as client,
-            client.stream("GET", dl_url) as resp,
-        ):
-            resp.raise_for_status()
-            expected_len = int(resp.headers.get("content-length") or "0")
-            if out_path.is_file() and expected_len > 0 and out_path.stat().st_size == expected_len:
-                continue
-            label = f"[{idx}/{len(files)}] {fname}"
-            if expected_len < 1_000_000:
-                console.print(f"  [dim]{label}[/]")
-            tmp_path = out_path.with_name(out_path.name + ".part")
-            with _make_download_progress() as progress, tmp_path.open("wb") as fh:
-                task_id = progress.add_task(
-                    label,
-                    total=expected_len if expected_len > 0 else None,
-                    visible=expected_len >= 1_000_000,
-                )
-                for chunk in resp.iter_bytes(chunk_size=4 * 1024 * 1024):
-                    fh.write(chunk)
-                    progress.update(task_id, advance=len(chunk))
-            tmp_path.replace(out_path)
+    for idx, file in enumerate(model.files, 1):
+        label = f"[{idx}/{len(model.files)}] {file.name}"
+        out_path = dest_dir / file.name
+        if out_path.is_file() and out_path.stat().st_size == file.size:
+            if file.size >= 100_000_000:
+                console.print(f"  [dim]{label}: checking the copy on this Mac[/]")
+            with out_path.open("rb") as fh:
+                if hashlib.file_digest(fh, "sha256").hexdigest() == file.sha256:
+                    continue
+            console.print(f"  [yellow]{label}: the copy on this Mac is different. New download.[/]")
+        elif file.size < 1_000_000:
+            console.print(f"  [dim]{label}[/]")
+        _download_pinned(model, file, out_path, label, transport)
     return dest_dir
 
 
@@ -1730,6 +1747,9 @@ def haus_install(
             console.print(f"  Ensuring Coder cathedral {dragon_cmd.MODEL_9B} → {coder_model_dir}…")
             try:
                 download_hf_snapshot(dragon_cmd.MODEL_9B, coder_model_dir)
+            except ModelFileError as exc:
+                console.print(f"[red]Model download failed:[/] {exc}")
+                raise typer.Exit(code=1) from exc
             except Exception as exc:
                 console.print(f"[yellow]Coder cathedral download failed (continuing with primary):[/] {exc}")
                 coder_model_dir = None

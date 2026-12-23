@@ -34,7 +34,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from sanctum_cli import brain, hive_pulse, preflight, release_feed, release_trust
+from sanctum_cli import brain, hive_pulse, model_pins, preflight, release_feed, release_trust
 from sanctum_cli.mesh.metrics import detect_ram_gb
 
 console = Console()
@@ -56,7 +56,7 @@ DEFAULT_MLX_LM_VERSION = "0.32.2"
 DEFAULT_DRAGON_PORT = 8787
 MODEL_27B = "Duckets/Arete-27B-MLX-4bit"
 MODEL_9B = "mlx-community/Qwen3.5-9B-4bit"
-MODEL_BYTES = {MODEL_27B: 16_081_486_923, MODEL_9B: 5_977_073_303}
+MODEL_BYTES = {repo: model.size for repo, model in model_pins.MODELS.items()}
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
