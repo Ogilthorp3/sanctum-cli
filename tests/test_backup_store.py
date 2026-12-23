@@ -139,8 +139,19 @@ elif cmd == "ls":
 elif cmd == "dump":
     lock_or_stop()
     sys.stdout.write(newest()["files"][rest[1]]["text"])
+elif cmd == "snapshots":
+    lock_or_stop()
+    print(json.dumps([
+        {"short_id": f"{n:08d}", "time": s["time"], "hostname": s["host"], "tags": s["tags"]}
+        for n, s in enumerate(repo["snapshots"])
+    ]))
 elif cmd == "restore":
     lock_or_stop()
+    for path, file in repo["snapshots"][int(rest[0])]["files"].items():
+        if path in opts.get("--include", [path]):
+            back = pathlib.Path(opts["--target"][0] + path)
+            back.parent.mkdir(parents=True, exist_ok=True)
+            back.write_text(file["text"])
 else:
     sys.exit(f"the stand-in does not know {cmd}")
 '''
@@ -232,14 +243,42 @@ def test_a_lock_that_a_stopped_mac_left_does_not_stop_the_backups(haus: Haus, ph
 
 
 def test_a_restore_works_while_such_a_lock_is_there(haus: Haus, tmp_path: Path) -> None:
+    (haus.docs / "other.txt").write_text("not asked for", encoding="utf-8")
+    haus.by_hand()
+    (haus.docs / "letter.txt").write_text("the last text", encoding="utf-8")
     (haus.fake / "dies-in-check").touch()
+    haus.at(MONDAY + timedelta(days=9))
     assert not haus.tick()
-    letter = str(haus.docs / "letter.txt")
-    command = ["backup", "restore", "latest", str(tmp_path / "back"), "--include", letter]
-    done = CliRunner().invoke(app, command)
-    assert "does not have" in done.output  # the stand-in brings nothing back
-    calls = (haus.fake / "calls").read_text(encoding="utf-8").splitlines()
-    assert calls[-1].endswith(f"--no-lock --include {letter}")
+    letter, back = str(haus.docs / "letter.txt"), tmp_path / "back"
+    command = ["backup", "restore", "latest", str(back), "--include", letter]
+    assert CliRunner().invoke(app, command).exit_code == 0
+    files = [p for p in back.rglob("*") if p.is_file()]
+    assert [(p.name, p.read_text(encoding="utf-8")) for p in files] == [("letter.txt", "the last text")]
+
+
+def test_latest_is_never_the_test_file_of_the_setup(haus: Haus, tmp_path: Path) -> None:
+    """On a new Mac the setup connects the old store, and leaves its test file there."""
+    empty = CliRunner().invoke(app, ["backup", "restore", "latest", str(tmp_path / "back")])
+    assert "the store has no backup yet" in empty.output
+    assert haus.tick()
+    test_file = tmp_path / "canary.txt"
+    test_file.write_text("made by the setup", encoding="utf-8")
+    haus.at(MONDAY + timedelta(days=1))
+    store = json.loads((haus.fake / "repo.json").read_text(encoding="utf-8"))
+    store["snapshots"].append(
+        {
+            "time": haus.now.isoformat(),
+            "host": "New-Mac.local",
+            "tags": ["canary"],
+            "paths": [str(test_file)],
+            "files": {str(test_file): {"text": "made by the setup"}},
+        }
+    )
+    (haus.fake / "repo.json").write_text(json.dumps(store), encoding="utf-8")
+    done = CliRunner().invoke(app, ["backup", "restore", "latest", str(tmp_path / "back")])
+    assert done.exit_code == 0
+    assert "from Test-Mac.local" in done.output
+    assert (tmp_path / f"back{haus.docs}" / "letter.txt").read_text(encoding="utf-8") == "dear all"
 
 
 def test_backups_made_by_hand_stay_for_good(haus: Haus) -> None:

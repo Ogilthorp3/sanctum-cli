@@ -16,6 +16,7 @@ import shutil
 import socket
 import subprocess
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -286,7 +287,7 @@ def _missing_files(errors: list[str], *, dry_run: bool) -> IncompleteBackupError
     away = [e for e in left if "resource deadlock avoided" in e]
     if denied:
         msg = f"{begin} {_files(denied)}, because macOS did not let it read them"
-        fix = "Open System Settings > Privacy & Security > Files and Folders, and allow the folder"
+        fix = "Open System Settings > Privacy & Security > Files & Folders, and allow the folder"
     elif away and len(away) == len(left):
         msg = f"{begin} {_files(away)}, because they are in iCloud and not on this Mac"
         fix = "Finder > right click on the folder > Keep Downloaded"
@@ -501,8 +502,17 @@ class _Snap:
     repo_label: str
     snap_id: str
     time: str
+    host: str
     paths: list[str]
     tags: list[str]
+
+    @property
+    def when(self) -> str:
+        """The time on the clock of this Mac."""
+        try:
+            return f"{datetime.fromisoformat(self.time).astimezone():%Y-%m-%d %H:%M}"
+        except ValueError:
+            return self.time
 
 
 def _restic_snapshots(repo: _Repo, env: dict[str, str]) -> list[_Snap]:
@@ -530,6 +540,7 @@ def _restic_snapshots(repo: _Repo, env: dict[str, str]) -> list[_Snap]:
             repo_label=repo.label,
             snap_id=s.get("short_id", s.get("id", "?"))[:8],
             time=s.get("time", "?"),
+            host=s.get("hostname", "?"),
             paths=s.get("paths", []) or [],
             tags=s.get("tags", []) or [],
         )
@@ -565,6 +576,7 @@ def backup_snapshots(
                         "repo": s.repo_label,
                         "id": s.snap_id,
                         "time": s.time,
+                        "host": s.host,
                         "paths": s.paths,
                         "tags": s.tags,
                     }
@@ -582,9 +594,10 @@ def backup_snapshots(
     t.add_column("repo")
     t.add_column("id")
     t.add_column("time")
+    t.add_column("Mac")
     t.add_column("tags")
     for s in snaps:
-        t.add_row(s.repo_label, s.snap_id, s.time, ", ".join(s.tags))
+        t.add_row(s.repo_label, s.snap_id, s.when, s.host, ", ".join(s.tags))
     console.print(t)
 
 
@@ -625,8 +638,19 @@ def backup_verify(
 # ─── restore ────────────────────────────────────────────────────────
 
 
+def _newest(repo: _Repo, env: dict[str, str]) -> _Snap:
+    """The newest backup. The setup leaves a test file in the store, which is not one."""
+    found = [s for s in _restic_snapshots(repo, env) if "canary" not in s.tags]
+    if not found:
+        msg = "the store has no backup yet"
+        raise LocalError(msg, fix="sanctum backup run --recipe family")
+    return max(found, key=lambda s: datetime.fromisoformat(s.time))
+
+
 def backup_restore(
-    snapshot: Annotated[str, typer.Argument(help="Snapshot id (short or full).")],
+    snapshot: Annotated[
+        str, typer.Argument(help="Id of the backup (short or full), or latest for the newest one.")
+    ],
     target: Annotated[Path, typer.Argument(help="Directory to restore into.")],
     repo: Annotated[
         str,
@@ -645,6 +669,10 @@ def backup_restore(
     repos = _resolve_repos(cfg, repo)  # type: ignore[arg-type]
     repo_path = repos[0].path
     env = _restic_env(cfg, repos[0])
+    if snapshot == "latest":
+        newest = _newest(repos[0], env)
+        snapshot = newest.snap_id
+        console.print(f"The newest backup is {snapshot}, of {newest.when}, from {newest.host}.")
 
     target.mkdir(parents=True, exist_ok=True)
     wanted = [str(Path(path).expanduser().absolute()) for path in include or ()]

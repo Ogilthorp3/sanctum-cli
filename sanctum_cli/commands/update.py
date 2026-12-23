@@ -177,8 +177,8 @@ def _update_parts(*, dry_run: bool, skip_self_test: bool, cli_only: bool) -> Non
         ))
     elif extra_failed:
         console.print(Panel(
-            "[bold red]Update not complete.[/] The self-test passed, but 1 part was not updated. "
-            "Read the red line above, then run [bold]sanctum update[/] again.",
+            "[bold red]Update not complete.[/] The self-test passed, but not every part was updated. "
+            "Read the red lines above, then run [bold]sanctum update[/] again.",
             border_style="red",
         ))
     else:

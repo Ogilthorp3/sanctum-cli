@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 from rich.console import Console
 
-from sanctum_cli import config, recipes
+from sanctum_cli import config, recipes, upkeep
 from sanctum_cli.commands import backup as backup_cmd
 from sanctum_cli.errors import LocalError, SanctumError, UserError
 
@@ -44,7 +44,6 @@ console = Console()
 
 LABEL = "haus.sanctum.daily-backup"
 DEFAULT_AT = "02:00"
-DEFAULT_RECIPE = "family"
 PROOF_EVERY = timedelta(days=7)
 # A backup or a proof that is this old is a problem, also when the reason goes away by itself.
 TOO_OLD = timedelta(hours=48)
@@ -58,7 +57,7 @@ PERMISSION_TIMEOUT_S = 120
 RUN_TIMEOUT_S = 12 * 60 * 60
 FIRST_RUN_TIMEOUT_S = 15 * 60
 PERMISSION_FIX = (
-    "Open System Settings > Privacy & Security > Files and Folders, and allow the folder for "
+    "Open System Settings > Privacy & Security > Files & Folders, and allow the folder for "
     "Python. macOS can ask again after an update of Homebrew."
 )
 
@@ -420,6 +419,8 @@ def _tick(*, recipe: str, at: str, keep_all: bool) -> bool:
             return True
         state.last_try = now.isoformat()
         save_state(state)
+        with contextlib.suppress(OSError):
+            upkeep.cut_if_large(log_path())  # 1 line for each file that it cannot read
         _say(f"the daily backup starts (recipe {recipe})")
         state.problem, state.needs_you = "", False
         try:
@@ -628,7 +629,7 @@ def _planned(
         msg = f"the daily backup is on for the recipe {before.recipe}, and a Mac has only one"
         raise UserError(msg, fix=f"sanctum backup schedule --off, then: {on_command(recipe)}")
     if before is None:
-        before = Schedule(cfg.cli.default_recipe or DEFAULT_RECIPE, DEFAULT_AT, keep_all=False)
+        before = Schedule(recipes.default_name(cfg.cli), DEFAULT_AT, keep_all=False)
     return Schedule(
         recipe=recipe or before.recipe,
         at=at or before.at,

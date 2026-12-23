@@ -952,6 +952,9 @@ def backup_schedule_top(
         if on and off:
             msg = "--on and --off cannot be used together"
             raise UserError(msg)
+        if not on and (recipe or at or keep_all is not None):
+            msg = "--recipe, --at and --keep-all change the daily backup only together with --on"
+            raise UserError(msg)
         if on:
             backup_schedule.switch_on(recipe=recipe, at=at, keep_all=keep_all)
         elif off:

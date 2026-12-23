@@ -37,7 +37,7 @@ LOG_MAP: dict[str, list[str | Path]] = {
     "ram-sentinel":     ["ram-sentinel.log"],
     "launchd-health":   ["launchd-health.log"],
     "signal":           ["signal-health.log", "yoda-signal.log"],
-    "backup":           ["backup.log"],
+    "backup":           ["daily-backup.log", "backup.log"],
     "self-test":        ["self-test.log"],
     "log-rotate":       ["log-rotate.log"],
     "memory-vault":     ["memory-vault.log"],

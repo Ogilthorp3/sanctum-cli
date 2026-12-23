@@ -16,8 +16,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from typer.testing import CliRunner
 
+from sanctum_cli import upkeep
 from sanctum_cli.cli import app
-from sanctum_cli.commands import backup, onboard, self_test
+from sanctum_cli.commands import backup, logs, onboard, self_test
 from sanctum_cli.commands import backup_schedule as daily
 from sanctum_cli.commands.onboard import _offer_daily_backup as offer_daily_backup
 from sanctum_cli.errors import LocalError, UserError
@@ -288,7 +289,7 @@ def test_a_folder_that_macos_locks_stops_the_run(haus: Haus) -> None:
     assert haus.calls() == []
     state = daily.load_state()
     assert f"does not let the backup read {haus.docs}" in state.problem
-    assert "Files and Folders" in state.problem
+    assert "Files & Folders" in state.problem
     assert haus.told == [state.problem]
 
 
@@ -376,6 +377,29 @@ def test_a_problem_that_can_go_away_is_told_after_two_days_and_once_a_day(haus: 
     haus.at(NOON + timedelta(hours=73))
     assert not haus.tick()
     assert len(haus.told) == 2
+
+
+def test_the_log_stays_small_and_a_user_can_open_it(
+    haus: Haus, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = daily.log_path()
+    assert log.name in logs.LOG_MAP["backup"]
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("a file that it cannot read\n" * 3, encoding="utf-8")
+    assert haus.tick()
+    assert log.stat().st_size > 0
+    monkeypatch.setattr(upkeep, "LOG_BYTES", 40)
+    haus.at(NOON + timedelta(days=1))
+    assert haus.tick()
+    assert log.stat().st_size == 0
+    assert log.with_name("daily-backup.log.1").stat().st_size == 40
+
+
+@pytest.mark.parametrize("option", [["--at", "21:30"], ["--recipe", "code"], ["--no-keep-all"]])
+def test_an_option_that_would_do_nothing_is_refused(haus: Haus, option: list[str]) -> None:
+    done = CliRunner().invoke(app, ["backup", "schedule", *option])
+    assert done.exit_code == 1
+    assert "only together with --on" in done.output
 
 
 def test_an_unexpected_error_leaves_a_trace(haus: Haus, monkeypatch: pytest.MonkeyPatch) -> None:

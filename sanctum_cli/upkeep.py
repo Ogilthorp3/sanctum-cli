@@ -459,14 +459,19 @@ def _cut(path: Path, size: int) -> None:
         os.ftruncate(log.fileno(), 0)
 
 
+def cut_if_large(path: Path) -> None:
+    """Cut this log when it is over 10 MB."""
+    info = path.lstat()
+    if stat.S_ISREG(info.st_mode) and info.st_size > LOG_BYTES:
+        _cut(path, info.st_size)
+
+
 def _care_for_logs(root: Path, now: dt.datetime) -> str:
     """Cut each log over 10 MB, and remove the logs that the proxy made more than 30 days ago."""
     failed = []
     for path in sorted((root / "logs").glob("*.log")):
         try:
-            info = path.lstat()
-            if stat.S_ISREG(info.st_mode) and info.st_size > LOG_BYTES:
-                _cut(path, info.st_size)
+            cut_if_large(path)
         except OSError as exc:
             failed.append(f"{path.name} ({exc.strerror})")
     # The proxy also writes 1 file of its own each day, and it never removes one.
