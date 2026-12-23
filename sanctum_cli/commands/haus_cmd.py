@@ -1784,7 +1784,7 @@ def update_rust_suite_if_needed(
     if not force and _is_refused(st, latest["rust_sha256"]):
         return _nothing_new(st, f"still {cur_tag}. {_refusal(new_tag)}", dry_run=dry_run)
     problem = preflight.problem(
-        ram_gb=detect_ram_gb(),
+        ram_gb=detect_ram_gb() if has_local_model(st) else 0,  # only the brain needs the memory
         download_bytes=preflight.SUITE_BYTES,
         folder=sanctum_root() / "bin",
         suite=new_tag,
@@ -1919,7 +1919,7 @@ def haus_install(
                 dragon_cmd.MODEL_BYTES[dragon_cmd.MODEL_9B], coder_model_dir
             )
     problem = preflight.problem(
-        ram_gb=ram_gb,
+        ram_gb=0 if skip_model else ram_gb,  # only the brain needs the memory
         download_bytes=suite_bytes + model_bytes,
         margin_bytes=preflight.MODEL_MARGIN_BYTES if model_bytes else 0,
         folder=model_dir,

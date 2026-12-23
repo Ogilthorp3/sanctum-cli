@@ -18,7 +18,7 @@ from typer.testing import CliRunner
 
 from sanctum_cli import apple_dev
 from sanctum_cli.cli import app
-from sanctum_cli.errors import ProviderError, UserError
+from sanctum_cli.errors import LocalError, ProviderError, UserError
 
 runner = CliRunner()
 
@@ -534,3 +534,26 @@ def test_certs_status_and_frictionless_renew_flow(
     # Verify zero-shred left zero key/CSR/cer files on disk
     csr_dir = tmp_path / ".sanctum" / "private-state" / "apple-csr"
     assert list(csr_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("full_name", "expected"), [("Zoé Example,,,", "Zoe Example"), ("", "zoe")]
+)
+def test_the_certificate_request_names_the_user_of_this_mac(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, full_name: str, expected: str
+) -> None:
+    """Each request carried the name of the author."""
+    asked: list[str] = []
+    me = apple_dev.pwd.struct_passwd(("zoe", "*", 501, 20, full_name, "/Users/zoe", "/bin/zsh"))
+    monkeypatch.setattr(apple_dev.pwd, "getpwuid", lambda _uid: me)
+
+    def openssl(cmd: list[str], **_kw: Any) -> None:
+        asked.extend(cmd)
+        raise LocalError("stop here")
+
+    monkeypatch.setattr(apple_dev.subprocess, "run", openssl)
+    with pytest.raises(LocalError):
+        apple_dev.generate_signing_csr(
+            tmp_path / "csr", email="zoe@example.com", common_name=apple_dev._name_of_this_user()
+        )
+    assert f"/CN={expected}" in " ".join(asked)

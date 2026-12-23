@@ -113,7 +113,7 @@ def test_collect_probes_primary_and_secondary_preserving_order(full_instance_yam
     kc.assert_called_once_with(account="sanctum-backup", service="sanctum-backup-key")
     repos = [b.repo for b in snap["backups"]]
     assert repos == [
-        "/Volumes/T9/sanctum-restic",
+        "/Volumes/MyDisk/sanctum-restic",
         "rclone:gdrive-sanctum:sanctum-restic",
     ]
 

@@ -84,8 +84,8 @@ def read_hands_token(token_path: Path | None = None) -> str:
         st = os.lstat(path)
     except OSError as exc:
         raise LocalError(
-            f"Sanctum Hands token not found at {path}.",
-            fix="Install Sanctum Hands via scripts/install-hands.sh to provision a 0600 token.",
+            "this command needs the Sanctum Hands program, which is not in the download yet",
+            fix=f"with your own copy of it, put its token at {path} (rights 0600)",
         ) from exc
 
     if not stat.S_ISREG(st.st_mode):
@@ -120,8 +120,8 @@ def _uds_request(
     sock = socket_path or default_socket_path()
     if not sock.exists():
         raise NetworkError(
-            f"Sanctum Hands socket not found at {sock}.",
-            fix="Start the haus.sanctum.hands LaunchAgent or install Sanctum Hands first.",
+            f"Sanctum Hands does not run: there is no socket at {sock}",
+            fix="start it: launchctl kickstart gui/$(id -u)/haus.sanctum.hands",
         )
 
     headers: dict[str, str] = {"Accept": "application/json"}

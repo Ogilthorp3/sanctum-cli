@@ -15,12 +15,14 @@ import hashlib
 import json
 import os
 import plistlib
+import pwd
 import re
 import shutil
 import stat
 import subprocess
 import tempfile
 import time
+import unicodedata
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -1190,6 +1192,12 @@ def zero_shred_file(path: Path | None) -> None:
         path.unlink()
 
 
+def _name_of_this_user() -> str:
+    """The full name of the macOS user, or the login name when there is none."""
+    me = pwd.getpwuid(os.getuid())
+    return me.pw_gecos.split(",")[0].strip() or me.pw_name
+
+
 def generate_signing_csr(
     work_dir: Path,
     *,
@@ -1201,7 +1209,8 @@ def generate_signing_csr(
     clean_email = email.strip()
     if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", clean_email):
         raise UserError(f"Invalid email address for CSR: {email!r}")
-    safe_cn = re.sub(r"[^A-Za-z0-9 ._-]", "", common_name).strip() or "Sanctum Signing"
+    plain = unicodedata.normalize("NFKD", common_name)  # "é" becomes "e" and an accent
+    safe_cn = re.sub(r"[^A-Za-z0-9 ._-]", "", plain).strip() or "Sanctum Signing"
     safe_label = re.sub(r"[^a-z0-9-]", "", label.lower()) or "signing"
 
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -1653,7 +1662,7 @@ def renew_apple_signing_certificates(
     team_id: str | None = None,
     min_days: int = 90,
     email: str | None = None,
-    common_name: str = "Bertrand Nepveu",
+    common_name: str | None = None,
     persist_browser: bool = True,
     retire_expiring: bool = True,
     login_timeout_s: int = 300,
@@ -1664,6 +1673,7 @@ def renew_apple_signing_certificates(
     resolved_team = before["team_id"]
     accounts = list_xcode_accounts()
     resolved_email = email or (accounts[0] if accounts else "sanctum@example.com")
+    common_name = common_name or _name_of_this_user()
     asc_cfg, _ = load_asc_config()
 
     work_dir = Path.home() / ".sanctum" / "private-state" / "apple-csr"

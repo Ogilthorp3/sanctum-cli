@@ -170,7 +170,7 @@ def test_persist_writes_secondary_slot(tmp_path: Path) -> None:
     target.write_text(
         "instance:\n  name: T\n  slug: t\n"
         "cli:\n  cloud_backup:\n    primary:\n      kind: restic\n"
-        "      repo: /Volumes/T9/sanctum-restic\n"
+        "      repo: /Volumes/MyDisk/sanctum-restic\n"
         "      keychain: { service: sanctum-backup-key, account: sanctum-backup }\n",
         encoding="utf-8",
     )
@@ -186,7 +186,7 @@ def test_persist_writes_secondary_slot(tmp_path: Path) -> None:
 
     parsed = _yaml.safe_load(target.read_text())
     # primary preserved, secondary added
-    assert parsed["cli"]["cloud_backup"]["primary"]["repo"] == "/Volumes/T9/sanctum-restic"
+    assert parsed["cli"]["cloud_backup"]["primary"]["repo"] == "/Volumes/MyDisk/sanctum-restic"
     assert parsed["cli"]["cloud_backup"]["secondary"]["repo"] == repo
 
 

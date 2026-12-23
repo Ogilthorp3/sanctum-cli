@@ -364,7 +364,7 @@ cli:
   cloud_backup:
     primary:
       kind: restic
-      repo: /Volumes/T9/sanctum-restic
+      repo: /Volumes/MyDisk/sanctum-restic
       keychain:
         service: sanctum-backup-key
         account: sanctum-backup

@@ -49,7 +49,7 @@ import pynetgear.const as c  # noqa: E402 - after importorskip on purpose
 
 # A deliberately hostile param value: a literal '%' (data, not a percent-escape we
 # want preserved), a space, AND a non-ASCII char (CLAUDE.md: never test the
-# boundary with "Deals/Calder"). If the provider pre-encoded, the '%' would
+# boundary with "Deals/Example"). If the provider pre-encoded, the '%' would
 # round-trip wrong as '%25' and silently write the wrong value.
 HOSTILE_VALUE = "on %20 café 50%"
 

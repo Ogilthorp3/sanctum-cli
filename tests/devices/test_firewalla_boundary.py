@@ -44,7 +44,7 @@ from sanctum_cli.devices import firewalla as fw
 
 # A deliberately hostile policy id: a literal '%41' (NOT a percent-escape we want
 # preserved — it is data), a space, and a non-ASCII char (CLAUDE.md: never test
-# the boundary with "Deals/Calder"). The id is embedded in a bridge path so the
+# the boundary with "Deals/Example"). The id is embedded in a bridge path so the
 # slashes around it must stay literal while the id's bytes are encoded.
 HOSTILE_PATH = "/policy/abc%41 café/pause"
 

@@ -23,7 +23,7 @@ def test_load_full(full_instance_yaml: Path) -> None:
     cfg = config.load(full_instance_yaml)
     assert cfg.cli.cloud_backup is not None
     assert cfg.cli.cloud_backup.primary is not None
-    assert cfg.cli.cloud_backup.primary.repo == "/Volumes/T9/sanctum-restic"
+    assert cfg.cli.cloud_backup.primary.repo == "/Volumes/MyDisk/sanctum-restic"
     assert len(cfg.cli.routing.rules) == 2
     assert cfg.cli.routing.rules[0].then == "gemini"
 

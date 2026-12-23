@@ -39,7 +39,7 @@ def test_backup_snapshots_lists_from_both_repos(
     def _run(cmd, **_kwargs):  # type: ignore[no-untyped-def]
         calls.append(cmd)
         if "snapshots" in cmd:
-            return _completed(stdout=snaps_primary if "T9" in cmd[2] else snaps_secondary)
+            return _completed(stdout=snaps_primary if "MyDisk" in cmd[2] else snaps_secondary)
         return _completed()
 
     with (

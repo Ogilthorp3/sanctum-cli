@@ -121,6 +121,19 @@ def test_the_variable_skips_the_check(mac: Any, monkeypatch: pytest.MonkeyPatch)
     assert _install()[0]
 
 
+def test_without_a_model_the_memory_does_not_matter(mac: Any) -> None:
+    mac(ram_gb=8)
+    assert not _install()[0]
+    assert _install("--skip-model")[0]
+    haus_cmd.save_rust_state({"release_tag": "rust-v1.0.12", "tar_sha256": "old"})
+    ok, said = haus_cmd.update_rust_suite_if_needed(dry_run=True, transport=_feed("rust-v99.0.0"))
+    assert ok, said
+    _with_a_model(release_tag="rust-v1.0.12", tar_sha256="old")
+    ok, said = haus_cmd.update_rust_suite_if_needed(dry_run=True, transport=_feed("rust-v99.0.0"))
+    assert not ok
+    assert "needs 16 GB of memory, and this Mac has 8 GB" in said
+
+
 def test_a_dry_run_tells_it_too(mac: Any) -> None:
     mac(macos="26.0")
     went_on, text = _install("--dry-run")
@@ -158,8 +171,16 @@ def test_the_feed_can_change_the_oldest_macos(
         assert "You still have rust-v1.0.0." in message
 
 
+def _with_a_model(**state: str) -> None:
+    """The Mac has a Rust suite and the files of a model."""
+    folder = Path.home() / "models" / "mlx" / "a-model"
+    folder.mkdir(parents=True)
+    (folder / "model.safetensors").touch()
+    haus_cmd.save_rust_state({**state, "model_dir": str(folder)})
+
+
 def test_an_update_stops_before_the_download(mac: Any) -> None:
-    haus_cmd.save_rust_state({"release_tag": "rust-v1.0.0", "tar_sha256": "old"})
+    _with_a_model(release_tag="rust-v1.0.0", tar_sha256="old")
     for wrong in ({"macos": "26.0"}, {"ram_gb": 8}, {"free_gb": 1}):
         mac(**wrong)
         ok, message = haus_cmd.update_rust_suite_if_needed(transport=_feed("rust-v99.0.0"))

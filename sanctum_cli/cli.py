@@ -1389,7 +1389,7 @@ def bridge_manifest_top(
 
 @bridge_app.command("folder", help="Look up a SharePoint folder by tenant-relative path.")
 def bridge_folder_top(
-    path: Annotated[str, typer.Argument(help="e.g. Deals/Calder/Memos")],
+    path: Annotated[str, typer.Argument(help="e.g. Deals/Example/Memos")],
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     try:
@@ -1401,7 +1401,7 @@ def bridge_folder_top(
 
 @bridge_app.command("children", help="List the children of a SharePoint folder (read).")
 def bridge_children_top(
-    path: Annotated[str, typer.Argument(help="e.g. Deals/Calder/Memos")],
+    path: Annotated[str, typer.Argument(help="e.g. Deals/Example/Memos")],
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     try:
@@ -1416,7 +1416,7 @@ def bridge_children_top(
 )
 def bridge_download_top(
     path: Annotated[
-        str, typer.Argument(help="Tenant-relative file path, e.g. Deals/Calder/memo.docx")
+        str, typer.Argument(help="Tenant-relative file path, e.g. Deals/Example/memo.docx")
     ],
     out: Annotated[
         Path | None,
@@ -1460,7 +1460,7 @@ def bridge_doctor_top(
 @bridge_app.command("upload", help="Upload a file to a SharePoint folder via the bridge.")
 def bridge_upload_top(
     file: Annotated[Path, typer.Argument(exists=True, dir_okay=False, readable=True)],
-    folder: Annotated[str, typer.Argument(help="Tenant-relative path, e.g. Deals/Calder/Memos")],
+    folder: Annotated[str, typer.Argument(help="Tenant-relative path, e.g. Deals/Example/Memos")],
     if_exists: Annotated[
         str,
         typer.Option(
@@ -1504,7 +1504,7 @@ def bridge_upload_top(
 def bridge_rename_top(
     path: Annotated[
         str,
-        typer.Argument(help="Tenant-relative item path, e.g. Deals/Calder/Memos/draft.docx"),
+        typer.Argument(help="Tenant-relative item path, e.g. Deals/Example/Memos/draft.docx"),
     ],
     new_name: Annotated[
         str,
@@ -1521,7 +1521,7 @@ def bridge_rename_top(
 
 @bridge_app.command("search", help="Search SharePoint for items matching a query (read).")
 def bridge_search_top(
-    query: Annotated[str, typer.Argument(help="Free-text query, e.g. Calder")],
+    query: Annotated[str, typer.Argument(help="Free-text query, e.g. Example")],
     folder: Annotated[
         str | None,
         typer.Option("--folder", help="Scope the search to this tenant-relative folder."),
@@ -1543,11 +1543,11 @@ def bridge_search_top(
 def bridge_move_top(
     path: Annotated[
         str,
-        typer.Argument(help="Source item path, e.g. Deals/Calder/Memos/draft.docx"),
+        typer.Argument(help="Source item path, e.g. Deals/Example/Memos/draft.docx"),
     ],
     dest_folder: Annotated[
         str,
-        typer.Argument(help="Destination folder, e.g. Deals/Calder/Final"),
+        typer.Argument(help="Destination folder, e.g. Deals/Example/Final"),
     ],
     new_name: Annotated[
         str | None,
@@ -1568,7 +1568,7 @@ def bridge_move_top(
 def bridge_delete_top(
     path: Annotated[
         str,
-        typer.Argument(help="Tenant-relative item path, e.g. Deals/Calder/Memos/obsolete.docx"),
+        typer.Argument(help="Tenant-relative item path, e.g. Deals/Example/Memos/obsolete.docx"),
     ],
     yes: Annotated[
         bool,
