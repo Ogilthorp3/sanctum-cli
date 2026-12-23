@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
+import typer
 import yaml
 
 from sanctum_cli.commands import gtm_cmd, haus_cmd
@@ -176,6 +177,8 @@ class _Launchd:
             self.loaded = self.ending > 0
         if verb == "print":
             return 0 if there else 113
+        if verb == "kickstart":
+            return 0 if there and not self.ending else 37 if there else 113
         if there or not self.willing:
             return 5
         self.loaded, self.ending = True, 0
@@ -212,6 +215,56 @@ def test_a_job_that_launchd_does_not_want_is_a_refusal_without_a_wait(
     launchd.willing = False
     assert haus_cmd.load_job(Path("x.plist"), LABEL) is False
     assert launchd.clock == 0
+
+
+def _core(monkeypatch: pytest.MonkeyPatch, home: Path, *installed: str) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    agents = home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    for label in installed:
+        (agents / f"{label}.plist").touch()
+
+
+def test_stop_and_then_start_brings_a_slow_service_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _core(monkeypatch, tmp_path, LABEL)
+    launchd = _Launchd(monkeypatch, ending=9)
+    haus_cmd.haus_stop()
+    haus_cmd.haus_start()
+    assert launchd.loaded
+    assert "Started/reloaded 1 Sanctum Rust services" in capsys.readouterr().out
+
+
+def test_start_restarts_a_running_service_in_its_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _core(monkeypatch, tmp_path, LABEL)
+    launchd = _Launchd(monkeypatch)
+    haus_cmd.haus_start()
+    assert launchd.calls == ["kickstart"]
+
+
+def test_start_names_the_services_that_did_not_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _core(monkeypatch, tmp_path, LABEL, "haus.sanctum.mlx")
+    monkeypatch.setattr(haus_cmd, "start_job", lambda plist, label: label != "haus.sanctum.mlx")
+    with pytest.raises(typer.Exit) as stopped:
+        haus_cmd.haus_start()
+    assert stopped.value.exit_code == 1
+    said = " ".join(capsys.readouterr().out.split())
+    assert "Started/reloaded 1 Sanctum Rust services" in said
+    assert "macOS did not start 1 service(s): haus.sanctum.mlx." in said
+
+
+def test_stop_counts_a_service_that_is_still_ending(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    codes = iter([0, 36])
+    monkeypatch.setattr(haus_cmd, "_launchctl", lambda *args: next(codes, 3))
+    haus_cmd.haus_stop()
+    assert "Stopped 2 Sanctum Rust services" in capsys.readouterr().out
 
 
 def _spec(program: Path, **env: str) -> dict[str, Any]:

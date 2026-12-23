@@ -1199,6 +1199,11 @@ def _launchctl(*args: str) -> int:
     return subprocess.run(["launchctl", *args], capture_output=True, check=False).returncode
 
 
+def start_job(plist_path: Path, label: str) -> bool:
+    """Start a job again in its place, or load it when launchd does not have it (any more)."""
+    return _launchctl("kickstart", "-k", f"gui/{os.getuid()}/{label}") == 0 or load_job(plist_path, label)
+
+
 def load_job(plist_path: Path, label: str) -> bool:
     """Give launchd this job in place of the old one with its label. False when it refuses.
 
@@ -2048,16 +2053,13 @@ def haus_update(
 
 @app.command("start", help="Start/kickstart all installed Sanctum Rust LaunchAgents.")
 def haus_start() -> None:
-    uid = os.getuid()
     agents_dir = Path.home() / "Library" / "LaunchAgents"
-    started = 0
-    for label, _ in CORE_LAUNCHAGENTS:
-        plist = agents_dir / f"{label}.plist"
-        if plist.is_file():
-            subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist)], capture_output=True, check=False)
-            subprocess.run(["launchctl", "kickstart", "-k", f"gui/{uid}/{label}"], capture_output=True, check=False)
-            started += 1
-    console.print(f"[green]✓[/] Started/reloaded {started} Sanctum Rust services.")
+    installed = [label for label, _ in CORE_LAUNCHAGENTS if (agents_dir / f"{label}.plist").is_file()]
+    refused = [label for label in installed if not start_job(agents_dir / f"{label}.plist", label)]
+    console.print(f"[green]✓[/] Started/reloaded {len(installed) - len(refused)} Sanctum Rust services.")
+    if refused:
+        console.print(f"[red]✗[/] macOS did not start {len(refused)} service(s): {', '.join(refused)}.")
+        raise typer.Exit(code=1)
 
 
 @app.command(
@@ -2169,10 +2171,7 @@ def haus_heartbeat() -> None:
 
 @app.command("stop", help="Stop all installed Sanctum Rust LaunchAgents.")
 def haus_stop() -> None:
-    uid = os.getuid()
-    stopped = 0
-    for label, _ in CORE_LAUNCHAGENTS:
-        r = subprocess.run(["launchctl", "bootout", f"gui/{uid}/{label}"], capture_output=True, check=False)
-        if r.returncode == 0:
-            stopped += 1
-    console.print(f"[green]✓[/] Stopped {stopped} Sanctum Rust services.")
+    domain = f"gui/{os.getuid()}"
+    codes = [_launchctl("bootout", f"{domain}/{label}") for label, _ in CORE_LAUNCHAGENTS]
+    # 36 means that the job is still ending, so it stops too.
+    console.print(f"[green]✓[/] Stopped {sum(code in (0, 36) for code in codes)} Sanctum Rust services.")
