@@ -175,6 +175,8 @@ def _next_step(provider: ProviderName, problem: str, cfg: config.CliConfig) -> s
         return "run `sanctum doctor` to probe provider health"
     if not _goes_through_the_proxy(provider, cfg):
         return f"check that the server at {cfg.providers.mlx_local.endpoint} runs"
+    if haus_cmd.has_daily_upkeep() and not haus_cmd.is_rust_suite_installed():
+        return "`sanctum haus install` brings the local brain back"  # it was here once
     if haus_cmd.is_rust_suite_installed() and not haus_cmd.has_local_model(haus_cmd.load_rust_state()):
         return "there is no model on this Mac yet, and `sanctum haus install` downloads it"
     if "CERTIFICATE_VERIFY_FAILED" not in problem:

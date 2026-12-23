@@ -194,6 +194,23 @@ def test_a_question_does_not_wait_for_a_proxy_that_nobody_started(
     assert "sanctum haus start" in res.output
 
 
+@pytest.mark.parametrize("own_engine", [False, True])
+def test_chat_after_an_uninstall_names_the_way_back(
+    monkeypatch: pytest.MonkeyPatch, own_engine: bool
+) -> None:
+    """``sanctum uninstall`` keeps the settings and the certificates, so chat still looks for the
+    local brain. There is nothing to start any more. An operator hub never had a suite of the CLI."""
+    haus_cmd.ensure_hub_instance_yaml(Path.home() / ".sanctum" / "instance.yaml")
+    haus_cmd.mint_local_pki(Path.home() / ".sanctum" / "certs")
+    monkeypatch.setattr(proxyd, "DEFAULT_URL", "https://127.0.0.1:9")  # nobody listens there
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: own_engine)
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    text = " ".join(res.output.split())
+    assert ("`sanctum haus install` brings the local brain back" in text) is not own_engine
+    assert ("sanctum haus start" in text) is own_engine
+
+
 @pytest.mark.parametrize("on_a_screen", [True, False])
 def test_a_slow_first_word_is_explained_on_the_screen(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], on_a_screen: bool
