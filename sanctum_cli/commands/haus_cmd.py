@@ -1385,11 +1385,12 @@ def _force_flow_ha_env() -> dict[str, str]:
     return env
 
 
-def refresh_force_flow_agent() -> bool:
+def refresh_force_flow_agent(*, only_if_new: bool = False) -> bool:
     """Give the job of Force Flow the pairing of now. True when it runs again with it.
 
     False where this CLI does not own the job (no suite, an operator hub, a satellite with its
-    own lane), and where the job does not run: then only its file changes.
+    own lane), and where the job does not run: then only its file changes. With ``only_if_new``
+    a job that has this pairing already goes on without a restart.
     """
     label = "haus.sanctum.force-flow"
     agents_dir = Path.home() / "Library" / "LaunchAgents"
@@ -1402,6 +1403,8 @@ def refresh_force_flow_agent() -> bool:
     old = spec.get("EnvironmentVariables") or {}
     kept = {name: value for name, value in old.items() if not name.startswith("FORCE_FLOW_HA_")}
     spec["EnvironmentVariables"] = {**kept, **_force_flow_ha_env()}
+    if only_if_new and spec["EnvironmentVariables"] == old:
+        return False
     runs = _launchctl("print", f"gui/{os.getuid()}/{label}") == 0
     return bool(write_and_bootstrap_launchagents([spec], agents_dir=agents_dir, boot=runs)) and runs
 
