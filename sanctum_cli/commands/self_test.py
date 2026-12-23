@@ -347,8 +347,8 @@ def probe_coder_cathedral() -> ProbeResult:
 
 def probe_proxyd() -> ProbeResult:
     """proxyd router on the resolved endpoint (TLS by default). Any HTTP
-    response means alive — 401 is expected when no x-api-key header is supplied;
-    the point is reachability *and*, over https, a CA-verified handshake.
+    response means alive; the point is reachability *and*, over https, a CA-verified
+    handshake. ``/health`` stays on this Mac. ``/v1/models`` goes to Anthropic.
 
     Endpoint + trust anchor come from :mod:`sanctum_cli.proxyd` — no literal
     host/port here. ``SANCTUM_PROXYD_URL=https://127.0.0.1:4041`` exercises the
@@ -369,11 +369,11 @@ def probe_proxyd() -> ProbeResult:
         ssl_ctx = proxyd.ssl_context()
     # Get the actual HTTP status to display, but accept anything 100-599 as up.
     try:
-        req = urllib.request.Request(f"{url}/v1/models")
+        req = urllib.request.Request(f"{url}/health")
         urllib.request.urlopen(req, timeout=2.5, context=ssl_ctx)
         return ProbeResult(True, "HTTP 200 (open route)")
     except urllib.error.HTTPError as e:
-        # 401, 403, 405 etc — service is up (TLS handshake already passed).
+        # 503 for example, after errors of a seat. The service is up (TLS handshake already passed).
         return ProbeResult(True, f"HTTP {e.code} (service alive)")
     except (urllib.error.URLError, ssl.SSLError, OSError) as e:
         return ProbeResult(False, f"no HTTP response: {proxyd.describe_transport_error(e)}")

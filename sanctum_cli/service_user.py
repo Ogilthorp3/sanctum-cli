@@ -256,7 +256,7 @@ def check_wave1(*, require_user: bool = True) -> Wave1Report:
         items.append(CheckItem("force-flow /health", False, f"HTTP {ff}"))
 
     # proxyd — any response means alive
-    px = _http_status("https://127.0.0.1:4040/v1/models", tls=True)
+    px = _http_status("https://127.0.0.1:4040/health", tls=True)
     if px != 0:
         items.append(CheckItem("proxyd TLS", True, f"HTTP {px}"))
     else:

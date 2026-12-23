@@ -12,11 +12,12 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from sanctum_cli import brain, upkeep
+from sanctum_cli import brain, config, upkeep
 from sanctum_cli.cli import app
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.commands import haus_cmd
 from sanctum_cli.commands import self_test as st
+from sanctum_cli.providers import make_provider
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -471,3 +472,33 @@ def test_an_update_says_that_the_first_answer_can_take_minutes(
     assert ok, message
     assert len(on_screen) == 1
     assert "can take some minutes" in on_screen[0]
+
+
+def test_doctor_asks_the_brain_and_not_the_list_of_models(proxy: Proxy) -> None:
+    """The proxy sends ``/v1/models`` to Anthropic. `sanctum doctor` got a 401 from there, and
+    called the brain of each normal install failed."""
+    provider = make_provider("mlx_local", config.CliConfig().providers)
+    proxy.replies = [(200, WORDS)]
+    snap = provider.health()
+    assert (snap.ok, snap.detail) == (True, None)
+    assert snap.latency_ms is not None
+    assert [asked["body"]["model"] for asked in proxy.asked] == [brain.MODEL]
+    assert proxy.asked[0]["headers"]["x-sanctum-no-fallback"] == "1"
+
+    proxy.replies = [(503, {"error": "the model is still loading"})]
+    snap = provider.health()
+    assert not snap.ok
+    assert "HTTP 503" in str(snap.detail)
+    provider.close()
+
+
+def test_the_look_at_the_proxy_stays_on_this_mac(
+    monkeypatch: pytest.MonkeyPatch, proxy: Proxy
+) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(st, "_tcp_reachable", lambda *_a: True)
+    monkeypatch.setattr(
+        st.urllib.request, "urlopen", lambda req, **_k: asked.append(req.full_url)
+    )
+    assert st.probe_proxyd().passed
+    assert [url.rsplit("/", 1)[1] for url in asked] == ["health"]

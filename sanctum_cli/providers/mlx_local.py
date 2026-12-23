@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
 
 HEALTH_TIMEOUT_S = 2.0
+HEALTH_ANSWER_TIMEOUT_S = 10.0
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
@@ -68,7 +69,7 @@ class MlxLocalProvider(Provider):
         self._cfg = cfg
         verify: ssl.SSLContext | bool = True
         headers: dict[str, str] = {}
-        is_proxy = cfg.endpoint.rstrip("/") == proxyd.base_url()
+        is_proxy = self._is_proxy = cfg.endpoint.rstrip("/") == proxyd.base_url()
         if is_proxy:
             # "Local" is a promise: without this header the proxy may ask a cloud model.
             headers = {**brain.headers(), "x-sanctum-no-fallback": "1"}
@@ -133,6 +134,8 @@ class MlxLocalProvider(Provider):
                 yield content
 
     def health(self) -> HealthSnapshot:
+        if self._is_proxy:
+            return self._health_of_the_brain()
         try:
             t0 = time.perf_counter_ns()
             r = self._client.get("/v1/models", timeout=HEALTH_TIMEOUT_S)
@@ -143,6 +146,19 @@ class MlxLocalProvider(Provider):
             return HealthSnapshot(
                 ok=False, latency_ms=None, quota_remaining=None, detail=str(exc)[:160]
             )
+
+    @staticmethod
+    def _health_of_the_brain() -> HealthSnapshot:
+        """1 tiny question. The proxy sends ``/v1/models`` to Anthropic, so that says nothing here."""
+        try:
+            answer = brain.ask(timeout_s=HEALTH_ANSWER_TIMEOUT_S)
+        except brain.BrainError as exc:
+            return HealthSnapshot(
+                ok=False, latency_ms=None, quota_remaining=None, detail=str(exc)[:160]
+            )
+        return HealthSnapshot(
+            ok=True, latency_ms=int(answer.seconds * 1000), quota_remaining=None, detail=None
+        )
 
     def cost(self, _usage: Usage) -> Decimal:
         return Decimal(0)
