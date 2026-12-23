@@ -71,6 +71,9 @@ FAULTS: dict[str, Callable[[httpx.Request], httpx.Response]] = {
     "a tag without a number": lambda _r: httpx.Response(
         200, json={**_suite("rust-latest"), **_dragon("dragon-latest")}
     ),
+    "a number that is too long": lambda _r: httpx.Response(
+        200, json={**_suite("rust-v" + "9" * 5000), **_dragon("dragon-" + "9" * 5000)}
+    ),
 }
 
 

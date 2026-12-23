@@ -15,7 +15,8 @@ import httpx
 from sanctum_cli import hive_pulse
 
 TIMEOUT_S = 10.0
-_TAG_RE = re.compile(r"(?:[a-z]+-)?v?(\d+(?:\.\d+)*)")
+# Python refuses to read a number of more than 4300 digits, so a part has 9 at most.
+_TAG_RE = re.compile(r"(?:[a-z]+-)?v?([0-9]{1,9}(?:\.[0-9]{1,9})*)")
 
 
 class FeedError(RuntimeError):
