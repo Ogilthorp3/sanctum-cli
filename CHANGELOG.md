@@ -12,6 +12,15 @@ This release makes the first hour work: the install, the first chat and the firs
 **You have 1.0.22? Run `sanctum update` 2 times.** The first run brings this version. The second
 run lets this version check the Rust suite. After that, 1 run is enough.
 
+**You have 1.0.21 or older?** There `sanctum update` stops and says that Homebrew has no
+`ogilthorp3/sanctum/sanctum-cli`. Our Homebrew tap has a new name, and the old program does not know
+it. Run these 2 commands 1 time:
+
+```bash
+brew update && brew upgrade sanctum-haus/sanctum/sanctum-cli
+sanctum update
+```
+
 ### Added
 
 - **A check before a big download.** Sanctum stops with 1 sentence when your macOS is too old for the
