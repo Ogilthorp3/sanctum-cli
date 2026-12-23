@@ -335,6 +335,34 @@ def test_an_update_brings_back_a_brain_that_macos_lost(
     assert "tail -50 ~/.sanctum/logs/sanctum-mlx.log" in said
 
 
+@pytest.mark.usefixtures("quick_install")
+def test_an_update_asks_again_after_an_install_without_an_answer(proxy: Proxy) -> None:
+    assert runner.invoke(app, ["haus", "install"]).exit_code == 1
+    state = haus_cmd.load_rust_state()
+    model = haus_cmd.Path(state["model_dir"])
+    model.mkdir(parents=True)
+    (model / "model.safetensors").touch()
+    release = {
+        "rust_tag": state["release_tag"],
+        "rust_url": f"{RELEASES}/{state['release_tag']}/s.tar.gz",
+        "rust_sha256": state["tar_sha256"],
+    }
+    feed = httpx.MockTransport(lambda _r: httpx.Response(200, json=release))
+
+    ok, said = haus_cmd.update_rust_suite_if_needed(transport=feed)
+    assert not ok
+    assert "But the local brain does not answer" in said
+    assert "tail -50 ~/.sanctum/logs/sanctum-mlx.log" in said
+
+    proxy.replies = [(200, WORDS)]
+    ok, said = haus_cmd.update_rust_suite_if_needed(transport=feed)
+    assert ok
+    assert "The local brain answered" in said
+    proxy.asked.clear()
+    assert haus_cmd.update_rust_suite_if_needed(transport=feed)[0]
+    assert proxy.asked == []
+
+
 def test_an_update_leaves_a_stopped_sanctum_stopped(
     proxy: Proxy, launchd: set[str], same_suite: httpx.MockTransport
 ) -> None:

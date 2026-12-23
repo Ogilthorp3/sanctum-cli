@@ -370,6 +370,10 @@ def download_and_install_rust_suite(
 # ── The way back to the suite from before ────────────────────────────
 
 
+# In the state of the suite, while nobody has seen its programs work since they changed.
+NO_ANSWER_YET = "no_answer_yet"
+
+
 def kept_suite_dir() -> Path:
     return sanctum_root() / "state" / "suite-before"
 
@@ -414,10 +418,13 @@ def _keep_suite(new_sha256: str) -> None:
     it out.
 
     When the state names the kept suite, an update or a rollback stopped in the middle. Then the
-    programs are a mix of 2 suites, and the kept ones are the good ones.
+    programs are a mix of 2 suites, and the kept ones are the good ones. The same when nobody has
+    seen the programs of now work.
     """
     state = load_rust_state()
     if _is_kept(state) or str(state.get("tar_sha256")).lower() == new_sha256.lower():
+        return
+    if state.get(NO_ANSWER_YET) and kept_suite():
         return
     bin_dir, kept = sanctum_root() / "bin", kept_suite_dir()
     ours = [bin_dir / name for name in suite_files(state)]
@@ -450,6 +457,7 @@ def _put_suite_back() -> None:
     if not _is_kept(now):
         now["went_back_from"] = {k: now.get(k) for k in ("release_tag", "tar_sha256", "binaries")}
         now.update({k: before.get(k) for k in (*now["went_back_from"], "updated_at")})
+        now[NO_ANSWER_YET] = True
         save_rust_state(now)
     for name in names:
         target = bin_dir / name
@@ -531,10 +539,13 @@ def _start_lost_services() -> list[str]:
 def _nothing_new(state: dict[str, Any], said: str, *, dry_run: bool) -> tuple[bool, str]:
     """There is no newer suite to install. But the one that is here must run."""
     back = [] if dry_run else _start_lost_services()
-    if not back:
+    if back:
+        said = f"{said}. Started again, because macOS had lost it: {', '.join(back)}"
+    elif dry_run or not state.get(NO_ANSWER_YET):
         return True, said
+    elif not _restart_suite(state):
+        return True, f"{said}. {NOBODY_TO_ASK}"
     works, answer = _ask_suite(state)
-    said = f"{said}. Started again, because macOS had lost it: {', '.join(back)}"
     if works:
         return True, f"{said}. {answer[:1].upper()}{answer[1:]}"
     return False, f"{said}. But {answer}.\n{brain.NEXT_STEPS}"
@@ -561,6 +572,7 @@ def _ask_suite(state: dict[str, Any], *, proxy_counts: bool = True) -> tuple[boo
                 answer = brain.wait_for_answer(timeout_s=brain.START_TIMEOUT_S)
         except brain.BrainError as exc:
             return False, f"the local brain does not answer: {exc}"
+        _it_answered()
         return True, f"the local brain answered in {answer.seconds:.1f}s"
     if not proxy_counts:
         return True, ""
@@ -569,7 +581,69 @@ def _ask_suite(state: dict[str, Any], *, proxy_counts: bool = True) -> tuple[boo
         if time.monotonic() >= deadline:
             return False, "the proxy on port 4040 does not answer"
         time.sleep(2)
+    _it_answered()
     return True, "the proxy answers"
+
+
+def _it_answered() -> None:
+    """Take :data:`NO_ANSWER_YET` out of the state. When that fails, the next update asks again."""
+    state = load_rust_state()
+    if state.pop(NO_ANSWER_YET, None):
+        with contextlib.suppress(OSError):
+            save_rust_state(state)
+
+
+def _finish_the_last_update(state: dict[str, Any]) -> str:
+    """Do what an update or a rollback did not get to, because somebody stopped it.
+
+    Returns why the update of now must end here, or "".
+    """
+    tag = state["release_tag"]
+    if _is_kept(state):
+        # It stopped between 2 files, so the programs can be a mix. The kept suite is whole.
+        console.print(
+            f"  [yellow]An update or a rollback stopped in the middle. Putting {tag} back…[/]"
+        )
+        try:
+            with contextlib.suppress(RuntimeError):  # it is not whole, so only a newer one helps
+                _put_suite_back()
+        except OSError as exc:
+            return f"not updated{_not_put_back(state, exc)}"
+        state[NO_ANSWER_YET] = True
+    elif state.get(NO_ANSWER_YET) and kept_suite() and _restart_suite(state):
+        # It stopped before the answer, so nobody has seen this suite work.
+        works, said = _ask_suite(state)
+        if not works:
+            return _go_back(state, f"{tag} is installed", said)
+        state.pop(NO_ANSWER_YET)
+    return ""
+
+
+def _go_back(state: dict[str, Any], done: str, said: str, *, proxy_counts: bool = True) -> str:
+    """The suite of this state does not work: put the one from before back. Says what happened."""
+    new_tag, old_tag = state["release_tag"], kept_suite().get("release_tag")
+    if not old_tag:
+        return f"{done}, but {said}.\n{brain.NEXT_STEPS}"
+    console.print(f"  [yellow]With {new_tag}, {escape(said)}. Putting {old_tag} back…[/]")
+    try:
+        _put_suite_back()
+    except (OSError, RuntimeError) as exc:
+        return f"{done}, but {said}{_not_put_back({'release_tag': old_tag}, exc)}"
+    _restart_suite(state)
+    old_works, old_said = _ask_suite(state, proxy_counts=proxy_counts)
+    if old_works:
+        return (
+            f"{new_tag} does not work on this Mac: {said}.\n"
+            f"Sanctum put {old_tag} back, and {old_said}. {_refusal(new_tag)}"
+        )
+    now = load_rust_state()
+    for key in ("went_back_from", NO_ANSWER_YET):
+        now.pop(key, None)
+    save_rust_state(now)
+    return (
+        f"{done}, but {said}.\nSanctum put {old_tag} back, and there is no answer either. "
+        f"So {new_tag} is probably not the cause.\n{brain.NEXT_STEPS}"
+    )
 
 
 def _write_secret_file(path: Path, content: bytes, mode: int = 0o600) -> None:
@@ -1641,7 +1715,8 @@ def update_rust_suite_if_needed(
     at once and restart the core agents, so it is skipped there unless ``force`` is set.
     The decision comes before any network call.
 
-    When the new suite does not work on this Mac, the programs from before come back.
+    When the new suite does not work on this Mac, the programs from before come back. An update
+    that stopped before it knew that gets its end here.
     """
     st = load_rust_state()
     if not st.get("release_tag"):
@@ -1651,10 +1726,11 @@ def update_rust_suite_if_needed(
             return True, OPERATOR_HUB_SUITE_SKIP
         if is_fleet_satellite_or_pinned():
             return True, SATELLITE_SUITE_SKIP
+    if not dry_run and (unfinished := _finish_the_last_update(st)):
+        return False, unfinished
 
     cur_tag = str(st.get("release_tag") or "")
     cur_sha = str(st.get("tar_sha256") or "")
-    old = dict(st)
     try:
         latest = fetch_latest_rust_release(transport=transport)
     except release_feed.FeedError as exc:
@@ -1697,6 +1773,7 @@ def update_rust_suite_if_needed(
                 "tar_sha256": actual_sha,
                 "binaries": binaries,
                 "updated_at": dt.datetime.now(dt.UTC).isoformat(),
+                NO_ANSWER_YET: has_local_model(st) or proxy_counts,
             }
         )
         save_rust_state(st)
@@ -1704,34 +1781,14 @@ def update_rust_suite_if_needed(
         return False, f"failed: {exc}{_undo_half_an_update()}"
 
     done = f"upgraded {cur_tag} -> {new_tag} ({len(binaries)} binaries)"
-    way_back = f". `sanctum haus rollback` puts {cur_tag} back" if _is_kept(old) else ""
+    kept_tag = kept_suite().get("release_tag")
+    way_back = f". `sanctum haus rollback` puts {kept_tag} back" if kept_tag else ""
     if not _restart_suite(st):
         return True, f"{done}{way_back}. {NOBODY_TO_ASK}"
     works, said = _ask_suite(st, proxy_counts=proxy_counts)
     if works:
         return True, f"{done}{', and ' if said else ''}{said}{way_back}"
-    if not way_back:
-        return False, f"{done}, but {said}.\n{brain.NEXT_STEPS}"
-
-    console.print(f"  [yellow]With {new_tag}, {escape(said)}. Putting {cur_tag} back…[/]")
-    try:
-        _put_suite_back()
-    except (OSError, RuntimeError) as exc:
-        return False, f"{done}, but {said}{_not_put_back(old, exc)}"
-    _restart_suite(st)
-    old_works, old_said = _ask_suite(st, proxy_counts=proxy_counts)
-    if old_works:
-        return False, (
-            f"{new_tag} does not work on this Mac: {said}.\n"
-            f"Sanctum put {cur_tag} back, and {old_said}. {_refusal(new_tag)}"
-        )
-    st = load_rust_state()
-    st.pop("went_back_from", None)
-    save_rust_state(st)
-    return False, (
-        f"{done}, but {said}.\nSanctum put {cur_tag} back, and there is no answer either. "
-        f"So {new_tag} is probably not the cause.\n{brain.NEXT_STEPS}"
-    )
+    return False, _go_back(st, done, said, proxy_counts=proxy_counts)
 
 
 def has_local_model(state: dict[str, Any]) -> bool:
@@ -1858,6 +1915,12 @@ def haus_install(
 
     # Step 1: Rust Suite binaries + mlx.metallib + ablation vectors
     if keep_because:
+        if _is_kept(suite):  # an update or a rollback stopped in the middle
+            try:
+                _put_suite_back()
+            except (OSError, RuntimeError) as exc:
+                console.print(f"[red]The install stopped{escape(_not_put_back(suite, exc))}.[/]")
+                raise typer.Exit(code=1) from exc
         tar_sha, binaries = str(suite.get("tar_sha256") or ""), list(suite.get("binaries") or [])
         console.print(
             f"\n[bold]Step 1.[/] Keeping the installed Rust suite {rust_rel['rust_tag']}, "
@@ -2014,6 +2077,7 @@ def haus_install(
             "installed_at": dt.datetime.now(dt.UTC).isoformat(),
             "updated_at": dt.datetime.now(dt.UTC).isoformat(),
             **({"went_back_from": left} if keep_because and (left := refused_suite(suite)) else {}),
+            NO_ANSWER_YET: not skip_model,
         }
     )
 
@@ -2061,6 +2125,7 @@ def haus_install(
                     )
                 )
                 raise typer.Exit(code=1) from exc
+            _it_answered()
             console.print(
                 f"  [green]✓[/] The local brain answered a question in {answer.seconds:.1f}s"
             )
