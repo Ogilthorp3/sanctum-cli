@@ -21,7 +21,7 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 
-from sanctum_cli import __version__, hive_pulse
+from sanctum_cli import __version__, brain, hive_pulse
 from sanctum_cli.commands import haus_cmd
 from sanctum_cli.mesh.metrics import detect_chip, detect_os, detect_ram_gb
 
@@ -29,6 +29,8 @@ console = Console()
 
 ISSUES_NEW_URL = "https://github.com/sanctum-haus/sanctum-cli/issues/new"
 FEEDBACK_FORM_URL = "https://github.com/sanctum-haus/sanctum-cli/issues/new?template=beta_feedback.yml"
+# The self-test gives a silent brain 1 minute. Its other checks need some seconds too.
+SELF_TEST_TIMEOUT_S = brain.SELF_TEST_TIMEOUT_S + 60
 
 # Patterns scrubbed unconditionally before any diagnostic leaves the machine.
 _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -59,7 +61,9 @@ def redact_text(raw: str) -> str:
     return out
 
 
-def _run_json_subcommand(args: list[str], *, timeout: int = 12) -> dict[str, Any] | None:
+def _run_json_subcommand(
+    args: list[str], *, timeout: float = SELF_TEST_TIMEOUT_S
+) -> dict[str, Any] | None:
     sanctum_bin = shutil.which("sanctum")
     if not sanctum_bin:
         return None
@@ -92,7 +96,7 @@ def collect_redacted_report(
     self_test_data = _run_json_subcommand(["self-test", "--json"]) if run_self_test else None
 
     failed_probes: list[dict[str, str]] = []
-    st_summary = "skipped"
+    st_summary = "no result (it did not end, or it gave no JSON)" if run_self_test else "skipped"
     if isinstance(self_test_data, dict):
         st_summary = (
             f"tier={self_test_data.get('tier', '?')} "
@@ -202,6 +206,10 @@ def bug_report_command(
     ] = False,
 ) -> None:
     """Generate a secret-redacted beta diagnostic report and open a GitHub issue."""
+    if not (json_output or skip_self_test):
+        console.print(
+            "[dim]Running the self-test first. It can take 2 minutes when the local brain does not answer.[/]"
+        )
     report = collect_redacted_report(summary=summary, run_self_test=not skip_self_test)
     if json_output:
         print(json.dumps(report, indent=2))

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import threading
 from typing import TYPE_CHECKING
 
@@ -15,7 +17,7 @@ if TYPE_CHECKING:
 
     import pytest
 
-from sanctum_cli import hive_pulse
+from sanctum_cli import brain, hive_pulse
 from sanctum_cli.cli import app
 from sanctum_cli.commands import bug_report as bug_report_cmd
 from sanctum_cli.commands import haus_cmd, ui_cmd
@@ -78,6 +80,64 @@ def test_bug_report_cli_json_and_markdown(monkeypatch: pytest.MonkeyPatch) -> No
     assert res_md.exit_code == 0, res_md.output
     assert "Sanctum Redacted Bug Report" in res_md.output
     assert "github.com/sanctum-haus/sanctum-cli/issues/new" in res_md.output
+
+
+def _self_test_that_takes(seconds: float, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stand-in for ``sanctum self-test --json`` on a Mac where the brain does not answer."""
+    payload = {
+        "tier": "haus",
+        "passed": 6,
+        "failed": 1,
+        "not_applicable": 9,
+        "probes": [
+            {"name": "network reachability", "passed": True, "detail": "ok"},
+            {
+                "name": "Yoda cathedral (:1337)",
+                "passed": False,
+                "detail": "the port is open, but the brain does not answer: no answer within 60 seconds",
+            },
+        ],
+    }
+
+    real_run = subprocess.run
+
+    def run(cmd, **kw):
+        if cmd[1:] != ["self-test", "--json"]:
+            return real_run(cmd, **kw)
+        if kw["timeout"] < seconds:
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        return subprocess.CompletedProcess(cmd, 1, json.dumps(payload), "")
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(haus_cmd, "probe_core_services", dict)
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+def test_bug_report_waits_until_the_self_test_has_given_up_on_the_brain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The self-test gives a silent brain 60 seconds, and the other checks need some seconds too.
+    A report that stops earlier says nothing about the fault that the user reports."""
+    _self_test_that_takes(brain.SELF_TEST_TIMEOUT_S + 30, monkeypatch)
+    report = bug_report_cmd.collect_redacted_report()
+    assert [p["name"] for p in report["failed_probes"]] == ["Yoda cathedral (:1337)"]
+    assert "does not answer" in report["failed_probes"][0]["detail"]
+    assert "failed=1" in report["self_test"]
+
+
+def test_bug_report_says_skipped_only_when_the_user_skipped_the_self_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _self_test_that_takes(10_000, monkeypatch)
+    assert bug_report_cmd.collect_redacted_report(run_self_test=False)["self_test"] == "skipped"
+    report = bug_report_cmd.collect_redacted_report()
+    assert "skipped" not in report["self_test"]
+    assert "no result" in report["self_test"]
+    # The user must not think that the program hangs, and --json must stay JSON.
+    human = runner.invoke(app, ["bug-report", "--no-open", "--no-copy"])
+    assert "can take 2 minutes" in human.output
+    machine = runner.invoke(app, ["bug-report", "--json"])
+    assert "no result" in json.loads(machine.output)["self_test"]
 
 
 def test_haus_resolve_client_cert_and_subscription_seats(
