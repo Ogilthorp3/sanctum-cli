@@ -180,9 +180,20 @@ def test_gate_declined_pairing_persists_nothing(monkeypatch: pytest.MonkeyPatch)
 
 
 def _choose(
-    monkeypatch: pytest.MonkeyPatch, phones: list[str], *, before: str = "", answer: str | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    phones: list[str],
+    *,
+    before: str = "",
+    answer: str | None = None,
+    another: bool | None = None,
 ) -> tuple[str, list[dict[str, Any]], str]:
+    """``another`` is the answer to "Choose another phone?". None: nobody may ask that."""
     asked: list[dict[str, Any]] = []
+
+    def confirm(text: str, *, default: bool) -> bool:
+        assert (text, default) == (f"  Alerts go to {before}. Choose another phone?", False)
+        assert another is not None, "there is no other phone"
+        return another
 
     def ask(text: str, **k: Any) -> str:
         asked.append(k)
@@ -192,6 +203,7 @@ def _choose(
     paired = ha_green.Pairing("http://ha.example:8123", before) if before else None
     monkeypatch.setattr(ha_green, "pairing", lambda: paired)
     monkeypatch.setattr(onboard.Prompt, "ask", staticmethod(ask))
+    monkeypatch.setattr(onboard.Confirm, "ask", staticmethod(confirm))
     with onboard.console.capture() as said:
         phone = onboard._choose_ha_phone(token="t")
     return phone, asked, " ".join(said.get().split())
@@ -209,11 +221,24 @@ def test_a_person_can_choose_no_phone(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _choose(monkeypatch, ["mobile_app_ada"], answer="0")[0] == ""
 
 
+def test_a_new_phone_can_take_over_while_the_old_one_is_still_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    phones = ["mobile_app_old", "mobile_app_new"]
+    kept = _choose(monkeypatch, phones, before="mobile_app_old", another=False)
+    assert kept[:2] == ("mobile_app_old", [])
+    phone, asked, said = _choose(
+        monkeypatch, phones, before="mobile_app_old", another=True, answer="2"
+    )
+    assert (phone, asked) == ("mobile_app_new", [{"choices": ["0", "1", "2"]}])
+    assert "1 mobile_app_old 2 mobile_app_new" in said
+
+
 def test_the_phone_of_the_last_pairing_stays_without_a_question(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    both = ["mobile_app_ada", "mobile_app_ben"]
-    assert _choose(monkeypatch, both, before="mobile_app_ben")[:2] == ("mobile_app_ben", [])
+    only = ["mobile_app_ben"]
+    assert _choose(monkeypatch, only, before="mobile_app_ben")[:2] == ("mobile_app_ben", [])
     # Home Assistant gives no list: that is no reason to forget the phone.
     assert _choose(monkeypatch, [], before="mobile_app_ben")[:2] == ("mobile_app_ben", [])
     # The phone is gone from Home Assistant: ask again.

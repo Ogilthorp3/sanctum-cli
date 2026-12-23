@@ -1914,6 +1914,11 @@ def _choose_ha_phone(*, token: str | None) -> str:
 
     phones = ha_green.phone_services(token=token)
     known = phone_without_asking(phones)
+    # After a change of phone, Home Assistant still lists the old one.
+    if known and len(phones) > 1 and Confirm.ask(
+        f"  Alerts go to {known}. Choose another phone?", default=False
+    ):
+        known = None
     if known is not None:
         if not known:
             console.print(
