@@ -10,18 +10,24 @@ from __future__ import annotations
 import json
 import plistlib
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
 import typer
 import yaml
+from typer.testing import CliRunner
 
+from sanctum_cli.cli import app
 from sanctum_cli.commands import gtm_cmd, haus_cmd
 from sanctum_cli.devices import ha_green
 from sanctum_cli.errors import LocalError
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 LABEL = "haus.sanctum.force-flow"
+NO_PHONE = "Home Assistant is paired, but no phone gets alerts yet. Choose one: `sanctum onboard`"
 
 
 def _pair(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, block: Any) -> None:
@@ -258,6 +264,18 @@ def test_start_names_the_services_that_did_not_start(
     assert "macOS did not start 1 service(s): haus.sanctum.mlx." in said
 
 
+def test_start_without_a_suite_names_the_command_that_installs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """After ``sanctum uninstall`` it said "Started/reloaded 0 services" with a green mark."""
+    _core(monkeypatch, tmp_path)
+    with pytest.raises(typer.Exit) as stopped:
+        haus_cmd.haus_start()
+    assert stopped.value.exit_code == 1
+    said = " ".join(capsys.readouterr().out.split())
+    assert said == "✗ There is no Rust suite on this Mac. `sanctum haus install` installs it."
+
+
 def test_stop_counts_a_service_that_is_still_ending(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -339,6 +357,53 @@ def test_a_missing_or_broken_job_file_is_left_alone(tmp_path: Path, monkeypatch:
     plist.unlink()
     assert haus_cmd.refresh_force_flow_agent() is False
     assert loads == []
+
+
+@pytest.fixture
+def update(monkeypatch: pytest.MonkeyPatch) -> Callable[..., str]:
+    """The second half of ``sanctum update``, on a Mac with the newest suite."""
+    monkeypatch.setattr(haus_cmd, "update_rust_suite_if_needed", lambda **_k: (True, "nothing new"))
+
+    def run(*options: str) -> str:
+        words = ["update", "--after-brew", "--skip-self-test", *options]
+        res = CliRunner().invoke(app, words)
+        assert res.exit_code == 0, res.output
+        return " ".join(res.output.split())
+
+    return run
+
+
+def test_an_update_gives_force_flow_the_pairing_of_an_older_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, update: Callable[..., str]
+) -> None:
+    plist, loads = _suite(tmp_path, monkeypatch, runs=True)
+    _pair(monkeypatch, tmp_path, {"enabled": True, "host": "ha.example", "port": 8123})
+    before = plist.read_bytes()
+    update("--dry-run")
+    assert (plist.read_bytes(), loads) == (before, [])
+
+    address = {"HOME": "/h", "FORCE_FLOW_HA_URL": "http://ha.example:8123"}
+    for _ in range(2):  # the second time nothing is new, so Force Flow goes on
+        assert update().count(NO_PHONE) == 1
+        assert plistlib.loads(plist.read_bytes())["EnvironmentVariables"] == address
+        assert loads == [True]
+
+    _pair(monkeypatch, tmp_path, {"enabled": True, "host": "ha.example", "phone": "mobile_app_ada"})
+    assert NO_PHONE not in update()
+    phone = {"FORCE_FLOW_HA_NOTIFY_SERVICE": "mobile_app_ada"}
+    assert plistlib.loads(plist.read_bytes())["EnvironmentVariables"] == {**address, **phone}
+    assert loads == [True, True]
+
+
+@pytest.mark.parametrize("who", ["is_operator_haus", "is_fleet_satellite_or_pinned"])
+def test_an_update_leaves_the_alerts_of_another_lane_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, update: Callable[..., str], who: str
+) -> None:
+    plist, loads = _suite(tmp_path, monkeypatch, runs=True)
+    before = plist.read_bytes()
+    monkeypatch.setattr(haus_cmd, who, lambda: True)
+    assert "phone" not in update()
+    assert (plist.read_bytes(), loads) == (before, [])
 
 
 def test_only_the_word_of_force_flow_itself_counts(monkeypatch: pytest.MonkeyPatch) -> None:

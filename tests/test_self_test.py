@@ -212,7 +212,10 @@ def test_proxy_key_probe_is_registered_in_the_fleet():
 def test_probe_node_identity_haus_tier_requires_foundation_node(monkeypatch):
     from pathlib import Path
 
+    from sanctum_cli.commands import haus_cmd
+
     monkeypatch.setattr(st, "_haus_tier_installed", lambda: True)
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
     monkeypatch.setattr(Path, "is_file", lambda self: str(self) == "/usr/local/bin/node")
     monkeypatch.setattr(
         st,
@@ -284,6 +287,31 @@ def test_node_is_optional_after_the_public_install(monkeypatch):
     # The operator's own hub stays strict, also when it has a state file of the suite.
     monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
     assert st.probe_node_identity().passed is False
+
+
+def test_after_an_uninstall_each_red_line_names_the_install(monkeypatch, tmp_path):
+    """The settings stay, and they say hub. What the suite does not need stays optional."""
+    from pathlib import Path
+
+    settings = Path.home() / ".sanctum/instance.yaml"
+    settings.write_text("instance:\n  name: Mac\n  slug: mac\n  role: hub\n", encoding="utf-8")
+    real = Path.is_file  # the Mac that runs the tests can have a Node and services of its own
+    monkeypatch.setattr(Path, "is_file", lambda self: self.is_relative_to(tmp_path) and real(self))
+
+    results = {p.name: p.check() for p in st.PROBES if p.name != "network reachability"}
+    red = {name: result.detail for name, result in results.items() if not result.passed}
+    assert list(red) == [
+        "Yoda cathedral (:1337)",
+        "Coder cathedral (:3301)",
+        "proxyd routing (:4040)",
+        "proxy key provisioned",
+        "Force Flow (:4077)",
+        "chitti samskara (:2188)",
+        "R2D2 supervisor heartbeat",
+    ]
+    for said in red.values():
+        assert "`sanctum haus install`" in said
+        assert "haus start" not in said
 
 
 def test_probe_r2d2_heartbeat_attaches_ipc_bearer_token(monkeypatch, tmp_path):

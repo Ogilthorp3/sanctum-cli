@@ -71,8 +71,8 @@ class Mac:
 
     def launchctl(self, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         assert argv[:3] == ["launchctl", "kickstart", "-k"], argv
-        program = dict(haus_cmd.CORE_LAUNCHAGENTS)[argv[3].split("/")[-1]]
-        if program in self.stopped:
+        program = dict(haus_cmd.CORE_LAUNCHAGENTS).get(argv[3].split("/")[-1])
+        if program is None or program in self.stopped:
             return subprocess.CompletedProcess(argv, 113, "", "Could not find service")
         if (self.bin / program).is_file():
             self.running[program] = (self.bin / program).read_bytes()
@@ -189,6 +189,26 @@ def test_a_suite_that_does_not_work_goes_out_again(mac: Mac, broken: str) -> Non
     assert mac.has(old)
 
 
+def test_certificates_that_are_due_are_new_before_the_brain_starts(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else the next heartbeat makes them, and restarts the brain while the update waits for it."""
+    certs = mac.root / "certs"
+    haus_cmd.mint_local_pki(certs, leaf_days=5, ca_days=300)
+    restarted: dict[str, bool] = {}
+
+    def launchctl(argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        found = upkeep.check_certificates(certs)
+        restarted[argv[3].split("/")[-1]] = found is not None and not found.due
+        return mac.launchctl(argv, **options)
+
+    mac.install(Suite(1))
+    monkeypatch.setattr(upkeep.subprocess, "run", launchctl)
+    assert mac.update(Suite(2))[0]
+    assert set(restarted) == {*dict(haus_cmd.CORE_LAUNCHAGENTS), "haus.sanctum.yoda-signal"}
+    assert all(restarted.values())
+
+
 def test_the_next_newer_suite_is_installed_again(mac: Mac) -> None:
     mac.install(Suite(1))
     assert not mac.update(Suite(2, broken="proxyd"))[0]
@@ -263,6 +283,103 @@ def test_a_stopped_service_is_not_asked(
     assert ok
     assert "The services are stopped" in said and "`sanctum haus start`" in said
     assert mac.has(new)
+
+
+# ── An update that nobody waited for ─────────────────────────────────
+
+
+def close_the_terminal(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch, work: Callable[[], object], *, after: int = 0
+) -> None:
+    """Do the work, and end it while it waits for an answer. ``after`` questions get theirs."""
+    asked: list[float] = []
+
+    def ask(*_args: Any, **_kwargs: Any) -> brain.Answer:
+        asked.append(0)
+        if len(asked) > after:
+            raise KeyboardInterrupt
+        return mac.ask()
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(brain, "wait_for_answer", ask)
+        patch.setattr(time, "sleep", ask)  # the wait for the proxy
+        work()
+
+
+@pytest.mark.parametrize("model", [True, False])
+def test_the_next_update_asks_the_suite_that_nobody_has_seen_work(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch, model: bool
+) -> None:
+    old, bad = Suite(1), Suite(2, broken="proxyd")
+    mac.install(old)
+    if not model:
+        (mac.model / "model.safetensors").unlink()
+    close_the_terminal(mac, monkeypatch, lambda: mac.update(bad))
+    assert mac.has(bad)
+    ok, said = mac.update(bad)
+    assert not ok
+    assert "rust-v2.0.0 does not work on this Mac: the " in said
+    assert "Sanctum put rust-v1.0.0 back, and the " in said
+    assert mac.has(old)
+    assert mac.update(bad)[1].startswith("still rust-v1.0.0")
+
+
+def test_a_suite_that_answers_the_next_update_stays(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, new = Suite(1), Suite(2)
+    mac.install(old)
+    close_the_terminal(mac, monkeypatch, lambda: mac.update(new))
+    assert mac.update(new) == (True, "already up-to-date (rust-v2.0.0)")
+    assert mac.has(new)
+    assert mac.keeps(old)
+    monkeypatch.setattr(brain, "wait_for_answer", lambda **_k: pytest.fail("it asked again"))
+    assert mac.update(new)[0]
+
+
+def test_the_next_update_asks_a_suite_that_came_back_too(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, new = Suite(1), Suite(2)
+    mac.install(old)
+    assert mac.update(new)[0]
+    close_the_terminal(mac, monkeypatch, haus_cmd.haus_rollback)
+    assert mac.has(old)
+    mac.running = dict(new.files)  # as if it closed before the services started again
+    mac.brain_can_work = False
+    ok, said = mac.update(new)
+    assert not ok
+    assert said.startswith("still rust-v1.0.0")
+    assert "But the local brain does not answer" in said
+    mac.brain_can_work = True
+    ok, said = mac.update(new)
+    assert ok
+    assert said.endswith("The local brain answered in 1.5s")
+    assert mac.running["sanctum-mlx"] == old.files["sanctum-mlx"]
+
+
+def test_an_old_suite_without_an_answer_does_not_hold_up_a_newer_one(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mac.install(Suite(1, broken="sanctum-mlx"))
+    bad, newer = Suite(2, broken="sanctum-mlx"), Suite(3)
+    close_the_terminal(mac, monkeypatch, lambda: mac.update(bad), after=1)
+    assert mac.update(newer)[0]
+    assert mac.has(newer)
+
+
+def test_the_suite_that_worked_is_kept_until_a_newer_one_has_worked(mac: Mac) -> None:
+    good, bad = Suite(1), Suite(3, broken="sanctum-mlx")
+    mac.install(good)
+    mac.stopped = ("sanctum-mlx",)  # so nobody sees the next 2 suites work
+    assert mac.update(Suite(2))[0]
+    assert "`sanctum haus rollback` puts rust-v1.0.0 back" in mac.update(bad)[1]
+    assert mac.keeps(good)
+    ok, said = mac.update(bad)
+    assert (ok, said) == (True, f"already up-to-date (rust-v3.0.0). {haus_cmd.NOBODY_TO_ASK}")
+    mac.stopped = ()
+    assert "Sanctum put rust-v1.0.0 back" in mac.update(bad)[1]
+    assert mac.has(good)
 
 
 # ── What is kept ─────────────────────────────────────────────────────
@@ -453,6 +570,40 @@ def test_a_rollback_that_was_cut_off_does_not_spoil_the_older_suite(
     assert {name: (mac.bin / name).read_bytes() for name in old.files} == old.files
 
 
+def test_an_update_finishes_a_rollback_that_was_cut_off(
+    mac: Mac, cut_off: tuple[Suite, Suite], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, new = cut_off
+    feed = httpx.MockTransport(mac.feed)
+    assert haus_cmd.update_rust_suite_if_needed(dry_run=True, transport=feed)[0]
+    assert mac.keeps(old)  # a dry run moves nothing
+
+    def fail() -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(haus_cmd, "_put_suite_back", fail)
+        ok, said = mac.update(new)
+    assert not ok
+    assert "not updated. Sanctum could not put rust-v1.0.0 back: [Errno 28] No space" in said
+
+    ok, said = mac.update(new)
+    assert ok, said
+    assert said.startswith("still rust-v1.0.0. `sanctum update` leaves out rust-v2.0.0")
+    assert said.endswith("The local brain answered in 1.5s")
+    assert mac.has(old)
+    assert mac.running["proxyd"] == old.files["proxyd"]
+
+
+def test_a_rollback_that_nobody_can_finish_does_not_hold_up_a_newer_suite(
+    mac: Mac, cut_off: tuple[Suite, Suite]
+) -> None:
+    (mac.root / "state" / "suite-before" / "castellan").unlink()
+    newer = Suite(3)
+    assert mac.update(newer)[0]
+    assert {name: (mac.bin / name).read_bytes() for name in newer.files} == newer.files
+
+
 def test_a_rollback_without_a_state_file_names_no_suite_that_it_does_not_know(mac: Mac) -> None:
     old = Suite(1)
     mac.install(old)
@@ -533,6 +684,28 @@ def test_an_install_that_stops_in_the_middle_puts_the_old_programs_back(
     stop_at(monkeypatch, "castellan", full, lambda: said.append(install(Suite(2), exit_code=1)))
     assert "No space left on device. You still have rust-v1.0.0" in said[0]
     assert (mac.bin / "proxyd").read_bytes() == old.files["proxyd"]
+
+
+def test_an_install_finishes_a_rollback_that_was_cut_off(
+    mac: Mac,
+    cut_off: tuple[Suite, Suite],
+    install: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old, new = cut_off
+
+    def fail() -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(haus_cmd, "_put_suite_back", fail)
+        text = install(new, exit_code=1)
+    assert "The install stopped. Sanctum could not put rust-v1.0.0 back: [Errno 28] No " in text
+    assert "`sanctum haus rollback` tries it again" in text
+
+    assert "Keeping the installed Rust suite rust-v1.0.0" in install(new)
+    assert mac.has(old)
+    assert mac.keeps(None)
 
 
 def test_an_install_keeps_the_suite_from_before_and_a_repeated_one_does_not_push_it_out(

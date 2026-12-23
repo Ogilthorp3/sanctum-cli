@@ -200,6 +200,8 @@ SATELLITE_SUITE_SKIP = (
     "(`sanctum haus update --force` replaces them with the public suite)"
 )
 
+NO_SUITE = "There is no Rust suite on this Mac. `sanctum haus install` installs it"
+
 
 def fetch_latest_rust_release(
     *, transport: httpx.BaseTransport | None = None
@@ -370,6 +372,10 @@ def download_and_install_rust_suite(
 # ── The way back to the suite from before ────────────────────────────
 
 
+# In the state of the suite, while nobody has seen its programs work since they changed.
+NO_ANSWER_YET = "no_answer_yet"
+
+
 def kept_suite_dir() -> Path:
     return sanctum_root() / "state" / "suite-before"
 
@@ -414,10 +420,13 @@ def _keep_suite(new_sha256: str) -> None:
     it out.
 
     When the state names the kept suite, an update or a rollback stopped in the middle. Then the
-    programs are a mix of 2 suites, and the kept ones are the good ones.
+    programs are a mix of 2 suites, and the kept ones are the good ones. The same when nobody has
+    seen the programs of now work.
     """
     state = load_rust_state()
     if _is_kept(state) or str(state.get("tar_sha256")).lower() == new_sha256.lower():
+        return
+    if state.get(NO_ANSWER_YET) and kept_suite():
         return
     bin_dir, kept = sanctum_root() / "bin", kept_suite_dir()
     ours = [bin_dir / name for name in suite_files(state)]
@@ -450,6 +459,7 @@ def _put_suite_back() -> None:
     if not _is_kept(now):
         now["went_back_from"] = {k: now.get(k) for k in ("release_tag", "tar_sha256", "binaries")}
         now.update({k: before.get(k) for k in (*now["went_back_from"], "updated_at")})
+        now[NO_ANSWER_YET] = True
         save_rust_state(now)
     for name in names:
         target = bin_dir / name
@@ -531,19 +541,28 @@ def _start_lost_services() -> list[str]:
 def _nothing_new(state: dict[str, Any], said: str, *, dry_run: bool) -> tuple[bool, str]:
     """There is no newer suite to install. But the one that is here must run."""
     back = [] if dry_run else _start_lost_services()
-    if not back:
+    if back:
+        said = f"{said}. Started again, because macOS had lost it: {', '.join(back)}"
+    elif dry_run or not state.get(NO_ANSWER_YET):
         return True, said
+    elif not _restart_suite(state):
+        return True, f"{said}. {NOBODY_TO_ASK}"
     works, answer = _ask_suite(state)
-    said = f"{said}. Started again, because macOS had lost it: {', '.join(back)}"
     if works:
         return True, f"{said}. {answer[:1].upper()}{answer[1:]}"
     return False, f"{said}. But {answer}.\n{brain.NEXT_STEPS}"
 
 
 def _restart_suite(state: dict[str, Any]) -> bool:
-    """Restart the core services. False when somebody stopped one that :func:`_ask_suite` needs."""
+    """Restart the core services. False when somebody stopped one that :func:`_ask_suite` needs.
+
+    Certificates that need new ones get them now. Else the next heartbeat makes them, and restarts
+    the brain while the user waits for its answer. A new CA concerns the services that read it too.
+    """
+    if has_daily_upkeep():
+        upkeep.renew_at_install(sanctum_root() / "certs")
     _start_lost_services()
-    outcome = upkeep.restart(label for label, _ in CORE_LAUNCHAGENTS)
+    outcome = upkeep.restart({**dict(CORE_LAUNCHAGENTS), **dict.fromkeys(upkeep.CA_READERS)})
     needed = (upkeep.PROXY, upkeep.BRAIN) if has_local_model(state) else (upkeep.PROXY,)
     return all(outcome[label] != upkeep.STOPPED for label in needed)
 
@@ -561,6 +580,7 @@ def _ask_suite(state: dict[str, Any], *, proxy_counts: bool = True) -> tuple[boo
                 answer = brain.wait_for_answer(timeout_s=brain.START_TIMEOUT_S)
         except brain.BrainError as exc:
             return False, f"the local brain does not answer: {exc}"
+        _it_answered()
         return True, f"the local brain answered in {answer.seconds:.1f}s"
     if not proxy_counts:
         return True, ""
@@ -569,7 +589,69 @@ def _ask_suite(state: dict[str, Any], *, proxy_counts: bool = True) -> tuple[boo
         if time.monotonic() >= deadline:
             return False, "the proxy on port 4040 does not answer"
         time.sleep(2)
+    _it_answered()
     return True, "the proxy answers"
+
+
+def _it_answered() -> None:
+    """Take :data:`NO_ANSWER_YET` out of the state. When that fails, the next update asks again."""
+    state = load_rust_state()
+    if state.pop(NO_ANSWER_YET, None):
+        with contextlib.suppress(OSError):
+            save_rust_state(state)
+
+
+def _finish_the_last_update(state: dict[str, Any]) -> str:
+    """Do what an update or a rollback did not get to, because somebody stopped it.
+
+    Returns why the update of now must end here, or "".
+    """
+    tag = state["release_tag"]
+    if _is_kept(state):
+        # It stopped between 2 files, so the programs can be a mix. The kept suite is whole.
+        console.print(
+            f"  [yellow]An update or a rollback stopped in the middle. Putting {tag} back…[/]"
+        )
+        try:
+            with contextlib.suppress(RuntimeError):  # it is not whole, so only a newer one helps
+                _put_suite_back()
+        except OSError as exc:
+            return f"not updated{_not_put_back(state, exc)}"
+        state[NO_ANSWER_YET] = True
+    elif state.get(NO_ANSWER_YET) and kept_suite() and _restart_suite(state):
+        # It stopped before the answer, so nobody has seen this suite work.
+        works, said = _ask_suite(state)
+        if not works:
+            return _go_back(state, f"{tag} is installed", said)
+        state.pop(NO_ANSWER_YET)
+    return ""
+
+
+def _go_back(state: dict[str, Any], done: str, said: str, *, proxy_counts: bool = True) -> str:
+    """The suite of this state does not work: put the one from before back. Says what happened."""
+    new_tag, old_tag = state["release_tag"], kept_suite().get("release_tag")
+    if not old_tag:
+        return f"{done}, but {said}.\n{brain.NEXT_STEPS}"
+    console.print(f"  [yellow]With {new_tag}, {escape(said)}. Putting {old_tag} back…[/]")
+    try:
+        _put_suite_back()
+    except (OSError, RuntimeError) as exc:
+        return f"{done}, but {said}{_not_put_back({'release_tag': old_tag}, exc)}"
+    _restart_suite(state)
+    old_works, old_said = _ask_suite(state, proxy_counts=proxy_counts)
+    if old_works:
+        return (
+            f"{new_tag} does not work on this Mac: {said}.\n"
+            f"Sanctum put {old_tag} back, and {old_said}. {_refusal(new_tag)}"
+        )
+    now = load_rust_state()
+    for key in ("went_back_from", NO_ANSWER_YET):
+        now.pop(key, None)
+    save_rust_state(now)
+    return (
+        f"{done}, but {said}.\nSanctum put {old_tag} back, and there is no answer either. "
+        f"So {new_tag} is probably not the cause.\n{brain.NEXT_STEPS}"
+    )
 
 
 def _write_secret_file(path: Path, content: bytes, mode: int = 0o600) -> None:
@@ -930,6 +1012,16 @@ def write_portable_castellan_capacity(
     return capacity_path
 
 
+def _time_zone() -> str:
+    """The time zone of the settings, else the one of this Mac. Empty when macOS does not say it."""
+    if named := config.instance_value("instance.timezone"):
+        return str(named)
+    try:
+        return str(Path("/etc/localtime").readlink()).partition("/zoneinfo/")[2]
+    except OSError:
+        return ""
+
+
 def write_portable_msg_bus_config(config_path: Path, *, force: bool = False) -> Path:
     """Write a portable ~/.sanctum/msg-bus/config.yaml so sanctum-msg-bus boots cleanly."""
     if config_path.is_file() and not force:
@@ -939,7 +1031,7 @@ def write_portable_msg_bus_config(config_path: Path, *, force: bool = False) -> 
         "quiet_hours": {
             "start": "22:00",
             "end": "08:00",
-            "tz": "America/Toronto",
+            "tz": _time_zone(),
         },
         "severities": {},
         "transports": {},
@@ -1305,11 +1397,12 @@ def _force_flow_ha_env() -> dict[str, str]:
     return env
 
 
-def refresh_force_flow_agent() -> bool:
+def refresh_force_flow_agent(*, only_if_new: bool = False) -> bool:
     """Give the job of Force Flow the pairing of now. True when it runs again with it.
 
     False where this CLI does not own the job (no suite, an operator hub, a satellite with its
-    own lane), and where the job does not run: then only its file changes.
+    own lane), and where the job does not run: then only its file changes. With ``only_if_new``
+    a job that has this pairing already goes on without a restart.
     """
     label = "haus.sanctum.force-flow"
     agents_dir = Path.home() / "Library" / "LaunchAgents"
@@ -1322,6 +1415,8 @@ def refresh_force_flow_agent() -> bool:
     old = spec.get("EnvironmentVariables") or {}
     kept = {name: value for name, value in old.items() if not name.startswith("FORCE_FLOW_HA_")}
     spec["EnvironmentVariables"] = {**kept, **_force_flow_ha_env()}
+    if only_if_new and spec["EnvironmentVariables"] == old:
+        return False
     runs = _launchctl("print", f"gui/{os.getuid()}/{label}") == 0
     return bool(write_and_bootstrap_launchagents([spec], agents_dir=agents_dir, boot=runs)) and runs
 
@@ -1518,6 +1613,24 @@ def probe_core_services(*, certs_dir: Path | None = None) -> dict[str, bool]:
     }
 
 
+#: What to say when an enabled seat cannot answer. The download has a program for Grok and for
+#: Gemini, and they need the login of the user. It has none for Claude.
+SILENT_SEATS = {
+    "grok": (
+        "No program with a login answers on port 4200, so this seat stays silent. "
+        "The login comes from the Grok program: `grok login --device-auth`"
+    ),
+    "gemini": (
+        "No program with a login answers on port 6543, so this seat stays silent. "
+        "Use your own API key: `sanctum onboard`"
+    ),
+    "claude": (
+        "No program answers on port 3456, so this seat stays silent. The download has no program "
+        "for a Claude subscription. Use your own API key: `sanctum onboard`"
+    ),
+}
+
+
 def probe_subscription_seats() -> dict[str, dict[str, Any]]:
     """Probe the three $0 flat-rate subscription proxies (Claude Max, Grok OAuth, Gemini AGY)."""
     return {
@@ -1534,7 +1647,8 @@ def probe_subscription_seats() -> dict[str, dict[str, Any]]:
         "gemini-agy": {
             "port": 6543,
             "seat": "gemini-31-pro",
-            "up": _probe_http("http://127.0.0.1:6543/health") or _probe_http("http://127.0.0.1:6543/v1/models"),
+            # Its list of models also answers without a login.
+            "up": _probe_http("http://127.0.0.1:6543/health"),
         },
     }
 
@@ -1641,7 +1755,8 @@ def update_rust_suite_if_needed(
     at once and restart the core agents, so it is skipped there unless ``force`` is set.
     The decision comes before any network call.
 
-    When the new suite does not work on this Mac, the programs from before come back.
+    When the new suite does not work on this Mac, the programs from before come back. An update
+    that stopped before it knew that gets its end here.
     """
     st = load_rust_state()
     if not st.get("release_tag"):
@@ -1651,10 +1766,11 @@ def update_rust_suite_if_needed(
             return True, OPERATOR_HUB_SUITE_SKIP
         if is_fleet_satellite_or_pinned():
             return True, SATELLITE_SUITE_SKIP
+    if not dry_run and (unfinished := _finish_the_last_update(st)):
+        return False, unfinished
 
     cur_tag = str(st.get("release_tag") or "")
     cur_sha = str(st.get("tar_sha256") or "")
-    old = dict(st)
     try:
         latest = fetch_latest_rust_release(transport=transport)
     except release_feed.FeedError as exc:
@@ -1697,6 +1813,7 @@ def update_rust_suite_if_needed(
                 "tar_sha256": actual_sha,
                 "binaries": binaries,
                 "updated_at": dt.datetime.now(dt.UTC).isoformat(),
+                NO_ANSWER_YET: has_local_model(st) or proxy_counts,
             }
         )
         save_rust_state(st)
@@ -1704,39 +1821,19 @@ def update_rust_suite_if_needed(
         return False, f"failed: {exc}{_undo_half_an_update()}"
 
     done = f"upgraded {cur_tag} -> {new_tag} ({len(binaries)} binaries)"
-    way_back = f". `sanctum haus rollback` puts {cur_tag} back" if _is_kept(old) else ""
+    kept_tag = kept_suite().get("release_tag")
+    way_back = f". `sanctum haus rollback` puts {kept_tag} back" if kept_tag else ""
     if not _restart_suite(st):
         return True, f"{done}{way_back}. {NOBODY_TO_ASK}"
     works, said = _ask_suite(st, proxy_counts=proxy_counts)
     if works:
         return True, f"{done}{', and ' if said else ''}{said}{way_back}"
-    if not way_back:
-        return False, f"{done}, but {said}.\n{brain.NEXT_STEPS}"
-
-    console.print(f"  [yellow]With {new_tag}, {escape(said)}. Putting {cur_tag} back…[/]")
-    try:
-        _put_suite_back()
-    except (OSError, RuntimeError) as exc:
-        return False, f"{done}, but {said}{_not_put_back(old, exc)}"
-    _restart_suite(st)
-    old_works, old_said = _ask_suite(st, proxy_counts=proxy_counts)
-    if old_works:
-        return False, (
-            f"{new_tag} does not work on this Mac: {said}.\n"
-            f"Sanctum put {cur_tag} back, and {old_said}. {_refusal(new_tag)}"
-        )
-    st = load_rust_state()
-    st.pop("went_back_from", None)
-    save_rust_state(st)
-    return False, (
-        f"{done}, but {said}.\nSanctum put {cur_tag} back, and there is no answer either. "
-        f"So {new_tag} is probably not the cause.\n{brain.NEXT_STEPS}"
-    )
+    return False, _go_back(st, done, said, proxy_counts=proxy_counts)
 
 
-def has_local_model(state: dict[str, Any]) -> bool:
+def has_local_model(state: dict[str, Any], which: str = "model_dir") -> bool:
     """False after ``--skip-model``: then there is no brain that could answer."""
-    folder = str(state.get("model_dir") or "")
+    folder = str(state.get(which) or "")
     return bool(folder) and any(Path(folder).glob("*.safetensors"))
 
 
@@ -1858,6 +1955,12 @@ def haus_install(
 
     # Step 1: Rust Suite binaries + mlx.metallib + ablation vectors
     if keep_because:
+        if _is_kept(suite):  # an update or a rollback stopped in the middle
+            try:
+                _put_suite_back()
+            except (OSError, RuntimeError) as exc:
+                console.print(f"[red]The install stopped{escape(_not_put_back(suite, exc))}.[/]")
+                raise typer.Exit(code=1) from exc
         tar_sha, binaries = str(suite.get("tar_sha256") or ""), list(suite.get("binaries") or [])
         console.print(
             f"\n[bold]Step 1.[/] Keeping the installed Rust suite {rust_rel['rust_tag']}, "
@@ -1879,6 +1982,8 @@ def haus_install(
 
     # Step 2: Per-machine mTLS PKI, IPC tokens, Keychain & hub support files
     console.print("[bold]Step 2.[/] Provisioning unique per-machine mTLS PKI, Keychain & Memory Vault…")
+    ca = certs_dir / "ca.crt"
+    old_ca = ca.read_bytes() if ca.is_file() else b""
     mint_local_pki(certs_dir, force=False)
     if has_daily_upkeep():
         fine, said = upkeep.renew_at_install(certs_dir)
@@ -1987,6 +2092,10 @@ def haus_install(
         specs, agents_dir=home / "Library" / "LaunchAgents", boot=not skip_boot
     )
     console.print(f"  [green]✓[/] Installed {len(written)} LaunchAgents")
+    if not skip_boot and ca.read_bytes() != old_ca:
+        # Step 5 has just started the others. Yoda on Signal has a job of its own.
+        started = {path.stem for path in written}
+        upkeep.restart(label for label in upkeep.CA_READERS if label not in started)
 
     fonts_ok, fonts_msg = ensure_sanctum_fonts()
     if fonts_ok:
@@ -2014,6 +2123,7 @@ def haus_install(
             "installed_at": dt.datetime.now(dt.UTC).isoformat(),
             "updated_at": dt.datetime.now(dt.UTC).isoformat(),
             **({"went_back_from": left} if keep_because and (left := refused_suite(suite)) else {}),
+            NO_ANSWER_YET: not skip_model,
         }
     )
 
@@ -2061,6 +2171,7 @@ def haus_install(
                     )
                 )
                 raise typer.Exit(code=1) from exc
+            _it_answered()
             console.print(
                 f"  [green]✓[/] The local brain answered a question in {answer.seconds:.1f}s"
             )
@@ -2199,10 +2310,13 @@ def haus_rollback() -> None:
 
 @app.command("start", help="Start/kickstart all installed Sanctum Rust LaunchAgents.")
 def haus_start() -> None:
-    if has_daily_upkeep():
-        upkeep.check_again(sanctum_root())
     agents_dir = Path.home() / "Library" / "LaunchAgents"
     installed = [label for label, _ in CORE_LAUNCHAGENTS if (agents_dir / f"{label}.plist").is_file()]
+    if has_daily_upkeep():
+        if not installed:  # after `sanctum uninstall`, for example
+            console.print(f"[red]✗[/] {NO_SUITE}.")
+            raise typer.Exit(code=1)
+        upkeep.check_again(sanctum_root())
     refused = [label for label in installed if not start_job(agents_dir / f"{label}.plist", label)]
     console.print(f"[green]✓[/] Started/reloaded {len(installed) - len(refused)} Sanctum Rust services.")
     if refused:
@@ -2225,6 +2339,7 @@ def haus_seats(
     ] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
+    wired: list[str] = []
     if enable:
         if is_operator_haus() and not force:
             console.print(
@@ -2232,7 +2347,11 @@ def haus_seats(
             )
             raise typer.Exit(code=0)
 
-        targets = ["grok", "gemini", "claude"] if enable.strip().lower() == "all" else [enable.strip().lower()]
+        wanted = enable.strip().lower()
+        if wanted not in (*SILENT_SEATS, "all"):
+            console.print("[red]✗[/] There is no such seat. Choose grok, gemini, claude or all.")
+            raise typer.Exit(code=1)
+        targets = list(SILENT_SEATS) if wanted == "all" else [wanted]
         home = Path.home()
         bin_dir = sanctum_root() / "bin"
         log_dir = sanctum_root() / "logs"
@@ -2275,16 +2394,23 @@ def haus_seats(
                         "StandardErrorPath": str(log_dir / "agy-proxy.log"),
                     }
                 )
-            wired = wire_subscription_seat_in_proxyd(config_path=cfg_path, seat=t)
-            console.print(
-                f"  [green]✓[/] Seat [bold]{t}[/]: "
-                + ("wired into proxyd config.yaml ($0 sub, council-mlx fallback)" if wired else "proxyd config.yaml not found (run `sanctum haus install` first)")
-            )
+            if not wire_subscription_seat_in_proxyd(config_path=cfg_path, seat=t):
+                console.print("[red]✗[/] proxyd config.yaml not found. Run `sanctum haus install` first.")
+                raise typer.Exit(code=1)
+            wired.append(t)
         if specs:
             written = write_and_bootstrap_launchagents(specs, agents_dir=agents_dir, boot=True)
             console.print(f"  [green]✓[/] Bootstrapped {len(written)} Rust subscription proxy LaunchAgent(s)")
+            time.sleep(3)  # they answer a moment after their start
 
     seats = probe_subscription_seats()
+    up = {name.split("-")[0]: info["up"] for name, info in seats.items()}
+    for t in wired:
+        console.print(
+            f"  [green]✓[/] Seat [bold]{t}[/]: wired into proxyd config.yaml ($0 sub, council-mlx fallback)"
+            if up[t]
+            else f"  [yellow]![/] Seat [bold]{t}[/]: {SILENT_SEATS[t]}"
+        )
     if json_output:
         print(json.dumps(seats, indent=2))
         return

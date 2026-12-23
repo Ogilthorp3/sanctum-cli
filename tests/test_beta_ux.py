@@ -9,13 +9,13 @@ import threading
 from typing import TYPE_CHECKING
 
 import httpx
+import pytest
 import yaml
 from typer.testing import CliRunner
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
-
-    import pytest
 
 from sanctum_cli import brain, hive_pulse
 from sanctum_cli.cli import app
@@ -185,6 +185,79 @@ def test_haus_resolve_client_cert_and_subscription_seats(
     res = runner.invoke(app, ["haus", "seats", "--json"])
     assert res.exit_code == 0, res.output
     assert json.loads(res.output)["grok-oauth"]["up"] is True
+
+
+@pytest.fixture
+def enable(tmp_path: Path) -> Callable[..., str]:
+    """``sanctum haus seats --enable``, after an install."""
+    file = haus_cmd.sanctum_root() / "sanctum-proxy" / "config.yaml"
+    haus_cmd.write_portable_proxyd_config(config_path=file, certs_dir=tmp_path, api_model_name="m")
+
+    def run(seat: str, exit_code: int = 0) -> str:
+        res = runner.invoke(app, ["haus", "seats", "--enable", seat])
+        assert res.exit_code == exit_code, res.output
+        return " ".join(res.output.split())
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("seat", "words"),
+    [
+        (
+            "claude",
+            "No program answers on port 3456, so this seat stays silent. The download has no program "
+            "for a Claude subscription. Use your own API key: `sanctum onboard`",
+        ),
+        (
+            "gemini",
+            "No program with a login answers on port 6543, so this seat stays silent. "
+            "Use your own API key: `sanctum onboard`",
+        ),
+        (
+            "grok",
+            "No program with a login answers on port 4200, so this seat stays silent. "
+            "The login comes from the Grok program: `grok login --device-auth`",
+        ),
+    ],
+)
+def test_a_seat_that_cannot_answer_is_not_green(
+    seat: str, words: str, enable: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The program for Gemini lists its models without a login too.
+    monkeypatch.setattr(haus_cmd, "_probe_http", lambda url, **_k: url.endswith(":6543/v1/models"))
+    said = enable(seat)
+    assert f"! Seat {seat}: {words}" in said
+    assert "✓" not in said
+    assert "LIVE" not in said
+
+    monkeypatch.setattr(haus_cmd, "_probe_http", lambda _url, **_k: True)
+    said = enable(seat)
+    assert f"✓ Seat {seat}: wired into proxyd config.yaml" in said
+    assert "silent" not in said
+
+
+def test_the_program_of_a_seat_starts_before_somebody_looks(
+    enable: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = haus_cmd.sanctum_root() / "bin" / "sanctum-grok-proxy"
+    program.parent.mkdir()
+    program.touch()
+    slept: list[float] = []
+    monkeypatch.setattr(haus_cmd.time, "sleep", slept.append)
+    monkeypatch.setattr(haus_cmd, "load_job", lambda _plist, _label: True)
+    monkeypatch.setattr(haus_cmd, "_probe_http", lambda url, **_k: ":4200" in url and bool(slept))
+    said = enable("all")
+    assert "✓ Seat grok" in said
+    assert "! Seat gemini" in said
+    assert "! Seat claude" in said
+
+
+def test_a_seat_without_a_suite_or_with_a_typo_is_an_error(enable: Callable[..., str]) -> None:
+    assert "Choose grok, gemini, claude or all" in enable("cluade", exit_code=1)
+    (haus_cmd.sanctum_root() / "sanctum-proxy" / "config.yaml").unlink()
+    said = enable("all", exit_code=1)
+    assert said == "✗ proxyd config.yaml not found. Run `sanctum haus install` first."
 
 
 def test_ui_loopback_server_snapshot_and_csrf_guards(monkeypatch: pytest.MonkeyPatch) -> None:

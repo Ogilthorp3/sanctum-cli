@@ -129,6 +129,7 @@ def _update_parts(*, dry_run: bool, skip_self_test: bool, cli_only: bool) -> Non
     from sanctum_cli.commands import dragon as dragon_cmd
     from sanctum_cli.commands import haus_cmd
     from sanctum_cli.commands import yoda as yoda_cmd
+    from sanctum_cli.devices import ha_green
 
     extra_failed = False
     if not cli_only and haus_cmd.is_rust_suite_installed():
@@ -139,6 +140,15 @@ def _update_parts(*, dry_run: bool, skip_self_test: bool, cli_only: bool) -> Non
         else:
             console.print(f"  [red]{r_msg}[/]")
             extra_failed = True
+        if not dry_run and haus_cmd.has_daily_upkeep():
+            # Only an install writes the files of the jobs. This one also depends on the pairing.
+            haus_cmd.refresh_force_flow_agent(only_if_new=True)
+            paired = ha_green.pairing()
+            if paired and not paired.phone:
+                console.print(
+                    "  [yellow]Home Assistant is paired, but no phone gets alerts yet.[/] "
+                    "Choose one: `sanctum onboard`"
+                )
 
     if not cli_only and dragon_cmd.is_dragon_installed():
         console.print("[bold]Step 2b.[/] Sanctum Dragon champion + mlx-lm")
