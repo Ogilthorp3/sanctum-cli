@@ -47,7 +47,6 @@ LOG_MAP: dict[str, list[str | Path]] = {
     "castellan":        ["castellan.log"],
     "thalamus":         ["thalamus.log"],
     "triage":           ["triage.log"],
-    "pressure-valve":   ["pressure-valve.log"],
     "endocrine-gland":  ["endocrine-gland.log"],
     "chi":              ["chi.log"],
     "dragon":           ["dragon.log"],

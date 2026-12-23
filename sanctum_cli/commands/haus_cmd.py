@@ -123,13 +123,18 @@ CORE_LAUNCHAGENTS: tuple[tuple[str, str], ...] = (
     ("haus.sanctum.chitti", "sanctum-chitti"),
     ("haus.sanctum.thalamus", "sanctum-thalamus"),
     ("haus.sanctum.triage", "sanctum-triage"),
-    ("haus.sanctum.pressure-valve", "sanctum-pressure-valve"),
     ("haus.sanctum.watchdog", "sanctumd"),
     ("haus.sanctum.castellan", "castellan"),
     ("haus.sanctum.chi", "sanctum-chi"),
     ("haus.sanctum.endocrine-gland", "sanctum"),
     ("haus.sanctum.r2d2", "sanctum"),
 )
+
+# Services that only older versions installed. The pressure valve was made for 1 Mac with 64 GB. It
+# counts the file cache of macOS as used memory, so almost every other Mac looks like an emergency
+# to it. It stopped the memory vault while the brain loaded its model, and nothing started the vault
+# again. It could also freeze or kill a virtual machine of the user.
+RETIRED_LAUNCHAGENTS = ("haus.sanctum.pressure-valve",)
 
 
 def sanctum_root() -> Path:
@@ -524,18 +529,49 @@ NOBODY_TO_ASK = (
 )
 
 
-def _start_lost_services() -> list[str]:
-    """Start each installed service that launchd does not have, and return their labels.
+def _remove_retired_services() -> None:
+    """Stop the services that only older versions installed, and remove their jobs."""
+    if not has_daily_upkeep():
+        return
+    for label in RETIRED_LAUNCHAGENTS:
+        plist_path = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
+        if plist_path.is_file():
+            _launchctl("bootout", f"gui/{os.getuid()}/{label}")
+            plist_path.unlink()
 
-    Up to 1.0.22 an install or an update could lose the brain: launchd refused the new job, and
-    nobody said so. When launchd has none of them, the user ran ``sanctum haus stop``.
-    """
+
+def services_in_launchd() -> dict[str, bool]:
+    """Each installed service of the suite, and whether launchd has it."""
     agents_dir, domain = Path.home() / "Library" / "LaunchAgents", f"gui/{os.getuid()}"
     installed = [label for label, _ in CORE_LAUNCHAGENTS if (agents_dir / f"{label}.plist").is_file()]
-    lost = [label for label in installed if _launchctl("print", f"{domain}/{label}") == 113]
-    if len(lost) == len(installed):
-        return []
-    return [label for label in lost if load_job(agents_dir / f"{label}.plist", label)]
+    return {label: _launchctl("print", f"{domain}/{label}") != 113 for label in installed}
+
+
+def lost_services() -> list[str]:
+    """The installed services that launchd does not have, although it has others of the suite.
+
+    When launchd has none of them, the user ran ``sanctum haus stop``.
+    """
+    services = services_in_launchd()
+    return [label for label, there in services.items() if not there] if any(services.values()) else []
+
+
+def _start_lost_services() -> list[str]:
+    """Start each lost service again, and return the labels of the ones that launchd took.
+
+    Up to 1.0.22 an install or an update could lose the brain: launchd refused the new job, and
+    nobody said so. And the pressure valve stopped the memory vault.
+    """
+    _remove_retired_services()
+    agents_dir = Path.home() / "Library" / "LaunchAgents"
+    return [label for label in lost_services() if load_job(agents_dir / f"{label}.plist", label)]
+
+
+def _care_for_services() -> str:
+    """The daily upkeep of the services. Returns the problem that is left, or ""."""
+    _start_lost_services()
+    lost = lost_services()
+    return f"macOS did not start {', '.join(lost)}. Run `sanctum haus start`." if lost else ""
 
 
 def _nothing_new(state: dict[str, Any], said: str, *, dry_run: bool) -> tuple[bool, str]:
@@ -1276,11 +1312,6 @@ def build_launchagent_specs(
                 "haus.sanctum.triage",
                 [str(bin_dir / "sanctum-triage"), "--interval", "30"],
                 log_name="triage.log",
-            ),
-            _plist(
-                "haus.sanctum.pressure-valve",
-                [str(bin_dir / "sanctum-pressure-valve")],
-                log_name="pressure-valve.log",
             ),
             _plist(
                 "haus.sanctum.watchdog",
@@ -2079,6 +2110,7 @@ def haus_install(
 
     # Step 5: LaunchAgent fleet
     console.print("[bold]Step 5.[/] Installing macOS LaunchAgent fleet (auto-starts on boot)…")
+    _remove_retired_services()
     specs = build_launchagent_specs(
         home=home,
         model_dir=model_dir,
@@ -2219,6 +2251,7 @@ def haus_status(
     ) if bin_dir.is_dir() else []
 
     certificates, problems = upkeep.report(sanctum_root()) if has_daily_upkeep() else (None, [])
+    lost = lost_services() if has_daily_upkeep() else []
     info = {
         "installed": is_rust_suite_installed() or is_operator_haus(),
         "operator_haus": is_operator_haus(),
@@ -2229,6 +2262,7 @@ def haus_status(
         "probes": probes,
         "certificates_end": certificates.ends.isoformat() if certificates else None,
         "upkeep_problems": problems,
+        "lost_services": lost,
         "suite_before": kept_suite().get("release_tag"),
         "suite_left_out": refused_suite(st).get("release_tag"),
     }
@@ -2254,6 +2288,8 @@ def haus_status(
     if certificates and not certificates.urgent:
         who = "Sanctum does not renew them" if certificates.cannot else "Sanctum renews them itself"
         console.print(f"[dim]Certificates: valid until {certificates.ends:%Y-%m-%d}. {who}.[/]")
+    if lost:
+        console.print(f"[red]✗[/] Not running: {', '.join(lost)}. `sanctum haus start` starts it.")
     for problem in problems:
         console.print(f"[red]✗[/] {escape(problem)}")
 
@@ -2316,6 +2352,7 @@ def haus_start() -> None:
         if not installed:  # after `sanctum uninstall`, for example
             console.print(f"[red]✗[/] {NO_SUITE}.")
             raise typer.Exit(code=1)
+        _remove_retired_services()
         upkeep.check_again(sanctum_root())
     refused = [label for label in installed if not start_job(agents_dir / f"{label}.plist", label)]
     console.print(f"[green]✓[/] Started/reloaded {len(installed) - len(refused)} Sanctum Rust services.")
@@ -2446,7 +2483,11 @@ def haus_heartbeat() -> None:
         console.print("[yellow]chitti (:2188) unreachable[/]")
     problems: list[str] = []
     if has_daily_upkeep():
-        problems = upkeep.run(sanctum_root(), has_brain=has_local_model(load_rust_state()))
+        problems = upkeep.run(
+            sanctum_root(),
+            has_brain=has_local_model(load_rust_state()),
+            services=_care_for_services,
+        )
     for problem in problems:
         console.print(f"[red]✗[/] {escape(problem)}")
     if problems or not posted:
@@ -2456,6 +2497,7 @@ def haus_heartbeat() -> None:
 @app.command("stop", help="Stop all installed Sanctum Rust LaunchAgents.")
 def haus_stop() -> None:
     domain = f"gui/{os.getuid()}"
-    codes = [_launchctl("bootout", f"{domain}/{label}") for label, _ in CORE_LAUNCHAGENTS]
+    labels = (*dict(CORE_LAUNCHAGENTS), *RETIRED_LAUNCHAGENTS)
+    codes = [_launchctl("bootout", f"{domain}/{label}") for label in labels]
     # 36 means that the job is still ending, so it stops too.
     console.print(f"[green]✓[/] Stopped {sum(code in (0, 36) for code in codes)} Sanctum Rust services.")

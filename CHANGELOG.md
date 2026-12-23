@@ -90,7 +90,16 @@ The chat:
 - **`sanctum chat` waits for the brain.** After a start or an update the brain reads its model first.
   Before, the chat stopped with "connection refused". Now it tells you that it waits.
 - **`sanctum status` names the model that `sanctum chat` asks.** Before, it said `claude` also on a Mac
-  without any model. For `sanctum doctor`, a provider that you did not set up is no longer a fault.
+  without any model.
+
+The setup and the checks:
+
+- **The setup says what macOS will ask.** macOS asks if your Terminal may read your files. Before, the
+  setup waited for your answer without a word.
+- **`sanctum setup`, the setup in your browser, fits a normal Mac.** It names the right steps for
+  Tailscale, and you can go on without it. It no longer shows permissions that your Mac does not need.
+- **`sanctum doctor` names real faults only.** Before, it said "failed" about a brain that works, a
+  provider that you did not set up, and a system user that a normal install does not have.
 
 The backup:
 
@@ -124,7 +133,13 @@ Updates and services:
   suite from before back.
 - **Every service comes back after an update.** macOS refuses to start a service again while the old
   one still ends, and the brain needs a few seconds for that. `sanctum update` and `sanctum haus start`
-  now wait. Is a service missing after an older update? `sanctum haus start` brings it back.
+  now wait.
+- **A service that is lost comes back.** Your Mac looks for it once a day and starts it. When macOS
+  refuses, you see a message. `sanctum haus status` and `sanctum self-test` name the service too.
+- **The pressure valve is gone.** This service stopped other programs when the memory of the Mac got
+  low, but it counted wrong. It switched the memory vault off while the brain started, and nothing
+  switched it on again. It could also stop a virtual machine of yours. This version removes it from
+  your Mac, and starts the memory vault again.
 - **The local certificates do not end any more.** The brain and the proxy on your Mac need them. They
   last 1 year, and nothing made new ones. Now your Mac looks at them once a day. It makes new ones 30
   days before the end, and restarts the services between 02:00 and 05:00. In the last 14 days it does
@@ -137,7 +152,8 @@ Updates and services:
 - **Quiet hours follow your own time zone.** A new install writes `instance.timezone` of your settings,
   or the zone of your Mac. `rust-v1.0.12` knows only UTC and the East Coast of North America.
 - **The self-test names the command that helps.** A Mac without a model, or without Node, is no fault.
-  `sanctum haus start` without a Rust suite is one, and says so.
+  `sanctum haus start` without a Rust suite is one, and says so. After an uninstall, `sanctum chat`
+  names `sanctum haus install`.
 - **`sanctum haus seats --enable` tells you when a seat stays silent,** and what to do.
 - **`sanctum logs` finds the logs of a normal install.** Before, it looked in the folder of an older
   setup.

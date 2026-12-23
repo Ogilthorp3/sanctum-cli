@@ -141,6 +141,9 @@ class Mac:
         if argv[0] == "/usr/bin/osascript":
             self.messages.append(argv[-1])
             return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[:2] == ["launchctl", "print"]:  # does launchd have this service?
+            known = argv[2].split("/")[-1] in self.loaded
+            return subprocess.CompletedProcess(argv, 0 if known else 113, "", "")
         assert argv[:3] == ["launchctl", "kickstart", "-k"], argv
         label = argv[3].split("/")[-1]
         if label in self.refuses:

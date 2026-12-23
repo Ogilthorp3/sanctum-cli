@@ -224,7 +224,7 @@ def test_portable_configs_and_launchagents_ram_tiers(tmp_path: Path) -> None:
     inst_parsed = yaml.safe_load(inst_cfg.read_text(encoding="utf-8"))
     assert inst_parsed["instance"]["role"] == "hub"
 
-    # Build LaunchAgent specs for 64GB M4 Pro (full hub parity: 2 cathedrals + ablation + prewarm + memory + pressure-valve + endocrine + r2d2)
+    # Build LaunchAgent specs for 64GB M4 Pro (full hub parity: 2 cathedrals + ablation + prewarm + memory + endocrine + r2d2)
     adapter_dir = tmp_path / "models" / "adapters" / "champ"
     adapter_dir.mkdir(parents=True)
     (adapter_dir / "adapters.safetensors").write_bytes(b"TENSORS")
@@ -253,7 +253,7 @@ def test_portable_configs_and_launchagents_ram_tiers(tmp_path: Path) -> None:
     assert len(specs_64) == len(haus_cmd.CORE_LAUNCHAGENTS)
     assert "haus.sanctum.mlx-coder" in specs_64
     assert "haus.sanctum.memory-vault" in specs_64
-    assert "haus.sanctum.pressure-valve" in specs_64
+    assert not set(haus_cmd.RETIRED_LAUNCHAGENTS) & set(specs_64)
     assert "haus.sanctum.endocrine-gland" in specs_64
     assert specs_64["haus.sanctum.endocrine-gland"]["ProgramArguments"] == [
         "/opt/homebrew/bin/sanctum",

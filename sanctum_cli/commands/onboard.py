@@ -376,8 +376,9 @@ def _run_data_chapter(
     ``--yes`` skips both confirms. Without a cloud account, or without the keys of the store,
     there is no backup, and the other chapters still come.
     """
-    # Pre-flight estimate.
+    # Pre-flight estimate. Its first look into Documents waits for the answer of the user.
     console.print("\n  [bold]Pre-flight estimate[/]")
+    console.print("  Does macOS ask if this app may read your files? Click Allow: the backup needs it.")
     backup_cmd.backup_estimate(recipe=recipe, json_output=False)
 
     if not yes and not Confirm.ask("\nproceed?", default=True):

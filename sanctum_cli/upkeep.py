@@ -1,7 +1,7 @@
-"""The daily upkeep of an installed Mac: certificates that never end, and logs that stay small.
+"""The daily upkeep of an installed Mac: services that run, certificates that never end, small logs.
 
-The local certificates last 1 year, the background services write their logs without end, and
-nobody looks after a private Mac. So ``sanctum haus heartbeat``, a job that runs every 5 minutes,
+macOS can lose a service, the local certificates last 1 year, the background services write their
+logs without end, and nobody looks after a private Mac. So ``sanctum haus heartbeat``, a job that runs every 5 minutes,
 calls :func:`run`. Each part works at most once a day. A problem stays visible until its part works
 again.
 """
@@ -533,8 +533,17 @@ def _show_on_screen(text: str) -> None:
         )
 
 
-def run(root: Path, *, has_brain: bool, now: dt.datetime | None = None) -> list[str]:
-    """Do the work of today, once. Returns the open problems, also those of an earlier run."""
+def run(
+    root: Path,
+    *,
+    has_brain: bool,
+    services: Callable[[], str] = lambda: "",
+    now: dt.datetime | None = None,
+) -> list[str]:
+    """Do the work of today, once. Returns the open problems, also those of an earlier run.
+
+    ``services`` looks after the services, and returns the problem that is left, or "".
+    """
     now = now or dt.datetime.now().astimezone()
     today = now.date().isoformat()
     state = _read_state(root)
@@ -544,6 +553,7 @@ def run(root: Path, *, has_brain: bool, now: dt.datetime | None = None) -> list[
         return _care_for_certificates(root, now, has_brain=has_brain, failed_before=failed_before)
 
     parts: dict[str, Callable[[], str | None]] = {
+        "services": services,
         "certificates": certificates,
         "logs": lambda: _care_for_logs(root, now),
     }

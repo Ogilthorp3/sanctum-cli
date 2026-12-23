@@ -831,6 +831,21 @@ def probe_vault_armor() -> ProbeResult:
     return ProbeResult(False, f"{name} ({volume}) not found by diskutil")
 
 
+def probe_background_services() -> ProbeResult:
+    """launchd has every installed service. The other probes ask only some of them."""
+    from sanctum_cli.commands import haus_cmd
+
+    if not haus_cmd.has_daily_upkeep():
+        why = "other tools look after the services of this Mac"
+        return ProbeResult(True, not_applicable=True, reason=why)
+    services = haus_cmd.services_in_launchd()
+    lost = [label for label, there in services.items() if not there]
+    if services and not lost:
+        return ProbeResult(True, f"macOS has all {len(services)} of them")
+    names = ", ".join(lost) if len(lost) < len(services) else "nothing runs"
+    return ProbeResult(False, f"{names}{_start_it()}")
+
+
 def probe_service_user_wave1() -> ProbeResult:
     """Wave-1 control plane runs as the dedicated ``sanctum`` service user.
 
@@ -874,6 +889,7 @@ PROBES: list[Probe] = [
     Probe("proxyd routing (:4040)", _haus_only("proxyd", probe_proxyd)),
     Probe("proxy key provisioned", _haus_only("proxy-key", probe_proxy_key)),
     Probe("Force Flow (:4077)", _haus_only("force-flow", probe_force_flow)),
+    Probe("background services", _haus_only("services", probe_background_services)),
     Probe("service user wave-1", _haus_only("service-user", probe_service_user_wave1)),
     Probe("chitti samskara (:2188)", _haus_only("chitti", probe_chitti_samskara)),
     Probe("TCC grants", _haus_only("tcc", probe_tcc_grants)),

@@ -283,6 +283,7 @@ def _write_settings(cli: dict[str, Any]) -> None:
     [
         (["chat"], {"default_provider": "claude", "providers": {"claude": {"via": "direct"}}}),
         (["code"], {"default_provider": "gemini", "providers": {"claude": {"via": "direct"}}}),
+        (["code"], {"providers": {"claude": {"via": "proxy", "endpoint": "http://127.0.0.1:3456"}}}),
         (
             ["chat"],
             {
