@@ -484,8 +484,9 @@ def probe_config_valid() -> ProbeResult:
 def probe_backup_recent() -> ProbeResult:
     """The newest backup is there, and it is not old.
 
-    A haus with its own daily backup job leaves a mark in ``backup-canary.status``. No other Mac
-    has that file, so there the backup store itself answers, as in ``sanctum status``.
+    A haus with its own daily backup job leaves a mark in ``backup-canary.status``. On other Macs
+    the job of ``sanctum backup schedule`` knows, and without that job the backup store itself
+    answers, as in ``sanctum status``.
     """
     state_file = Path.home() / ".sanctum/state/backup-canary.status"
     if state_file.is_file():
@@ -495,7 +496,10 @@ def probe_backup_recent() -> ProbeResult:
             return ProbeResult(False, f"last backup {age_h:.0f}h ago — daily cron may be down")
         return ProbeResult(True, f"last backup {age_h:.1f}h ago")
 
-    from sanctum_cli.commands import status
+    from sanctum_cli.commands import backup_schedule, status
+
+    if (daily := backup_schedule.health()) is not None:
+        return ProbeResult(*daily)
 
     try:
         backups = status.collect_backups(config.load())

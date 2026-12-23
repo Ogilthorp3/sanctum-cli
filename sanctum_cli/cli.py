@@ -20,15 +20,8 @@ from rich.text import Text
 from sanctum_cli import __version__, haus
 from sanctum_cli.commands import agent as agent_cmd
 from sanctum_cli.commands import backup as backup_cmd
-from sanctum_cli.commands import brainstorm as brainstorm_cmd
-from sanctum_cli.commands import bridge as bridge_cmd
 from sanctum_cli.commands import (
-    bug_report as bug_report_cmd,
-)
-from sanctum_cli.commands import chat as chat_cmd
-from sanctum_cli.commands import cloud as cloud_cmd
-from sanctum_cli.commands import code as code_cmd
-from sanctum_cli.commands import (
+    backup_schedule,
     config_cmd,
     doctor,
     endocrine_cmd,
@@ -40,6 +33,14 @@ from sanctum_cli.commands import (
     ui_cmd,
     vault_armor_cmd,
 )
+from sanctum_cli.commands import brainstorm as brainstorm_cmd
+from sanctum_cli.commands import bridge as bridge_cmd
+from sanctum_cli.commands import (
+    bug_report as bug_report_cmd,
+)
+from sanctum_cli.commands import chat as chat_cmd
+from sanctum_cli.commands import cloud as cloud_cmd
+from sanctum_cli.commands import code as code_cmd
 from sanctum_cli.commands import council as council_cmd
 from sanctum_cli.commands import deadman as deadman_cmd
 from sanctum_cli.commands import devices as devices_cmd
@@ -80,7 +81,7 @@ from sanctum_cli.commands.node import node_app
 from sanctum_cli.commands.pact_cmd import pact_app
 from sanctum_cli.commands.safari_cmd import safari_app
 from sanctum_cli.commands.tailnet import tailnet_app
-from sanctum_cli.errors import ExitCode, SanctumError
+from sanctum_cli.errors import ExitCode, SanctumError, UserError
 from sanctum_cli.haus import haus_required
 from sanctum_cli.install_path import InstallPathError, enforce_install_path
 
@@ -913,6 +914,55 @@ def backup_restore_top(
 ) -> None:
     try:
         backup_cmd.backup_restore(snapshot=snapshot, target=target, repo=repo)
+    except SanctumError as exc:
+        _report(exc)
+        raise typer.Exit(code=int(exc.exit_code)) from exc
+
+
+@backup_app.command(
+    "schedule",
+    help="The backup that runs by itself every day: show it, or switch it on or off.",
+)
+def backup_schedule_top(
+    on: Annotated[bool, typer.Option("--on", help="Back up every day from now on.")] = False,
+    off: Annotated[
+        bool, typer.Option("--off", help="Stop the daily backup. The store keeps its backups.")
+    ] = False,
+    recipe: Annotated[
+        str, typer.Option("--recipe", "-r", help="What to back up (with --on).")
+    ] = backup_schedule.DEFAULT_RECIPE,
+    at: Annotated[
+        str, typer.Option("--at", help="Time of day, for example 02:00 (with --on).")
+    ] = backup_schedule.DEFAULT_AT,
+    keep_all: Annotated[
+        bool, typer.Option("--keep-all", help="Never remove old backups (with --on).")
+    ] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    try:
+        if on and off:
+            msg = "--on and --off cannot be used together"
+            raise UserError(msg)
+        if on:
+            backup_schedule.switch_on(recipe=recipe, at=at, keep_all=keep_all)
+        elif off:
+            backup_schedule.switch_off()
+        elif not backup_schedule.show(json_output=json_output):
+            raise typer.Exit(code=1)
+    except SanctumError as exc:
+        _report(exc)
+        raise typer.Exit(code=int(exc.exit_code)) from exc
+
+
+@backup_app.command("tick", hidden=True, help="One run of the daily backup. launchd starts it.")
+def backup_tick_top(
+    recipe: Annotated[str, typer.Option("--recipe")],
+    at: Annotated[str, typer.Option("--at")],
+    keep_all: Annotated[bool, typer.Option("--keep-all")] = False,
+) -> None:
+    try:
+        if not backup_schedule.tick(recipe=recipe, at=at, keep_all=keep_all):
+            raise typer.Exit(code=1)
     except SanctumError as exc:
         _report(exc)
         raise typer.Exit(code=int(exc.exit_code)) from exc

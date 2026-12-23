@@ -20,7 +20,7 @@ The beta-safe command set runs on any Mac:
 | `sanctum onboard` | recipe → cloud wizard → first backup → restore canary | ✅ |
 | `sanctum doctor` / `--ship` | Health probes + six-gate module ship bar | ✅ |
 | `sanctum self-test` | Honest, tier-aware health check | ✅ |
-| `sanctum backup` | Recipes (`family` / `operator` / `code`) over R2 / B2 / Google Drive | ✅ |
+| `sanctum backup` | Recipes (`family` / `operator` / `code`) over R2 / B2 / Google Drive, by hand or every day | ✅ |
 | `sanctum cloud setup` | Guided cloud-backend wizard | ✅ |
 | `sanctum net check / optimize / speedtest` | NAT/DMZ topology wizard + bandwidth probe | ✅ |
 | `sanctum config validate` | Schema-check `instance.yaml` with a precise pointer | ✅ |
@@ -89,7 +89,8 @@ Day to day:
 
 ```bash
 sanctum status                       # one-line health: backup age, disk, providers
-sanctum backup run --recipe family   # run a backup (they do not run by themselves yet)
+sanctum backup run --recipe family   # run a backup now
+sanctum backup schedule --on         # back up every day, and check the store every week
 sanctum keys backup ~/Desktop/k.enc  # copy the backup key, then keep the file elsewhere
 sanctum self-test                    # honest, tier-aware health check
 sanctum doctor --ship backup         # score a module against the six ship-bar gates

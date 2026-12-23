@@ -43,7 +43,7 @@ from rich.text import Text
 from sanctum_cli import config, recipes
 from sanctum_cli.backends import b2, gdrive, r2
 from sanctum_cli.commands import backup as backup_cmd
-from sanctum_cli.commands import keys_backup
+from sanctum_cli.commands import backup_schedule, haus_cmd, keys_backup
 from sanctum_cli.commands import net as net_cmd
 from sanctum_cli.devices.base import NetContext as _NetContext
 from sanctum_cli.errors import ConfigError, LocalError, SanctumError, UserError
@@ -414,11 +414,35 @@ def _run_data_chapter(
 
     # First real backup.
     console.print("\n  [bold]First backup[/]")
-    backup_cmd.backup_run(recipe=recipe, script=None, dry_run=False)
+    try:
+        backup_cmd.backup_run(recipe=recipe, script=None, dry_run=False)
+    except backup_cmd.IncompleteBackupError as exc:  # the rest is saved, so the setup goes on
+        console.print(f"  {exc.message}. {exc.fix}", style="yellow", markup=False)
 
     # Restore canary.
     console.print("\n  [bold]Restore canary[/]")
-    return _run_canary()
+    outcome = _run_canary()
+    if outcome is not CanaryOutcome.FAILED:
+        _offer_daily_backup(recipe=recipe, yes=yes)
+    return outcome
+
+
+def _offer_daily_backup(*, recipe: str, yes: bool) -> None:
+    """One backup gets old. Offer the job that repeats it, while the user is there to allow it."""
+    if haus_cmd.is_operator_haus() or backup_schedule.load_schedule() is not None:
+        return
+    console.print("\n  [bold]Daily backup[/]")
+    if not yes and not Confirm.ask(
+        f"Back up by itself every day at {backup_schedule.DEFAULT_AT}?", default=True
+    ):
+        console.print("  [dim]later: sanctum backup schedule --on[/]")
+        return
+    try:
+        backup_schedule.switch_on(recipe=recipe)
+    except SanctumError as exc:
+        console.print(f"  [yellow]{exc.message}[/]")
+        if exc.fix:
+            console.print(f"  [dim]{exc.fix}[/]")
 
 
 # ── Surface polish ────────────────────────────────────────────────────
@@ -546,6 +570,11 @@ def onboard_command(
     else:  # SKIPPED
         console.print("  [dim]Backup canary skipped — nothing to round-trip[/]")
     recap_rows.append((title, _canary_recap_status(canary)))
+    if canary is not CanaryOutcome.FAILED and not haus_cmd.is_operator_haus():
+        daily = backup_schedule.load_schedule()
+        recap_rows.append(
+            ("Daily backup", f"every day at {daily.at}" if daily else "off: sanctum backup schedule --on")
+        )
     for saved in key_copy:
         recap_rows.append(("Backup key", "copy saved" if saved else "only on this Mac"))
 
@@ -591,9 +620,13 @@ def onboard_command(
 
     # The "verified the restore" boast is true ONLY on a clean round-trip — never
     # claim it over a failed/skipped canary (the panel must agree with the recap).
+    daily = backup_schedule.load_schedule()
     _tail = (
-        "Backups do not run by themselves yet. Make the next one with "
-        f"[cyan]sanctum backup run --recipe {escape(recipe)}[/].\n"
+        f"The next backups run by themselves, every day at {daily.at}.\n"
+        if daily
+        else "Backups do not run by themselves yet. Make the next one with "
+        f"[cyan]sanctum backup run --recipe {escape(recipe)}[/], or let your Mac make one every "
+        "day with [cyan]sanctum backup schedule --on[/].\n"
     )
     if canary is CanaryOutcome.VERIFIED:
         _intro = (

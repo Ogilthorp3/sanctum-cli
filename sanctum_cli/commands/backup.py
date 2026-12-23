@@ -8,8 +8,10 @@ restore — so operators don't have to remember the restic incantations.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
+import socket
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,10 +31,25 @@ err = Console(stderr=True)
 DEFAULT_BACKUP_SCRIPT = Path("~/Backups/sanctum-backup.sh").expanduser()
 SNAPSHOTS_TIMEOUT_S = 30
 BACKUP_TIMEOUT_S = 60 * 60  # 1h cap on a recipe-driven backup
+RESTIC_INCOMPLETE = 3  # restic saved the backup, but could not read every file
 ESTIMATE_TIMEOUT_S = 60
 R2_FREE_TIER_GB = 10
+DAILY_TAG = "daily"
+ERROR_LINES_SHOWN = 10
 
 RepoFilter = Literal["primary", "secondary", "all"]
+
+
+class NoPermissionError(LocalError):
+    """macOS does not let this program read a folder of the backup."""
+
+
+class IncompleteBackupError(LocalError):
+    """The backup is in the store, but some files are missing from it."""
+
+    def __init__(self, message: str, *, fix: str | None, needs_you: bool) -> None:
+        super().__init__(message, fix=fix)
+        self.needs_you = needs_you
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,7 +201,7 @@ def _backup_recipe(name: str, *, dry_run: bool) -> None:
         cmd = ["restic", "-r", repo.path, "backup"]
         if dry_run:
             cmd.append("--dry-run")
-        cmd.extend(["--tag", "daily", "--tag", recipe_tag(name)])
+        cmd.extend(["--host", host_name(), "--tag", DAILY_TAG, "--tag", recipe_tag(name)])
         cmd.extend(["--exclude-file", str(excludes_path), "--exclude-caches"])
         cmd.extend(str(s) for s in sources)
 
@@ -197,17 +214,37 @@ def _backup_recipe(name: str, *, dry_run: bool) -> None:
         for s in sources:
             console.print(f"  [dim]+[/] {s}")
 
-        proc = subprocess.Popen(
+        errors: list[str] = []
+        last = ""
+        with subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env
-        )
-        if proc.stdout is None:  # pragma: no cover
-            msg = "restic stdout pipe missing"
-            raise LocalError(msg)
-        for line in proc.stdout:
-            console.print(line.rstrip())
-        rc = proc.wait(timeout=BACKUP_TIMEOUT_S)
-        if rc != 0:
-            msg = f"restic backup failed with rc={rc}"
+        ) as proc:
+            if proc.stdout is None:  # pragma: no cover
+                msg = "restic stdout pipe missing"
+                raise LocalError(msg)
+            try:
+                for raw in proc.stdout:
+                    line = raw.rstrip()
+                    if line.lower().startswith("error: "):
+                        errors.append(line[len("error: ") :])
+                        if len(errors) > ERROR_LINES_SHOWN:
+                            continue
+                    last = line or last
+                    console.print(line, markup=False)
+                rc = proc.wait(timeout=BACKUP_TIMEOUT_S)
+            except BaseException:
+                proc.terminate()  # restic gives its lock back
+                raise
+        if len(errors) > ERROR_LINES_SHOWN:
+            console.print(f"[dim]… and {len(errors) - ERROR_LINES_SHOWN} more files[/]")
+        if rc == RESTIC_INCOMPLETE:
+            missing = _missing_files(errors, dry_run=dry_run)
+            if missing is not None and not dry_run:
+                raise missing
+            if missing is not None:
+                console.print(f"{missing.message}. {missing.fix}", style="yellow", markup=False)
+        elif rc != 0:
+            msg = f"restic backup failed with rc={rc}: {last_words(last)}"
             raise LocalError(msg)
         console.print(
             f"[green]✓[/] recipe {name!r} backup complete"
@@ -219,6 +256,76 @@ def _backup_recipe(name: str, *, dry_run: bool) -> None:
             hive_pulse.maybe_heartbeat("backup")
     finally:
         excludes_path.unlink(missing_ok=True)
+
+
+def _missing_files(errors: list[str], *, dry_run: bool) -> IncompleteBackupError | None:
+    """Which files restic could not read, and what to do about it.
+
+    A file that disappeared between the look into the folder and the copy is not a problem."""
+    left = [e for e in errors if "no such file or directory" not in e]
+    if errors and not left:
+        return None
+    begin = "a backup would leave out" if dry_run else "the backup is saved without"
+    denied = [e for e in left if "not permitted" in e or "permission denied" in e]
+    # restic gets this answer for a file that iCloud keeps, and that is not on the disk.
+    away = [e for e in left if "resource deadlock avoided" in e]
+    if denied:
+        msg = f"{begin} {_files(denied)}, because macOS did not let it read them"
+        fix = "Open System Settings > Privacy & Security > Files and Folders, and allow the folder"
+    elif away and len(away) == len(left):
+        msg = f"{begin} {_files(away)}, because they are in iCloud and not on this Mac"
+        fix = "Finder > right click on the folder > Keep Downloaded"
+    else:
+        msg = f"{begin} {_files(left)}, because they could not be read"
+        fix = "Look at the lines that start with `error:` above"
+    return IncompleteBackupError(msg, fix=fix, needs_you=len(away) != len(left) or not left)
+
+
+def _files(errors: list[str]) -> str:
+    """How many files, and the first of them. restic writes: open /path/to/file: reason."""
+    if not errors:
+        return "some files"
+    first = errors[0].rsplit(": ", 1)[0].split(" ", 1)[-1]
+    return f"{len(errors)} files (for example {first})" if len(errors) > 1 else f"1 file ({first})"
+
+
+def last_words(stderr: str) -> str:
+    """The line in which restic says why it stopped."""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    fatal = [line for line in lines if line.startswith("Fatal: ")]
+    return (fatal or lines or ["it gave no reason"])[-1].removeprefix("Fatal: ")[:200]
+
+
+def host_name() -> str:
+    """The name under which the store knows this Mac. The first one is kept for good.
+
+    A router can change the network name, and macOS does it when another Mac has the same one.
+    restic would take the Mac for a new one: it would read every file again, and the rule for old
+    backups would no longer see the earlier ones."""
+    kept = Path.home() / ".sanctum" / "state" / "backup-host-name"
+    with contextlib.suppress(OSError):
+        if name := kept.read_text(encoding="utf-8").strip():
+            return name
+    name = _network_name()
+    with contextlib.suppress(OSError):
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_text(name + "\n", encoding="utf-8")
+    return name
+
+
+def _network_name() -> str:
+    try:
+        out = subprocess.run(
+            ["/usr/sbin/scutil", "--get", "LocalHostName"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return socket.gethostname()
+    name = out.stdout.strip()
+    return f"{name}.local" if out.returncode == 0 and name else socket.gethostname()
 
 
 def recipe_tag(name: str) -> str:
@@ -400,8 +507,7 @@ def _restic_snapshots(repo: _Repo, env: dict[str, str]) -> list[_Snap]:
         msg = f"{repo.label} did not answer within {SNAPSHOTS_TIMEOUT_S} seconds"
         raise LocalError(msg, fix="check your internet connection, then try again") from exc
     if out.returncode != 0:
-        last = (out.stderr.strip().splitlines() or ["restic failed"])[-1]
-        msg = f"restic snapshots failed for {repo.label}: {last}"
+        msg = f"restic snapshots failed for {repo.label}: {last_words(out.stderr)}"
         raise LocalError(msg)
     data = json.loads(out.stdout or "[]")
     return [

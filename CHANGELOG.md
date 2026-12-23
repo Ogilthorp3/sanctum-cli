@@ -5,6 +5,28 @@ All notable changes to `sanctum-cli` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.24] - Unreleased
+
+This release is for the years after the first hour.
+
+### Added
+
+- **A backup that runs by itself.** `sanctum backup schedule --on` makes a backup every day at 02:00, or
+  as soon as your Mac is awake again. The first setup offers it too. Once a week it reads some of your own
+  files back from the store and compares them with the ones on your Mac.
+- **Old backups go away, but only from a store that is proven.** The store keeps 7 daily, 5 weekly and 12
+  monthly backups. `--keep-all` keeps every backup.
+- **You hear about a backup that fails.** A problem that needs you shows a message on your screen.
+  `sanctum status` and `sanctum self-test` name it too. macOS can ask if the backup may read your
+  Documents and Desktop: click Allow. After an update of Homebrew it can ask again.
+
+### Fixed
+
+- **A backup that misses files says which ones, and why.** Before, it stopped with `rc=3`. Files that are
+  only in iCloud, and not on your Mac, are not in the backup. The message says how to change that.
+- **The store still knows your Mac when a router gives it another name.** Before, the next backup read
+  every file again. Your first backup with this version does that 1 time.
+
 ## [1.0.23] - Unreleased
 
 This release makes the first hour work: the install, the first chat and the first backup.

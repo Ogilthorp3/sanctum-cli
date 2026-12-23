@@ -274,7 +274,10 @@ def collect(cfg: config.Config) -> dict[str, Any]:
         Path(cfg.cli.telemetry.path).expanduser(),
         cfg.cli.telemetry.aggregate_window_days,
     )
+    from sanctum_cli.commands import backup_schedule
+
     return {
+        "daily_backup": backup_schedule.as_dict(),
         "instance": cfg.instance.name,
         "host": socket.gethostname(),
         "default_provider": cfg.cli.default_provider,
@@ -348,6 +351,13 @@ def render_table(snap: dict[str, Any]) -> None:
                 b.detail or "",
             )
         console.print(bk)
+        daily = snap["daily_backup"]
+        if daily["on"]:
+            mark = "[green]✓[/]" if daily["ok"] else "[red]✗[/]"
+            console.print(f"{mark} daily backup at {daily['at']}: ", end="")
+            console.print(daily["detail"], markup=False, highlight=False)
+        else:
+            console.print("[dim]daily backup is off · switch it on: sanctum backup schedule --on[/]")
         console.print()
 
     console.print(
@@ -362,6 +372,7 @@ def render_json(snap: dict[str, Any]) -> str:
         "default_provider": snap["default_provider"],
         "disk": _dataclass_dict(snap["disk"]),
         "backups": [_dataclass_dict(b) for b in snap["backups"]],
+        "daily_backup": snap["daily_backup"],
         "telemetry": _dataclass_dict(snap["telemetry"]),
     }
     return json.dumps(out, indent=2)

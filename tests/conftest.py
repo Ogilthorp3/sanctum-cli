@@ -275,6 +275,15 @@ def _haus_present(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.fixture(autouse=True)
+def _setup_does_not_offer_the_daily_backup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first setup ends with an offer that gives launchd a job.
+
+    The tests of the setup feed their answers line by line, so a question that they do not know
+    would take the answer of the next one. ``test_backup_schedule.py`` tests the offer itself."""
+    monkeypatch.setattr("sanctum_cli.commands.onboard._offer_daily_backup", lambda **_: None)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_mesh_tracker(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the mesh tracker default off any LIVE loopback service.
 
