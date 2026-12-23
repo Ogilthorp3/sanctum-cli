@@ -326,10 +326,8 @@ def test_a_certificate_from_a_wrong_clock_is_replaced(certs: Path) -> None:
     assert found is not None and found.urgent and found.signer is None
 
 
-def test_newer_versions_of_python_accept_the_certificates(mac: Mac, certs: Path) -> None:
+def connect_like_a_newer_python(mac: Mac, certs: Path) -> None:
     """From Python 3.13 on, every TLS client checks like this."""
-    haus_cmd.mint_local_pki(certs, force=True)
-    mac.proxy.start()
     context = ssl.create_default_context(cafile=str(certs / "ca.crt"))
     context.verify_flags |= ssl.VERIFY_X509_STRICT
     with (
@@ -337,6 +335,39 @@ def test_newer_versions_of_python_accept_the_certificates(mac: Mac, certs: Path)
         context.wrap_socket(raw, server_hostname="localhost") as tls,
     ):
         assert tls.version() == "TLSv1.3"
+
+
+def test_newer_versions_of_python_accept_the_certificates(mac: Mac, certs: Path) -> None:
+    haus_cmd.mint_local_pki(certs, force=True)
+    mac.proxy.start()
+    connect_like_a_newer_python(mac, certs)
+
+
+@pytest.mark.parametrize("missing", [x509.SubjectKeyIdentifier, x509.AuthorityKeyIdentifier])
+def test_a_ca_that_newer_versions_of_python_refuse_is_replaced(
+    mac: Mac, certs: Path, monkeypatch: pytest.MonkeyPatch, missing: type
+) -> None:
+    real = x509.CertificateBuilder.add_extension
+
+    def add(self: Any, extension: Any, critical: bool) -> Any:
+        return self if isinstance(extension, missing) else real(self, extension, critical)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(x509.CertificateBuilder, "add_extension", add)
+        haus_cmd.mint_local_pki(certs, force=True)
+    mac.proxy.start()
+    mac.brain.start()
+    mac.loaded["haus.sanctum.yoda-signal"] = None
+    with pytest.raises(ssl.SSLCertVerificationError):
+        connect_like_a_newer_python(mac, certs)
+
+    res = heartbeat(monkeypatch, NOON)
+    assert res.exit_code == 0, res.output
+    connect_like_a_newer_python(mac, certs)
+    assert mac.restarted == [*mac.loaded]  # also the ones that only read the CA
+    assert is_whole(certs)
+    found = upkeep.check_certificates(certs)
+    assert found is not None and not found.due
 
 
 # ── The heartbeat renews them ────────────────────────────────────────
@@ -422,6 +453,36 @@ def test_a_failure_is_visible_until_it_is_repaired(
     assert runner.invoke(app, ["haus", "start"]).exit_code == 0
     assert heartbeat(monkeypatch, NOON + DAY).exit_code == 0
     assert "does not answer" not in runner.invoke(app, ["haus", "status"]).output
+
+
+def test_on_a_full_disk_a_problem_is_shown_6_times_a_day(
+    certs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """There the state cannot be written, and the heartbeat runs 288 times a day."""
+    haus_cmd.mint_local_pki(certs, leaf_days=5)
+    (certs / "ca.key").unlink()
+    shown: list[str] = []
+    monkeypatch.setattr(upkeep, "_show_on_screen", shown.append)
+
+    def a_day() -> None:
+        shown.clear()
+        for minutes in range(1, 24 * 60, 5):
+            now = NIGHT.replace(hour=0) + dt.timedelta(minutes=minutes)
+            (problem,) = care(now)
+            assert "ca.key is not there" in problem
+
+    def full(*_args: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(upkeep, "_write_state", full)
+        a_day()
+    assert len(shown) == 6
+    a_day()
+    assert len(shown) == 1
+
+    monkeypatch.setattr(upkeep, "_write_state", full)
+    upkeep.check_again(certs.parent)  # so `sanctum haus start` starts the services there too
 
 
 def test_a_service_that_macos_does_not_restart_is_named(
@@ -627,6 +688,27 @@ def test_an_install_renews_old_certificates_at_any_hour(certs: Path) -> None:
     res = runner.invoke(app, install)
     assert "Renewed" not in res.output
     assert content(certs) == before
+
+
+@pytest.mark.usefixtures("quick_install")
+def test_an_install_with_a_new_ca_restarts_yoda_on_signal(
+    mac: Mac, certs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other services start again in every install."""
+    yoda = "haus.sanctum.yoda-signal"
+    mac.loaded[yoda] = None
+    others = [Path(f"{label}.plist") for label, _ in haus_cmd.CORE_LAUNCHAGENTS]
+    monkeypatch.setattr(haus_cmd, "write_and_bootstrap_launchagents", lambda *_a, **_k: others)
+    install = ["haus", "install", "--skip-model"]
+    assert runner.invoke(app, install).exit_code == 0
+    assert mac.restarted == []  # the certificates are new, and their CA is the old one
+
+    certs.rename(certs.with_name("certs-away"))
+    assert runner.invoke(app, [*install, "--skip-boot"]).exit_code == 0
+    assert mac.restarted == []
+    certs.rename(certs.with_name("certs-away-too"))
+    assert runner.invoke(app, install).exit_code == 0
+    assert mac.restarted == [yoda]
 
 
 @pytest.mark.usefixtures("quick_install")

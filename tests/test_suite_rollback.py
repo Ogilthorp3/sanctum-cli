@@ -71,8 +71,8 @@ class Mac:
 
     def launchctl(self, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         assert argv[:3] == ["launchctl", "kickstart", "-k"], argv
-        program = dict(haus_cmd.CORE_LAUNCHAGENTS)[argv[3].split("/")[-1]]
-        if program in self.stopped:
+        program = dict(haus_cmd.CORE_LAUNCHAGENTS).get(argv[3].split("/")[-1])
+        if program is None or program in self.stopped:
             return subprocess.CompletedProcess(argv, 113, "", "Could not find service")
         if (self.bin / program).is_file():
             self.running[program] = (self.bin / program).read_bytes()
@@ -187,6 +187,26 @@ def test_a_suite_that_does_not_work_goes_out_again(mac: Mac, broken: str) -> Non
         assert "`sanctum haus update --force` installs rust-v2.0.0 anyway" in said
     assert mac.downloads == []
     assert mac.has(old)
+
+
+def test_certificates_that_are_due_are_new_before_the_brain_starts(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else the next heartbeat makes them, and restarts the brain while the update waits for it."""
+    certs = mac.root / "certs"
+    haus_cmd.mint_local_pki(certs, leaf_days=5, ca_days=300)
+    restarted: dict[str, bool] = {}
+
+    def launchctl(argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        found = upkeep.check_certificates(certs)
+        restarted[argv[3].split("/")[-1]] = found is not None and not found.due
+        return mac.launchctl(argv, **options)
+
+    mac.install(Suite(1))
+    monkeypatch.setattr(upkeep.subprocess, "run", launchctl)
+    assert mac.update(Suite(2))[0]
+    assert set(restarted) == {*dict(haus_cmd.CORE_LAUNCHAGENTS), "haus.sanctum.yoda-signal"}
+    assert all(restarted.values())
 
 
 def test_the_next_newer_suite_is_installed_again(mac: Mac) -> None:

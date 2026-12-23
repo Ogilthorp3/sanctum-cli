@@ -280,9 +280,14 @@ def check_certificates(certs_dir: Path, now: dt.datetime | None = None) -> Certi
 
     own_key = ca_key.public_key() == ca.public_key()
     early = any(cert.not_valid_before_utc > now for cert in there)  # made with a wrong clock
-    wrong = early or not fit or not own_key
+    # Python 3.13 and newer refuse certificates without these 2.
+    names_its_key = {x509.SubjectKeyIdentifier.oid, x509.AuthorityKeyIdentifier.oid} <= {
+        extension.oid for extension in ca.extensions
+    }
+    wrong = early or not fit or not own_key or not names_its_key
     good_ca = (
         own_key
+        and names_its_key
         and ca.not_valid_before_utc <= now
         and ca.not_valid_after_utc - now >= dt.timedelta(days=LEAF_DAYS)
     )
@@ -547,8 +552,14 @@ def run(root: Path, *, has_brain: bool, now: dt.datetime | None = None) -> list[
         if problem is None:
             continue
         state[name] = {"day": today, "problem": problem}
-        _write_state(root, state)
-        if problem:
+        speak = True
+        try:
+            _write_state(root, state)
+        except OSError:
+            # For example on a full disk. Nothing remembers this run, so the next one, 5 minutes
+            # from now, does the same work again. It must not say the same again.
+            speak = now.hour % 4 == 0 and now.minute < 5
+        if problem and speak:
             _show_on_screen(problem)
     return _open_problems(state)
 
@@ -557,7 +568,8 @@ def check_again(root: Path) -> None:
     """Let the next heartbeat look at an open problem at once, because the user repaired something."""
     state = _read_state(root)
     if _open_problems(state):
-        _write_state(root, {name: {**entry, "day": ""} for name, entry in state.items()})
+        with contextlib.suppress(OSError):  # then the next day looks at it
+            _write_state(root, {name: {**entry, "day": ""} for name, entry in state.items()})
 
 
 def report(root: Path, now: dt.datetime | None = None) -> tuple[Certificates | None, list[str]]:

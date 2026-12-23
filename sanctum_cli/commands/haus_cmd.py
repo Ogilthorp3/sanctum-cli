@@ -552,9 +552,15 @@ def _nothing_new(state: dict[str, Any], said: str, *, dry_run: bool) -> tuple[bo
 
 
 def _restart_suite(state: dict[str, Any]) -> bool:
-    """Restart the core services. False when somebody stopped one that :func:`_ask_suite` needs."""
+    """Restart the core services. False when somebody stopped one that :func:`_ask_suite` needs.
+
+    Certificates that need new ones get them now. Else the next heartbeat makes them, and restarts
+    the brain while the user waits for its answer. A new CA concerns the services that read it too.
+    """
+    if has_daily_upkeep():
+        upkeep.renew_at_install(sanctum_root() / "certs")
     _start_lost_services()
-    outcome = upkeep.restart(label for label, _ in CORE_LAUNCHAGENTS)
+    outcome = upkeep.restart({**dict(CORE_LAUNCHAGENTS), **dict.fromkeys(upkeep.CA_READERS)})
     needed = (upkeep.PROXY, upkeep.BRAIN) if has_local_model(state) else (upkeep.PROXY,)
     return all(outcome[label] != upkeep.STOPPED for label in needed)
 
@@ -1942,6 +1948,8 @@ def haus_install(
 
     # Step 2: Per-machine mTLS PKI, IPC tokens, Keychain & hub support files
     console.print("[bold]Step 2.[/] Provisioning unique per-machine mTLS PKI, Keychain & Memory Vault…")
+    ca = certs_dir / "ca.crt"
+    old_ca = ca.read_bytes() if ca.is_file() else b""
     mint_local_pki(certs_dir, force=False)
     if has_daily_upkeep():
         fine, said = upkeep.renew_at_install(certs_dir)
@@ -2050,6 +2058,10 @@ def haus_install(
         specs, agents_dir=home / "Library" / "LaunchAgents", boot=not skip_boot
     )
     console.print(f"  [green]✓[/] Installed {len(written)} LaunchAgents")
+    if not skip_boot and ca.read_bytes() != old_ca:
+        # Step 5 has just started the others. Yoda on Signal has a job of its own.
+        started = {path.stem for path in written}
+        upkeep.restart(label for label in upkeep.CA_READERS if label not in started)
 
     fonts_ok, fonts_msg = ensure_sanctum_fonts()
     if fonts_ok:
