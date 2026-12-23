@@ -34,11 +34,12 @@ if TYPE_CHECKING:
     from sanctum_cli.config import GeminiProvider as GeminiProviderConfig
 
 
-# Approximate 2.5 Pro pricing per 1M tokens (USD). Override per-config in v0.3.
-INPUT_USD_PER_M = Decimal("1.25")
-OUTPUT_USD_PER_M = Decimal("10.00")
+# Prices of Gemini 3.8 Flash per 1M tokens (USD), from January 1, 2027.
+INPUT_USD_PER_M = Decimal("1.50")
+OUTPUT_USD_PER_M = Decimal("7.50")
 DEFAULT_DIRECT_ENDPOINT = "https://generativelanguage.googleapis.com"
-DEFAULT_DIRECT_MODEL = "gemini-2.5-pro"
+#: Names of Google's own API. The first is the default, the second stood in older settings.
+DIRECT_MODELS = ("gemini-3.8-flash", "gemini-2.5-pro")
 DEFAULT_PROXY_URL = "http://127.0.0.1:6543"
 DEFAULT_PROXY_MODEL = "gemini-best-pro"
 HEALTH_TIMEOUT_S = 5.0
@@ -79,7 +80,7 @@ class GeminiProvider(Provider):
         return cfg.proxy_url
 
     def _proxy_model(self) -> str:
-        if self._cfg.model == DEFAULT_DIRECT_MODEL:
+        if self._cfg.model in DIRECT_MODELS:
             return DEFAULT_PROXY_MODEL
         return self._cfg.model
 

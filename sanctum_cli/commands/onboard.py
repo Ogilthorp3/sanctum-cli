@@ -1351,7 +1351,7 @@ def _run_gemini() -> dict[str, Any] | None:
         return None
     service, account = _GEMINI_KEYCHAIN
     store_device_secret(service=service, account=account, secret=key)
-    gemini_cfg: dict[str, Any] = {"model": "gemini-2.5-pro"}
+    gemini_cfg: dict[str, Any] = {"via": "direct"}
     cfg = _config_with_provider_overrides(gemini=gemini_cfg)
     health = _provider_health("gemini", cfg)
     if not health.ok:
@@ -1371,19 +1371,18 @@ def _config_with_provider_overrides(
     """Build an in-memory Config whose claude/gemini sub-config reflects the choice.
 
     The health-probe builds the provider from a Config; before persisting we don't
-    yet have the new ``via``/``model`` on disk, so layer the chosen override onto a
-    fresh-loaded Config so ``make_provider`` constructs the RIGHT flavour
-    (``via=direct`` for the API-key probe, ``via=proxy`` for the subscription probe).
-    Reads the existing keychain refs from the schema defaults so the provider points
-    at the just-stored key. Never written — purely the probe's input.
+    yet have the new ``via``/``model`` on disk, so ``make_provider`` gets a config with
+    exactly the block that :func:`set_provider_config` will write: the probe then asks
+    for the model that ``sanctum chat`` will use, with the key that was just stored.
+    Never written — purely the probe's input.
     """
     cfg = config.ensure()
     providers = cfg.cli.providers
     new_claude = (
-        providers.claude.model_copy(update=claude) if claude is not None else providers.claude
+        config.ClaudeProvider.model_validate(claude) if claude is not None else providers.claude
     )
     new_gemini = (
-        providers.gemini.model_copy(update=gemini) if gemini is not None else providers.gemini
+        config.GeminiProvider.model_validate(gemini) if gemini is not None else providers.gemini
     )
     new_providers = providers.model_copy(update={"claude": new_claude, "gemini": new_gemini})
     new_cli = cfg.cli.model_copy(update={"providers": new_providers})

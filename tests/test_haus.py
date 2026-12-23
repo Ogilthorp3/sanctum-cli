@@ -178,8 +178,6 @@ def _force_present(monkeypatch: pytest.MonkeyPatch) -> None:
     [
         ["brainstorm", "hello"],
         ["council", "hello"],
-        ["chat", "hello"],
-        ["code", "hello"],
         ["devices"],
         ["schedule"],
         ["bridge", "health"],

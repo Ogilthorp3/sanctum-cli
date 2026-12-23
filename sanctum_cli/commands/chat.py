@@ -16,15 +16,19 @@ from typing import Annotated, Literal, cast
 
 import typer
 
-from sanctum_cli import config, telemetry
+from sanctum_cli import brain, config, haus, proxyd, telemetry
 from sanctum_cli.commands import haus_cmd
-from sanctum_cli.errors import ProviderError, UserError
-from sanctum_cli.haus import haus_required
+from sanctum_cli.errors import LocalError, ProviderError, UserError
+from sanctum_cli.keychain import KeychainEntryMissingError
 from sanctum_cli.providers import ChatOpts, Message, make_provider
-from sanctum_cli.router import Flags, Intent, route
+from sanctum_cli.router import Decision, Flags, Intent, route
 
 ProviderName = Literal["claude", "gemini", "mlx_local"]
 _VALID = frozenset({"claude", "gemini", "mlx_local"})
+_SET_UP: dict[str, tuple[str, str]] = {
+    "claude": ("Claude", "`sanctum onboard` asks for your Anthropic API key"),
+    "gemini": ("Gemini", "`sanctum onboard` asks for your Google API key"),
+}
 
 
 def chat_command(
@@ -56,23 +60,23 @@ def chat_command(
     ] = None,
 ) -> None:
     """Send a prompt; the router picks the model unless ``--provider`` overrides."""
-    haus_required("council")
-    text = _resolve_prompt(prompt, file)
+    wanted = _validate_provider(provider)
+    engine = haus.is_present("council")
+    if not engine and not config.instance_path().exists():
+        raise _no_model(wanted)  # the first thing that somebody types on a new Mac
     cfg = config.load()
+    decision = decide(cfg.cli, wanted)
+    if not engine and not _is_set_up_by_the_user(decision.provider, cfg.cli):
+        if config.instance_role() == "satellite":
+            haus.haus_required("council")
+        raise _no_model(wanted)
+    text = _resolve_prompt(prompt, file)
 
-    decision = route(
-        Intent(kind="chat"),
-        attachments=[],
-        flags=Flags(provider=_validate_provider(provider)),
-        cfg=cfg.cli,
-        local_brain=haus_cmd.is_rust_suite_installed(),
-    )
-
-    if provider is not None and provider not in {"claude", "gemini", "mlx_local"}:
-        msg = f"unknown provider: {provider!r} (expected: claude, gemini, mlx_local)"
-        raise UserError(msg)
-
-    p = make_provider(decision.provider, cfg.cli.providers)
+    try:
+        p = make_provider(decision.provider, cfg.cli.providers)
+    except KeychainEntryMissingError as exc:
+        fix = _next_step(decision.provider, exc.message, cfg.cli)
+        raise LocalError(exc.message, fix=fix) from exc
     opts = ChatOpts(stream=not no_stream, max_tokens=max_tokens, temperature=temperature)
     messages = [Message(role="user", content=text)]
 
@@ -85,25 +89,85 @@ def chat_command(
         )
         said_something = False
         try:
-            for chunk in p.chat(messages, opts):
+            if _goes_through_the_proxy(decision.provider, cfg.cli):
+                answer = brain.patiently(lambda: p.chat(messages, opts))
+            else:
+                words = iter(p.chat(messages, opts))
+                answer = brain.with_a_notice(words, f"{decision.provider} is thinking.")
+            for chunk in answer:
                 said_something = True
                 sys.stdout.write(chunk)
                 sys.stdout.flush()
         except Exception as exc:
             msg = f"{decision.provider} call failed: {type(exc).__name__}: {exc}"
-            raise ProviderError(msg, fix=_next_step(decision.provider, msg)) from exc
+            raise ProviderError(msg, fix=_next_step(decision.provider, msg, cfg.cli)) from exc
+        ended = getattr(p, "stop_reason", None)
+        if ended == "refusal":
+            msg = f"{decision.provider} declined to answer this question"
+            raise ProviderError(msg, fix="ask it in other words, or ask another model")
         if not said_something:
             msg = f"{decision.provider} gave an empty answer"
-            raise ProviderError(msg, fix=_next_step(decision.provider, msg))
+            raise ProviderError(msg, fix=_next_step(decision.provider, msg, cfg.cli))
 
     sys.stdout.write("\n")
     sys.stdout.flush()
+    if ended == "max_tokens":
+        print(
+            "The answer stops there because it reached the limit. "
+            "`--max-tokens` with a higher number allows more.",
+            file=sys.stderr,
+        )
 
 
-def _next_step(provider: str, problem: str) -> str:
+def decide(cfg: config.CliConfig, wanted: ProviderName | None = None) -> Decision:
+    """Which model answers ``sanctum chat``, and why."""
+    return route(
+        Intent(kind="chat"),
+        attachments=[],
+        flags=Flags(provider=wanted),
+        cfg=cfg,
+        local_brain=haus_cmd.is_rust_suite_installed(),
+    )
+
+
+def _goes_through_the_proxy(provider: ProviderName, cfg: config.CliConfig) -> bool:
+    """The model of Sanctum answers, not another server that the user named in the settings."""
+    endpoint = cfg.providers.mlx_local.endpoint.rstrip("/")
+    return provider == "mlx_local" and endpoint == proxyd.base_url()
+
+
+def _is_set_up_by_the_user(provider: ProviderName, cfg: config.CliConfig) -> bool:
+    """The settings name this provider, and it answers without the engine of Sanctum."""
+    return provider in cfg.providers.model_fields_set and not _goes_through_the_proxy(provider, cfg)
+
+
+def _no_model(wanted: ProviderName | None) -> UserError:
+    if wanted in _SET_UP:
+        name, step = _SET_UP[wanted]
+        return UserError(f"{name} is not set up on this Mac", fix=step)
+    return UserError(
+        "there is no model on this Mac yet",
+        fix="`sanctum haus install` downloads one (Apple Silicon, 16 GB of memory or more). "
+        "Or use your own API key: `sanctum onboard`",
+    )
+
+
+def _next_step(provider: ProviderName, problem: str, cfg: config.CliConfig) -> str:
     """What the user can do about ``problem``."""
-    if provider != "mlx_local":
+    if provider in _SET_UP:
+        no_key = any(sign in problem for sign in ("Keychain entry missing", "AuthenticationError"))
+        if provider not in cfg.providers.model_fields_set or no_key:
+            return _SET_UP[provider][1]
+        if "NotFoundError" in problem:
+            return (
+                "this model does not exist any more: run `sanctum update`, and remove a `model` "
+                f"that stands under `cli.providers.{provider}` in ~/.sanctum/instance.yaml"
+            )
+        if "temperature" in problem:
+            return "leave `--temperature` out: this model does not take it"
         return "run `sanctum doctor` to probe provider health"
+    if not _goes_through_the_proxy(provider, cfg):
+        return f"check that the server at {cfg.providers.mlx_local.endpoint} runs"
     if haus_cmd.is_rust_suite_installed() and not haus_cmd.has_local_model(haus_cmd.load_rust_state()):
         return "there is no model on this Mac yet, and `sanctum haus install` downloads it"
     if "CERTIFICATE_VERIFY_FAILED" not in problem:

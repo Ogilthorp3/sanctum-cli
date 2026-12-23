@@ -382,3 +382,18 @@ def test_read_yaml_parses_any_top_level_and_reports_like_load_raw(tmp_path: Path
         f"cannot read {target}: 2026-02-30 on line 2 is not a valid date "
         "(day is out of range for month)"
     )
+
+
+def test_claude_with_your_own_key_has_other_defaults_than_the_local_proxy() -> None:
+    """The setup writes ``via: direct`` and no model: the name of the local proxy
+    (``claude-opus-4``) is not a model of Anthropic's API, so every question got a 404."""
+    local = config.ClaudeProvider()
+    assert (local.endpoint, local.model) == ("http://127.0.0.1:3456", "claude-opus-4")
+    own_key = config.ClaudeProvider.model_validate({"via": "direct"})
+    assert (own_key.endpoint, own_key.model, own_key.max_tokens) == (
+        "https://api.anthropic.com",
+        "claude-opus-5-6",
+        16_000,
+    )
+    chosen = config.ClaudeProvider.model_validate({"via": "direct", "model": "claude-haiku-5-5"})
+    assert chosen.model == "claude-haiku-5-5"

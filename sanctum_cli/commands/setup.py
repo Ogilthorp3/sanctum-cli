@@ -663,7 +663,7 @@ def _act_provider(kind: str, key: str) -> dict[str, Any]:
                 claude={"via": "direct", "endpoint": "https://api.anthropic.com"}
             )
         else:
-            cfg = onboard._config_with_provider_overrides(gemini={"model": "gemini-2.5-pro"})
+            cfg = onboard._config_with_provider_overrides(gemini={"via": "direct"})
     except ConfigError as exc:
         return {"ok": False, "detail": f"nothing stored: {_config_error_detail(exc)}"}
     onboard.store_device_secret(service=service, account=account, secret=key)
@@ -681,9 +681,7 @@ def _act_provider(kind: str, key: str) -> dict[str, Any]:
                 default_provider="claude",
             )
         else:
-            onboard.set_provider_config(
-                gemini={"model": "gemini-2.5-pro"}, default_provider="gemini"
-            )
+            onboard.set_provider_config(gemini={"via": "direct"}, default_provider="gemini")
     except ConfigError as exc:
         detail = _config_error_detail(exc)
         return {

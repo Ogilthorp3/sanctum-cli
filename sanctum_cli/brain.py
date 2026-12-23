@@ -8,20 +8,32 @@ another model, because then a cloud model would answer for a brain that is down.
 
 from __future__ import annotations
 
+import contextlib
+import os
+import subprocess
+import sys
+import threading
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from sanctum_cli import proxyd
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
 # The name of the local brain in the config of the proxy (``write_portable_proxyd_config``).
 MODEL = "council-mlx"
+SERVICE = "haus.sanctum.mlx"
 QUESTION = "Answer with 1 word: are you ready?"
 # The first start reads up to 16 GB from the disk and compiles the GPU code.
 START_TIMEOUT_S = 300.0
 SELF_TEST_TIMEOUT_S = 60.0
+LOAD_TIMEOUT_S = 120.0
+NOTICE_AFTER_S = 4.0
+LOADING = "The local model is loading or thinking. The first answer can take some minutes."
 WAITING = "Asking the local brain 1 question. Its first answer can take some minutes…"
 NEXT_STEPS = (
     "What to do next:\n"
@@ -113,3 +125,69 @@ def wait_for_answer(
             if time.monotonic() + pause_s >= deadline:
                 raise
         time.sleep(pause_s)
+
+
+def _is_on() -> bool:
+    """launchd has the service of the brain. After ``sanctum haus stop`` it does not."""
+    try:
+        done = subprocess.run(
+            ["launchctl", "print", f"gui/{os.getuid()}/{SERVICE}"],
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def _is_starting(exc: httpx.HTTPError) -> bool:
+    """The proxy or the brain does not listen yet, but launchd is there to start it."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in (502, 503, 504) and _is_on()
+    return isinstance(exc, httpx.ConnectError) and "CERTIFICATE" not in str(exc) and _is_on()
+
+
+@contextlib.contextmanager
+def _say_that_it_takes_a_while(line: str) -> Iterator[None]:
+    """After some seconds without a word. A program that reads the output gets no such line."""
+    if not sys.stderr.isatty():
+        yield
+        return
+    notice = threading.Timer(NOTICE_AFTER_S, lambda: print(line, file=sys.stderr, flush=True))
+    notice.daemon = True
+    notice.start()
+    try:
+        yield
+    finally:
+        notice.cancel()
+
+
+def with_a_notice(words: Iterator[str], line: str) -> Iterator[str]:
+    """``words``, and ``line`` on the screen when the first one takes some seconds."""
+    with _say_that_it_takes_a_while(line):
+        first = next(words, None)
+    if first is not None:
+        yield first
+        yield from words
+
+
+def patiently(ask_once: Callable[[], Iterator[str]]) -> Iterator[str]:
+    """The answer that ``ask_once`` brings, word by word.
+
+    After a start of the Mac the model needs a while to load, and until then nothing answers. So
+    the first refusal is not the end: it waits for the brain, and asks 1 more time.
+    """
+    with _say_that_it_takes_a_while(LOADING):
+        words = ask_once()
+        try:
+            first = next(words, None)
+        except httpx.HTTPError as exc:
+            if not _is_starting(exc):
+                raise
+            wait_for_answer(timeout_s=LOAD_TIMEOUT_S)
+            words = ask_once()
+            first = next(words, None)
+    if first is not None:
+        yield first
+        yield from words

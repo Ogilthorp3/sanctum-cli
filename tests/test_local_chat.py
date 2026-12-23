@@ -5,7 +5,9 @@ from __future__ import annotations
 import http.server
 import json
 import ssl
+import sys
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
@@ -14,10 +16,11 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from sanctum_cli import proxyd
+from sanctum_cli import brain, haus, proxyd
 from sanctum_cli.cli import app
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.commands import haus_cmd
+from sanctum_cli.keychain import KeychainEntryMissingError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -157,9 +160,201 @@ def test_a_certificate_that_does_not_fit_gets_a_fix_that_helps(
     assert ("sanctum haus install" in text) is not own_certificates
 
 
-def test_chat_before_an_install_names_the_install(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sanctum_cli.haus.is_present", lambda _component: False)
-    assert "sanctum haus install" in runner.invoke(app, ["chat", "hello"]).output
+@pytest.mark.usefixtures("installed")
+@pytest.mark.parametrize("is_on", [True, False])
+@pytest.mark.parametrize("command", [["chat", "hello"], ["dragon", "chat"]])
+def test_a_question_waits_for_a_brain_that_is_starting(
+    proxy: Proxy, monkeypatch: pytest.MonkeyPatch, command: list[str], is_on: bool
+) -> None:
+    """After a start of the Mac the proxy says 503 until the model is there. After
+    ``sanctum haus stop`` nobody starts it, so there is nothing to wait for."""
+    waited: list[float] = []
+
+    def model_is_there(*, timeout_s: float) -> None:
+        waited.append(timeout_s)
+        proxy.status = 200
+
+    proxy.status = 503
+    monkeypatch.setattr(brain, "_is_on", lambda: is_on)
+    monkeypatch.setattr(brain, "wait_for_answer", model_is_there)
+    res = runner.invoke(app, command, input="hello\n")
+    assert ("Hello from this Mac." in res.output) is is_on
+    assert (res.exit_code == 0) is is_on
+    assert len(waited) == is_on
+    assert ("sanctum haus start" in res.output) is not is_on
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_question_does_not_wait_for_a_proxy_that_nobody_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(brain, "wait_for_answer", lambda **_: pytest.fail("it waits"))
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    assert "sanctum haus start" in res.output
+
+
+@pytest.mark.parametrize("on_a_screen", [True, False])
+def test_a_slow_first_word_is_explained_on_the_screen(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], on_a_screen: bool
+) -> None:
+    def slowly() -> Iterator[str]:
+        time.sleep(0.2)
+        yield "at last"
+
+    monkeypatch.setattr(brain, "NOTICE_AFTER_S", 0.01)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: on_a_screen)
+    assert list(brain.patiently(slowly)) == ["at last"]
+    assert (brain.LOADING in capsys.readouterr().err) is on_a_screen
+
+
+def test_a_fast_answer_needs_no_explanation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(brain, "NOTICE_AFTER_S", 0.05)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    assert list(brain.patiently(lambda: iter(["now", " and here"]))) == ["now", " and here"]
+    time.sleep(0.1)
+    assert capsys.readouterr().err == ""
+
+
+# ── sanctum chat without the engine ──────────────────────────────────
+
+
+@pytest.fixture
+def no_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Mac on which nobody ran ``sanctum haus install``."""
+    monkeypatch.setattr(haus, "is_present", lambda _component: False)
+
+
+@pytest.mark.usefixtures("no_engine")
+@pytest.mark.parametrize("settings", [False, True])
+@pytest.mark.parametrize(
+    ("command", "words", "step"),
+    [
+        (["chat", "hi"], "there is no model on this Mac yet", "sanctum haus install"),
+        (["chat", "hi"], "there is no model on this Mac yet", "sanctum onboard"),
+        (["code", "hi"], "Claude is not set up on this Mac", "your Anthropic API key"),
+        (["chat", "-p", "gemini", "hi"], "Gemini is not set up", "your Google API key"),
+        (["chat", "-p", "mlx_local", "hi"], "there is no model on", "sanctum haus install"),
+    ],
+)
+def test_without_any_model_chat_names_the_way_to_one(
+    command: list[str], words: str, step: str, settings: bool
+) -> None:
+    if settings:
+        _write_settings({})
+    res = runner.invoke(app, command)
+    assert res.exit_code == 1, res.output
+    text = " ".join(res.output.split())
+    assert words in text
+    assert step in text
+
+
+SETTINGS = Path(".sanctum") / "instance.yaml"
+
+
+def _write_settings(cli: dict[str, Any]) -> None:
+    path = Path.home() / SETTINGS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump({**HOME_ENTRY, "cli": cli}), encoding="utf-8")
+
+
+@pytest.mark.usefixtures("no_engine")
+@pytest.mark.parametrize(
+    ("command", "cli"),
+    [
+        (["chat"], {"default_provider": "claude", "providers": {"claude": {"via": "direct"}}}),
+        (["code"], {"default_provider": "gemini", "providers": {"claude": {"via": "direct"}}}),
+        (
+            ["chat"],
+            {
+                "default_provider": "mlx_local",
+                "providers": {"mlx_local": {"endpoint": "http://127.0.0.1:1234", "model": "x"}},
+            },
+        ),
+    ],
+)
+def test_a_model_of_the_user_needs_no_engine(command: list[str], cli: dict[str, Any]) -> None:
+    _write_settings(cli)
+    with patch("sanctum_cli.commands.chat.make_provider") as make:
+        make.return_value.chat.return_value = iter(["ok"])
+        res = runner.invoke(app, [*command, "hello"])
+    assert res.exit_code == 0, res.output
+    assert res.output == "ok\n"
+
+
+@pytest.mark.usefixtures("no_engine")
+def test_a_key_that_is_gone_from_the_keychain_names_the_setup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An uninstall removes the keys, and leaves the settings."""
+
+    def gone(*, account: str, service: str) -> str:
+        raise KeychainEntryMissingError(f"Keychain entry missing: {account}, {service}")
+
+    _write_settings({"default_provider": "claude", "providers": {"claude": {"via": "direct"}}})
+    monkeypatch.setattr("sanctum_cli.keychain.read", gone)
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code != 0
+    assert "sanctum onboard" in res.output
+
+
+OWN_KEY = {"default_provider": "claude", "providers": {"claude": {"via": "direct"}}}
+
+
+@pytest.mark.usefixtures("no_engine")
+@pytest.mark.parametrize(
+    ("problem", "step"),
+    [
+        ("AuthenticationError", "`sanctum onboard` asks for your Anthropic API key"),
+        ("NotFoundError", "this model does not exist any more: run `sanctum update`"),
+        ("temperature is not supported", "leave `--temperature` out"),
+        ("Overloaded", "sanctum doctor"),
+    ],
+)
+def test_what_a_cloud_model_refuses_gets_a_fix_that_helps(problem: str, step: str) -> None:
+    _write_settings(OWN_KEY)
+    with patch("sanctum_cli.commands.chat.make_provider") as make:
+        make.return_value.chat.side_effect = RuntimeError(problem)
+        res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    assert step in " ".join(res.output.split())
+
+
+@pytest.mark.usefixtures("no_engine")
+@pytest.mark.parametrize(
+    ("ended", "words", "code"),
+    [
+        ("refusal", "claude declined to answer this question", 2),
+        ("max_tokens", "`--max-tokens` with a higher number allows more", 0),
+        ("end_turn", "", 0),
+    ],
+)
+def test_an_answer_that_ends_early_says_why(ended: str, words: str, code: int) -> None:
+    _write_settings(OWN_KEY)
+    with patch("sanctum_cli.commands.chat.make_provider") as make:
+        make.return_value.chat.return_value = ["This much."]
+        make.return_value.stop_reason = ended
+        res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == code, res.output
+    assert res.stdout.startswith("This much.")
+    assert words in " ".join(res.stderr.split())
+    assert (res.stderr == "") is (words == "")
+
+
+@pytest.mark.usefixtures("no_engine")
+def test_a_server_of_the_user_that_does_not_answer_is_named() -> None:
+    server = "http://127.0.0.1:9"
+    _write_settings(
+        {
+            "default_provider": "mlx_local",
+            "providers": {"mlx_local": {"endpoint": server, "model": "x"}},
+        }
+    )
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    assert f"check that the server at {server} runs" in " ".join(res.output.split())
 
 
 # ── sanctum dragon chat, serve, start ────────────────────────────────

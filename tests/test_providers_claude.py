@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
+
+import httpx
+import pytest
+from anthropic import NotFoundError
 
 from sanctum_cli.config import ClaudeProvider as ClaudeProviderConfig
 from sanctum_cli.config import KeychainRef
@@ -94,22 +99,47 @@ def test_chat_non_streaming_collects_text_blocks() -> None:
 
 def test_health_records_latency_on_success() -> None:
     client = MagicMock()
-    client.models.list.return_value = MagicMock()  # any non-raising return
     p = _make(client)
     snap = p.health()
     assert snap.ok is True
+    client.models.retrieve.assert_called_once_with("claude-opus-4-7")  # the one that chat uses
     assert snap.latency_ms is not None
     assert snap.latency_ms >= 0
 
 
 def test_health_carries_error_detail_on_failure() -> None:
     client = MagicMock()
-    client.models.list.side_effect = RuntimeError("auth failed")
+    client.models.retrieve.side_effect = RuntimeError("auth failed")
     p = _make(client)
     snap = p.health()
     assert snap.ok is False
     assert snap.detail is not None
     assert "auth failed" in snap.detail
+
+
+def test_health_is_red_when_the_model_is_gone() -> None:
+    """A good key alone gave a green check, and then every question ended with a 404."""
+    client = MagicMock()
+    client.models.retrieve.return_value = SimpleNamespace(lifecycle="retired")
+    snap = _make(client).health()
+    assert (snap.ok, snap.detail) == (False, "Anthropic retired the model claude-opus-4-7")
+    response = httpx.Response(404, request=httpx.Request("GET", "https://api.anthropic.com"))
+    client.models.retrieve.side_effect = NotFoundError("404", response=response, body=None)
+    snap = _make(client).health()
+    assert (snap.ok, snap.detail) == (False, "Anthropic has no model claude-opus-4-7")
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_the_reason_why_an_answer_ended_is_kept(stream: bool) -> None:
+    client = MagicMock()
+    end = SimpleNamespace(content=[], stop_reason="refusal")
+    client.messages.stream.return_value.__enter__.return_value = SimpleNamespace(
+        text_stream=iter(()), get_final_message=lambda: end
+    )
+    client.messages.create.return_value = end
+    p = _make(client)
+    assert list(p.chat([Message(role="user", content="x")], ChatOpts(stream=stream))) == []
+    assert p.stop_reason == "refusal"
 
 
 def test_cost_uses_published_rates() -> None:
@@ -140,7 +170,6 @@ def _make_proxy() -> ClaudeProvider:
 
 
 def test_proxy_chat_posts_openai_format() -> None:
-    import httpx
 
     captured: dict[str, object] = {}
 
@@ -169,7 +198,6 @@ def test_proxy_chat_posts_openai_format() -> None:
 
 def test_proxy_chat_streaming_flag_ignored_yields_full_chunk() -> None:
     """Even when caller passes stream=True, proxy returns a single chunk."""
-    import httpx
 
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -191,7 +219,6 @@ def test_proxy_cost_is_zero_max_subscription_is_flat_rate() -> None:
 
 
 def test_proxy_health_pings_models_endpoint() -> None:
-    import httpx
 
     def handler(request: httpx.Request) -> httpx.Response:
         # Health probe prefers a cheap GET /v1/models — no inference spent.
@@ -209,7 +236,6 @@ def test_proxy_health_pings_models_endpoint() -> None:
 
 
 def test_proxy_health_falls_back_to_chat_when_no_models_endpoint() -> None:
-    import httpx
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/models":
@@ -227,7 +253,6 @@ def test_proxy_health_falls_back_to_chat_when_no_models_endpoint() -> None:
 
 
 def test_proxy_health_failure_carries_detail() -> None:
-    import httpx
 
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(503, text="proxy down")
@@ -260,7 +285,6 @@ def test_direct_mode_requires_api_key() -> None:
         max_retries=2,
         max_tokens=4096,
     )
-    import pytest
 
     with pytest.raises(ValueError, match="requires an API key"):
         ClaudeProvider(cfg, api_key=None)

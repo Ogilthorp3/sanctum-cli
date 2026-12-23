@@ -579,7 +579,7 @@ def _chat_with_the_rust_brain() -> None:
         answer = ""
         try:
             # An odd number, so that the talk that it gets always begins with the user.
-            for chunk in dragon.chat(said[-41:], ChatOpts(stream=True)):
+            for chunk in brain.patiently(lambda: dragon.chat(said[-41:], ChatOpts(stream=True))):
                 answer += chunk
                 sys.stdout.write(chunk)
                 sys.stdout.flush()

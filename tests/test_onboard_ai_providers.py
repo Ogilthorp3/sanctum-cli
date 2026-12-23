@@ -32,7 +32,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from sanctum_cli import recipes
+from sanctum_cli import config, recipes
 from sanctum_cli.cli import app
 from sanctum_cli.commands import onboard
 from sanctum_cli.providers.base import HealthSnapshot
@@ -448,6 +448,25 @@ def test_claude_api_key_accepted_stores_and_persists_via_direct(
     assert data["cli"]["providers"]["claude"]["via"] == "direct"
 
 
+def test_the_key_is_tried_with_the_model_that_chat_will_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old settings name the model of the local proxy, and another place for the key."""
+    inst = tmp_path / "instance.yaml"
+    inst.write_text(
+        "instance:\n  name: X\n  slug: x\ncli:\n  providers:\n    claude:\n"
+        "      via: proxy\n      model: claude-opus-4\n"
+        "      keychain: {service: old, account: old}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
+    new = {"via": "direct", "endpoint": "https://api.anthropic.com"}
+    tried = onboard._config_with_provider_overrides(claude=new).cli.providers.claude
+    assert tried.model == "claude-opus-5-6"
+    onboard.set_provider_config(claude=new, default_provider="claude")
+    assert config.load(inst).cli.providers.claude == tried
+
+
 def test_claude_api_key_rejected_revokes_and_persists_no_direct(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -580,7 +599,8 @@ def test_gemini_key_accepted_stores_and_persists(
         "secret": "gm-secret-key",
     }
     data = yaml.safe_load(inst.read_text(encoding="utf-8"))
-    assert data["cli"]["providers"]["gemini"]["model"]  # a gemini block was persisted
+    # No name of a model: an update can bring a new one when Google retires the old one.
+    assert data["cli"]["providers"]["gemini"] == {"via": "direct"}
 
 
 def test_gemini_key_rejected_revokes_and_persists_nothing(

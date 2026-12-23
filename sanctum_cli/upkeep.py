@@ -42,7 +42,7 @@ ANY_HOUR = dt.timedelta(days=14)  # less than this: do not wait for the night
 NIGHT = range(2, 5)  # 02:00 to 05:00 local time, because a renewal restarts the brain
 
 PROXY = "haus.sanctum.proxyd"
-BRAIN = "haus.sanctum.mlx"
+BRAIN = brain.SERVICE
 # The services that show the certificate of this Mac. They read the files only at their start.
 PORTS = {PROXY: 4040, BRAIN: 1337, "haus.sanctum.mlx-coder": 3301}
 # These services read only ca.crt, so only a new CA concerns them.
