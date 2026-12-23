@@ -1012,6 +1012,16 @@ def write_portable_castellan_capacity(
     return capacity_path
 
 
+def _time_zone() -> str:
+    """The time zone of the settings, else the one of this Mac. Empty when macOS does not say it."""
+    if named := config.instance_value("instance.timezone"):
+        return str(named)
+    try:
+        return str(Path("/etc/localtime").readlink()).partition("/zoneinfo/")[2]
+    except OSError:
+        return ""
+
+
 def write_portable_msg_bus_config(config_path: Path, *, force: bool = False) -> Path:
     """Write a portable ~/.sanctum/msg-bus/config.yaml so sanctum-msg-bus boots cleanly."""
     if config_path.is_file() and not force:
@@ -1021,7 +1031,7 @@ def write_portable_msg_bus_config(config_path: Path, *, force: bool = False) -> 
         "quiet_hours": {
             "start": "22:00",
             "end": "08:00",
-            "tz": "America/Toronto",
+            "tz": _time_zone(),
         },
         "severities": {},
         "transports": {},
@@ -1603,6 +1613,24 @@ def probe_core_services(*, certs_dir: Path | None = None) -> dict[str, bool]:
     }
 
 
+#: What to say when an enabled seat cannot answer. The download has a program for Grok and for
+#: Gemini, and they need the login of the user. It has none for Claude.
+SILENT_SEATS = {
+    "grok": (
+        "No program with a login answers on port 4200, so this seat stays silent. "
+        "The login comes from the Grok program: `grok login --device-auth`"
+    ),
+    "gemini": (
+        "No program with a login answers on port 6543, so this seat stays silent. "
+        "Use your own API key: `sanctum onboard`"
+    ),
+    "claude": (
+        "No program answers on port 3456, so this seat stays silent. The download has no program "
+        "for a Claude subscription. Use your own API key: `sanctum onboard`"
+    ),
+}
+
+
 def probe_subscription_seats() -> dict[str, dict[str, Any]]:
     """Probe the three $0 flat-rate subscription proxies (Claude Max, Grok OAuth, Gemini AGY)."""
     return {
@@ -1619,7 +1647,8 @@ def probe_subscription_seats() -> dict[str, dict[str, Any]]:
         "gemini-agy": {
             "port": 6543,
             "seat": "gemini-31-pro",
-            "up": _probe_http("http://127.0.0.1:6543/health") or _probe_http("http://127.0.0.1:6543/v1/models"),
+            # Its list of models also answers without a login.
+            "up": _probe_http("http://127.0.0.1:6543/health"),
         },
     }
 
@@ -2310,6 +2339,7 @@ def haus_seats(
     ] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
+    wired: list[str] = []
     if enable:
         if is_operator_haus() and not force:
             console.print(
@@ -2317,7 +2347,11 @@ def haus_seats(
             )
             raise typer.Exit(code=0)
 
-        targets = ["grok", "gemini", "claude"] if enable.strip().lower() == "all" else [enable.strip().lower()]
+        wanted = enable.strip().lower()
+        if wanted not in (*SILENT_SEATS, "all"):
+            console.print("[red]✗[/] There is no such seat. Choose grok, gemini, claude or all.")
+            raise typer.Exit(code=1)
+        targets = list(SILENT_SEATS) if wanted == "all" else [wanted]
         home = Path.home()
         bin_dir = sanctum_root() / "bin"
         log_dir = sanctum_root() / "logs"
@@ -2360,16 +2394,23 @@ def haus_seats(
                         "StandardErrorPath": str(log_dir / "agy-proxy.log"),
                     }
                 )
-            wired = wire_subscription_seat_in_proxyd(config_path=cfg_path, seat=t)
-            console.print(
-                f"  [green]✓[/] Seat [bold]{t}[/]: "
-                + ("wired into proxyd config.yaml ($0 sub, council-mlx fallback)" if wired else "proxyd config.yaml not found (run `sanctum haus install` first)")
-            )
+            if not wire_subscription_seat_in_proxyd(config_path=cfg_path, seat=t):
+                console.print("[red]✗[/] proxyd config.yaml not found. Run `sanctum haus install` first.")
+                raise typer.Exit(code=1)
+            wired.append(t)
         if specs:
             written = write_and_bootstrap_launchagents(specs, agents_dir=agents_dir, boot=True)
             console.print(f"  [green]✓[/] Bootstrapped {len(written)} Rust subscription proxy LaunchAgent(s)")
+            time.sleep(3)  # they answer a moment after their start
 
     seats = probe_subscription_seats()
+    up = {name.split("-")[0]: info["up"] for name, info in seats.items()}
+    for t in wired:
+        console.print(
+            f"  [green]✓[/] Seat [bold]{t}[/]: wired into proxyd config.yaml ($0 sub, council-mlx fallback)"
+            if up[t]
+            else f"  [yellow]![/] Seat [bold]{t}[/]: {SILENT_SEATS[t]}"
+        )
     if json_output:
         print(json.dumps(seats, indent=2))
         return
