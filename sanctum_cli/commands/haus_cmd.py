@@ -52,7 +52,7 @@ from rich.progress import (
 )
 from rich.table import Table
 
-from sanctum_cli import config, hive_pulse, release_feed, release_trust
+from sanctum_cli import config, hive_pulse, preflight, release_feed, release_trust
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.mesh.metrics import detect_chip, detect_ram_gb
 
@@ -70,6 +70,8 @@ DEFAULT_RUST_URL = (
     "rust-v1.0.12/sanctum-rust-suite-arm64.tar.gz"
 )
 DEFAULT_RUST_SHA256 = "77473652f74686281cf052b9110a226da72594f397a30140911fc3182bc9a299"
+# The oldest macOS that can run the suite above. The field min_macos of the update feed wins.
+DEFAULT_RUST_MIN_MACOS = "27.3"
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
@@ -207,7 +209,13 @@ def fetch_latest_rust_release(
     ):
         msg = f"the update feed {endpoint}/latest.json names no Rust suite that this program accepts"
         raise release_feed.FeedError(msg)
-    return {"rust_tag": tag, "rust_url": url, "rust_sha256": sha}
+    min_macos = str(data.get("min_macos") or "").strip()
+    return {
+        "rust_tag": tag,
+        "rust_url": url,
+        "rust_sha256": sha,
+        "min_macos": min_macos if release_feed.number(min_macos) else DEFAULT_RUST_MIN_MACOS,
+    }
 
 
 def rust_release_to_install(
@@ -221,6 +229,7 @@ def rust_release_to_install(
         "rust_tag": DEFAULT_RUST_TAG,
         "rust_url": DEFAULT_RUST_URL,
         "rust_sha256": DEFAULT_RUST_SHA256,
+        "min_macos": DEFAULT_RUST_MIN_MACOS,
     }
     try:
         latest = fetch_latest_rust_release(transport=transport)
@@ -1482,6 +1491,15 @@ def update_rust_suite_if_needed(
         return True, f"already up-to-date ({cur_tag}; the update feed still names {new_tag})"
     if not release_feed.is_newer(new_tag, cur_tag) and cur_sha.lower() == latest["rust_sha256"].lower():
         return True, f"already up-to-date ({cur_tag})"
+    problem = preflight.problem(
+        ram_gb=detect_ram_gb(),
+        download_bytes=preflight.SUITE_BYTES,
+        folder=sanctum_root() / "bin",
+        suite=new_tag,
+        min_macos=latest["min_macos"],
+    )
+    if problem:
+        return False, f"not updated. {problem} You still have {cur_tag}."
     if dry_run:
         return True, f"would upgrade {cur_tag} -> {new_tag}"
 
@@ -1588,6 +1606,23 @@ def haus_install(
         else None
     )
 
+    suite_bytes = 0 if keep_suite else preflight.SUITE_BYTES
+    model_bytes = 0
+    if not skip_model:
+        model_bytes = preflight.still_to_download(dragon_cmd.MODEL_BYTES[hf_repo], model_dir)
+        if coder_model_dir is not None:
+            model_bytes += preflight.still_to_download(
+                dragon_cmd.MODEL_BYTES[dragon_cmd.MODEL_9B], coder_model_dir
+            )
+    problem = preflight.problem(
+        ram_gb=ram_gb,
+        download_bytes=suite_bytes + model_bytes,
+        margin_bytes=preflight.MODEL_MARGIN_BYTES if model_bytes else 0,
+        folder=model_dir,
+        suite=rust_rel["rust_tag"],
+        min_macos="" if keep_suite else rust_rel["min_macos"],
+    )
+
     coder_line = (
         f"Coder:       [bold]9b[/] → {dragon_cmd.MODEL_9B} (:3301 mTLS — 64 GB+ dual-cathedral hub)\n"
         if want_coder
@@ -1605,6 +1640,10 @@ def haus_install(
             border_style="cyan",
         )
     )
+
+    if problem:
+        console.print(f"[red]{problem}[/]")
+        raise typer.Exit(code=1)
 
     if dry_run:
         console.print("[dim](dry-run — no files downloaded or services modified)[/]")

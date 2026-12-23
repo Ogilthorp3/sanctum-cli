@@ -33,7 +33,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from sanctum_cli import hive_pulse, release_feed, release_trust
+from sanctum_cli import hive_pulse, preflight, release_feed, release_trust
 from sanctum_cli.mesh.metrics import detect_ram_gb
 
 console = Console()
@@ -55,6 +55,7 @@ DEFAULT_MLX_LM_VERSION = "0.32.2"
 DEFAULT_DRAGON_PORT = 8787
 MODEL_27B = "Duckets/Arete-27B-MLX-4bit"
 MODEL_9B = "mlx-community/Qwen3.5-9B-4bit"
+MODEL_BYTES = {MODEL_27B: 16_081_486_923, MODEL_9B: 5_977_073_303}
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
@@ -432,8 +433,16 @@ def dragon_install(
 
     ram_gb = detect_ram_gb()
     chosen_tier, model_id = resolve_tier(tier, ram_gb=ram_gb)
-    if ram_gb and ram_gb < 16:
-        console.print(f"[red]This Mac has {ram_gb} GB RAM. Local models need at least 16 GB.[/]")
+    hf_home = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface")
+    hf_folder = hf_home / "hub" / f"models--{model_id.replace('/', '--')}"
+    problem = preflight.problem(
+        ram_gb=ram_gb,
+        download_bytes=preflight.still_to_download(MODEL_BYTES[model_id], hf_folder),
+        margin_bytes=preflight.MODEL_MARGIN_BYTES,
+        folder=hf_folder,
+    )
+    if problem:
+        console.print(f"[red]{problem}[/]")
         raise typer.Exit(code=1)
     if chosen_tier == "27b" and ram_gb and ram_gb < 30:
         console.print(

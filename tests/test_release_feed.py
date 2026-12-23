@@ -205,16 +205,14 @@ def test_a_new_install_takes_the_newer_of_the_feed_and_the_built_in_version() ->
     newer, older = feed("rust-v99.0.0", "dragon-99"), feed("rust-v1.0.1", "dragon-1")
     assert haus_cmd.rust_release_to_install(transport=newer)[0]["rust_tag"] == "rust-v99.0.0"
     assert dragon_cmd.dragon_release_to_install(transport=newer)[0]["dragon_tag"] == "dragon-99"
-    rust, dragon = haus_cmd.DEFAULT_RUST_TAG, dragon_cmd.DEFAULT_DRAGON_TAG
-    assert haus_cmd.rust_release_to_install(transport=older) == (
-        {
-            "rust_tag": rust,
-            "rust_url": haus_cmd.DEFAULT_RUST_URL,
-            "rust_sha256": haus_cmd.DEFAULT_RUST_SHA256,
-        },
-        None,
-    )
-    assert dragon_cmd.dragon_release_to_install(transport=older)[0]["dragon_tag"] == dragon
+    suite, note = haus_cmd.rust_release_to_install(transport=older)
+    assert suite["rust_tag"] == haus_cmd.DEFAULT_RUST_TAG
+    assert suite["rust_url"] == haus_cmd.DEFAULT_RUST_URL
+    assert suite["rust_sha256"] == haus_cmd.DEFAULT_RUST_SHA256
+    assert note is None
+    dragon, note = dragon_cmd.dragon_release_to_install(transport=older)
+    assert dragon["dragon_tag"] == dragon_cmd.DEFAULT_DRAGON_TAG
+    assert note is None
 
 
 def test_status_says_unknown_when_the_feed_is_silent() -> None:

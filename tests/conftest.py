@@ -241,6 +241,15 @@ def _services_of_this_mac_are_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _this_mac_is_big_enough(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check before a download must not depend on the Mac that runs the tests.
+
+    GitHub's Macs have 7 GB of memory and an older macOS than the Rust suite needs.
+    ``test_preflight.py`` switches the check on again."""
+    monkeypatch.setenv("SANCTUM_SKIP_PREFLIGHT", "1")
+
+
+@pytest.fixture(autouse=True)
 def _the_program_lives_in_a_private_folder(monkeypatch: pytest.MonkeyPatch) -> None:
     """``sanctum`` refuses to run from a folder that everybody can write.
 
