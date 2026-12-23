@@ -19,6 +19,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -533,8 +534,70 @@ def dragon_update(
         raise typer.Exit(code=1)
 
 
+def _is_rust_brain() -> bool:
+    """The normal install runs the model as a service. ``--runtime python`` has its own folder."""
+    from sanctum_cli.commands import haus_cmd
+
+    if load_manifest().get("runtime") == "sanctum-mlx-rust":
+        return True
+    has_python = (dragon_dir() / ".venv" / "bin" / "python").is_file()
+    return not has_python and haus_cmd.is_rust_suite_installed()
+
+
+def _point_to_the_service() -> None:
+    from sanctum_cli.commands import haus_cmd
+
+    console.print(
+        "The Rust brain is a service of this Mac: start it with [cyan]sanctum haus start[/] and "
+        "use its API at [cyan]https://127.0.0.1:4040/v1[/] with the certificate "
+        "[cyan]~/.sanctum/certs/ca.crt[/]."
+    )
+    raise typer.Exit(code=0 if haus_cmd.mlx_health() else 1)
+
+
+def _chat_with_the_rust_brain() -> None:
+    """Questions from the terminal, or from a pipe, 1 per line. The proxy sends the words back."""
+    from sanctum_cli.config import MlxLocalProvider as LocalConfig
+    from sanctum_cli.providers.base import ChatOpts, Message
+    from sanctum_cli.providers.mlx_local import MlxLocalProvider
+
+    dragon = MlxLocalProvider(LocalConfig())
+    said: list[Message] = []
+    if sys.stdin.isatty():
+        console.print("[dim]This is your local Dragon. An empty line ends the chat.[/]")
+    while True:
+        try:
+            question = input("you> " if sys.stdin.isatty() else "").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not question:
+            if sys.stdin.isatty():
+                break
+            continue
+        said.append(Message(role="user", content=question))
+        answer = ""
+        try:
+            for chunk in dragon.chat(said[-40:], ChatOpts(stream=True)):
+                answer += chunk
+                sys.stdout.write(chunk)
+                sys.stdout.flush()
+        except KeyboardInterrupt:  # stops this answer, not the chat
+            answer = answer or "(stopped)"
+        except Exception as exc:
+            console.print(f"[red]The local brain did not answer:[/] {exc}\n{brain.NEXT_STEPS}")
+            raise typer.Exit(code=1) from exc
+        if not answer:
+            console.print(f"[red]The local brain gave an empty answer.[/]\n{brain.NEXT_STEPS}")
+            raise typer.Exit(code=1)
+        console.print()
+        said.append(Message(role="assistant", content=answer))
+
+
 @app.command("chat", help="Start an interactive local chat with your Sanctum Dragon.")
 def dragon_chat() -> None:
+    if _is_rust_brain():
+        _chat_with_the_rust_brain()
+        return
     mf = load_manifest()
     py = dragon_dir() / ".venv" / "bin" / "python"
     script = dragon_dir() / "chat.py"
@@ -551,6 +614,8 @@ def dragon_chat() -> None:
 def dragon_serve(
     port: Annotated[int, typer.Option("--port", help="Loopback port.")] = DEFAULT_DRAGON_PORT,
 ) -> None:
+    if _is_rust_brain():
+        _point_to_the_service()
     mf = load_manifest()
     py = dragon_dir() / ".venv" / "bin" / "python"
     script = dragon_dir() / "serve.py"
@@ -572,6 +637,8 @@ def dragon_start(
     if _dragon_health(port) is not None:
         console.print(f"[green]✓[/] Dragon server already healthy on http://127.0.0.1:{port}")
         return
+    if _is_rust_brain():
+        _point_to_the_service()
     mf = load_manifest()
     py = dragon_dir() / ".venv" / "bin" / "python"
     script = dragon_dir() / "serve.py"

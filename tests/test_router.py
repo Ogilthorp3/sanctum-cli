@@ -87,6 +87,23 @@ def test_fallback_is_terminal(base_cfg: CliConfig) -> None:
     assert d.rule == "config.routing.fallback"
 
 
+def test_default_provider_counts_when_no_fallback_is_set() -> None:
+    cfg = CliConfig.model_validate({"default_provider": "mlx_local"})
+    d = route(Intent(), [], Flags(), cfg)
+    assert d == Decision(provider="mlx_local", rule="config.default_provider")
+    cfg = CliConfig.model_validate(
+        {"default_provider": "mlx_local", "routing": {"fallback": "gemini"}}
+    )
+    assert route(Intent(), [], Flags(), cfg).provider == "gemini"
+
+
+def test_the_installed_brain_comes_before_the_built_in_default(base_cfg: CliConfig) -> None:
+    d = route(Intent(), [], Flags(), base_cfg, local_brain=True)
+    assert d == Decision(provider="mlx_local", rule="local.brain")
+    chosen = CliConfig.model_validate({"default_provider": "claude"})
+    assert route(Intent(), [], Flags(), chosen, local_brain=True).provider == "claude"
+
+
 # ─── Property tests ─────────────────────────────────────────────────
 
 

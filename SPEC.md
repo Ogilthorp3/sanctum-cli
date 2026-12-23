@@ -51,9 +51,9 @@ These are non-negotiable. Every feature is judged against them.
         │                      │                      │
    ┌────▼─────┐           ┌────▼─────┐           ┌────▼─────┐
    │  Anthropic│           │  Google  │           │  127.0.0.1│
-   │  via      │           │  AI      │           │  :8900    │
-   │  proxy    │           │  Studio  │           │  sanctum- │
-   │  (1234)   │           │          │           │  server   │
+   │  via      │           │  AI      │           │  :4040    │
+   │  proxy    │           │  Studio  │           │  local    │
+   │  (1234)   │           │          │           │  proxy    │
    └───────────┘           └──────────┘           └───────────┘
 
          ┌──────────────────────────────────────┐
@@ -180,9 +180,9 @@ cli:
       max_retries: 2
     
     mlx_local:
-      endpoint: http://127.0.0.1:8900   # sanctum-server
-      model: Qwen3.5-27B-4bit
-      timeout_s: 60
+      endpoint: https://127.0.0.1:4040   # the local proxy (default)
+      model: council-mlx                 # its name for the local brain (default)
+      timeout_s: 300
       always_available: true   # used as offline fallback
   
   telemetry:
@@ -243,8 +243,8 @@ def route(intent: Intent, attachments: list[Attachment],
     if not network_available() and config.providers.mlx_local:
         return config.providers.mlx_local
     
-    # 5. Fallback
-    return config.providers[config.routing.fallback]
+    # 5. Fallback, or default_provider when no fallback is set
+    return config.providers[config.routing.fallback or config.default_provider]
 ```
 
 Pure function = easy to property-test. Every dispatch decision is logged to telemetry with the rule that fired (`route.rule = "has_image"`), so the operator can audit why a request went where.
@@ -275,7 +275,8 @@ class Provider(ABC):
 Implementations:
 - `ClaudeProvider` — POSTs to `claude-cli-proxy` (already running locally on `:1234`). Uses Anthropic streaming format.
 - `GeminiProvider` — direct Google AI Studio API.
-- `MlxLocalProvider` — POSTs to `sanctum-server` on `:8900` (OpenAI-compat).
+- `MlxLocalProvider` — asks the local brain through the local proxy on `:4040`, with the
+  certificate `~/.sanctum/certs/ca.crt`. The proxy may not pass the question to a cloud model.
 - Future: `OllamaProvider`, `OpenRouterProvider`.
 
 **Capability gating**: if a provider lacks `VISION` and the router selects it for an image, the dispatcher errors *before* the request goes out — no half-broken multipart upload to a text-only model.

@@ -17,6 +17,7 @@ from typing import Annotated, Literal, cast
 import typer
 
 from sanctum_cli import config, telemetry
+from sanctum_cli.commands.haus_cmd import is_rust_suite_installed
 from sanctum_cli.errors import ProviderError, UserError
 from sanctum_cli.haus import haus_required
 from sanctum_cli.providers import ChatOpts, Message, make_provider
@@ -64,6 +65,7 @@ def chat_command(
         attachments=[],
         flags=Flags(provider=_validate_provider(provider)),
         cfg=cfg.cli,
+        local_brain=is_rust_suite_installed(),
     )
 
     if provider is not None and provider not in {"claude", "gemini", "mlx_local"}:
@@ -81,13 +83,23 @@ def chat_command(
             intent="chat",
             prompt=text,
         )
+        fix = "run `sanctum doctor` to probe provider health"
+        if decision.provider == "mlx_local":
+            fix = (
+                "start the local brain with `sanctum haus start`, "
+                "then check it with `sanctum self-test --only yoda`"
+            )
+        said_something = False
         try:
             for chunk in p.chat(messages, opts):
+                said_something = True
                 sys.stdout.write(chunk)
                 sys.stdout.flush()
         except Exception as exc:
             msg = f"{decision.provider} call failed: {type(exc).__name__}: {exc}"
-            raise ProviderError(msg, fix="run `sanctum doctor` to probe provider health") from exc
+            raise ProviderError(msg, fix=fix) from exc
+        if not said_something:
+            raise ProviderError(f"{decision.provider} gave an empty answer", fix=fix)
 
     sys.stdout.write("\n")
     sys.stdout.flush()

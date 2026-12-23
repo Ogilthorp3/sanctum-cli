@@ -165,6 +165,11 @@ def _print_banner(component: Component) -> None:
         "(Mini + Firewalla + council) and isn't part of the beta."
     )
     _err_console.print(f"[dim]missing:[/] {component}")
+    if component == "council":
+        _err_console.print(
+            "The local brain and the council come with [bold]sanctum haus install[/] "
+            "(Apple Silicon, 16 GB of memory or more)."
+        )
     if component in _HUB_COMPONENTS and _satellite_without_override():
         _err_console.print(
             f"[dim]This machine is a satellite (instance.role: satellite) and the {component} "

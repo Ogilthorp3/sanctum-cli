@@ -1,5 +1,5 @@
-"""MlxLocalProvider — talks to ``sanctum-server`` (or any OpenAI-compatible
-local server) over HTTP. Auto-attaches local bearer token on loopback when present."""
+"""MlxLocalProvider — talks to the local brain through the local proxy, or to any other
+server with the OpenAI API. Auto-attaches local bearer token on loopback when present."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from sanctum_cli import brain, proxyd
 from sanctum_cli.providers.base import (
     Capability,
     ChatOpts,
@@ -24,6 +25,7 @@ from sanctum_cli.providers.base import (
 )
 
 if TYPE_CHECKING:
+    import ssl
     from collections.abc import Iterator
 
     from sanctum_cli.config import MlxLocalProvider as MlxLocalProviderConfig
@@ -64,13 +66,25 @@ class MlxLocalProvider(Provider):
 
     def __init__(self, cfg: MlxLocalProviderConfig) -> None:
         self._cfg = cfg
-        token = _resolve_bearer_token(cfg.endpoint)
-        headers = {"Authorization": f"Bearer {token}"} if token else None
+        verify: ssl.SSLContext | bool = True
+        headers: dict[str, str] = {}
+        is_proxy = cfg.endpoint.rstrip("/") == proxyd.base_url()
+        if is_proxy:
+            # "Local" is a promise: without this header the proxy may ask a cloud model.
+            headers = {**brain.headers(), "x-sanctum-no-fallback": "1"}
+            # The proxy has a certificate that this Mac made itself. When it is not there, the
+            # normal check stays on, so a call can fail but is never unchecked.
+            with contextlib.suppress(OSError):
+                verify = proxyd.verify()
+        elif token := _resolve_bearer_token(cfg.endpoint):
+            headers = {"Authorization": f"Bearer {token}"}
         self._client = httpx.Client(
             base_url=cfg.endpoint,
             timeout=float(cfg.timeout_s),
             headers=headers,
+            verify=verify,
             follow_redirects=False,
+            trust_env=not is_proxy,
         )
 
     def _body(self, messages: list[Message], opts: ChatOpts) -> dict[str, Any]:

@@ -26,6 +26,7 @@ from yaml.constructor import SafeConstructor
 from yaml.reader import Reader
 from yaml.scanner import ScannerError
 
+from sanctum_cli import proxyd
 from sanctum_cli.errors import ConfigError
 
 DEFAULT_INSTANCE_FILE = Path("~/.sanctum/instance.yaml").expanduser()
@@ -91,9 +92,15 @@ class GeminiProvider(StrictModel):
 
 
 class MlxLocalProvider(StrictModel):
-    endpoint: str = "http://127.0.0.1:8900"
-    model: str = "council-secure"
-    timeout_s: int = Field(default=60, ge=1, le=600)
+    """The model that runs on this Mac.
+
+    The defaults are what ``sanctum haus install`` sets up: the local proxy on :4040, which
+    knows the local brain as ``council-mlx``. Another server with the OpenAI API works too.
+    """
+
+    endpoint: str = Field(default_factory=proxyd.base_url)
+    model: str = "council-mlx"
+    timeout_s: int = Field(default=300, ge=1, le=600)
     always_available: bool = True
 
 
