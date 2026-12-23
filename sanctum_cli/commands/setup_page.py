@@ -213,6 +213,16 @@ $('#next').onclick = async ()=>{
 };
 
 // ── panes ──────────────────────────────────────────────────────────────────
+const daily = (b)=> b.daily
+  ? `<div class="card"><h3>Every day</h3><p class="sub">Your Mac makes a backup every day at ${esc(b.daily)}.</p></div>`
+  : b.daily_command
+    ? `<div class="card"><h3>Every day</h3><p class="sub">Backups do not run by themselves yet. To get one every day,
+        run this in Terminal:</p>${cmd(b.daily_command)}</div>`
+    : '';
+const KEY_COPY = `<div class="card"><h3>A copy of the key</h3><p class="sub">Nobody can open your backups without
+  their key. Save a copy of it in a file, and keep that file outside this Mac:</p>
+  ${cmd('sanctum keys backup ~/Desktop/sanctum-key.enc')}</div>`;
+
 const HTML = {
   welcome: ()=>`
     <div class="hero">🏛️</div>
@@ -372,7 +382,7 @@ const HTML = {
         </div>
         <div class="row" style="margin-top:14px"><button class="btn" id="bksave">Save policy</button></div>
         <div class="result" id="bkres"></div>
-      </div>`;
+      </div>${b.repo?daily(b)+KEY_COPY:''}`;
   },
 
   family: ()=>`

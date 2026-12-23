@@ -455,6 +455,8 @@ def test_the_setup_goes_on_without_an_account(mac: Mac, backend: str, answer: st
     assert "No backup yet. Run `sanctum onboard` again when you have an account." in said
     assert "list your backup history" not in said
     assert "Backups do not run by themselves yet" not in said
+    assert "Daily backup" not in said
+    assert "Setup verified" not in said
     assert config.load().cli.cloud_backup is None
 
 

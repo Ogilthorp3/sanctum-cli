@@ -402,6 +402,24 @@ def test_state_backup_statuses(monkeypatch: pytest.MonkeyPatch, _stub_probes: No
     assert setup.gather_state()["steps"]["backup"]["status"] == "todo"
 
 
+@pytest.mark.parametrize("looked_after", [True, False])
+def test_the_backup_pane_names_the_daily_backup_and_the_copy_of_the_key(
+    monkeypatch: pytest.MonkeyPatch, looked_after: bool
+) -> None:
+    monkeypatch.setattr("sanctum_cli.commands.haus_cmd.has_daily_upkeep", lambda: looked_after)
+    state = setup._backup_state()
+    assert state["daily"] is None
+    assert state["daily_command"] == ("sanctum backup schedule --on" if looked_after else "")
+    schedule = backup_schedule.Schedule("family", "02:00", keep_all=False)
+    monkeypatch.setattr(backup_schedule, "load_schedule", lambda: schedule)
+    assert setup._backup_state()["daily"] == "02:00"
+
+    pane = PAGE[PAGE.index("  backup: ()=>{") :]
+    assert "${b.repo?daily(b)+KEY_COPY:''}" in pane  # only when there is a store
+    assert "cmd(b.daily_command)" in PAGE
+    assert "sanctum keys backup ~/Desktop/sanctum-key.enc" in PAGE
+
+
 # ── backup action: policy RMW preserves sibling blocks ─────────────────────────
 
 

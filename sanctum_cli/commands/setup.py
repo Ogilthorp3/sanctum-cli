@@ -158,9 +158,11 @@ def _backup_state() -> dict[str, Any]:
     instance.yaml still renders a truthful pane instead of a stack trace.
     Repo *pointers* only — never credentials (those live in the keychain)."""
     from sanctum_cli import recipes
+    from sanctum_cli.commands import backup_schedule, haus_cmd
 
     raw_recipes = config.instance_value("cli.recipes")
     known = set(recipes.BUILTINS) | (set(raw_recipes) if isinstance(raw_recipes, dict) else set())
+    daily = backup_schedule.load_schedule()
     retention = config.instance_value("cli.cloud_backup.retention")
     if not isinstance(retention, dict):
         retention = {}
@@ -175,6 +177,9 @@ def _backup_state() -> dict[str, Any]:
         "keep_daily": int(retention.get("keep_daily", 7)),
         "keep_weekly": int(retention.get("keep_weekly", 4)),
         "keep_monthly": int(retention.get("keep_monthly", 12)),
+        "daily": daily.at if daily else None,
+        # Empty on a Mac whose backups another tool looks after.
+        "daily_command": "sanctum backup schedule --on" if haus_cmd.has_daily_upkeep() else "",
     }
 
 

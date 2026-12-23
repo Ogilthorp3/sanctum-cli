@@ -633,7 +633,8 @@ def onboard_command(
     elif canary is CanaryOutcome.SKIPPED:
         console.print("  [dim]Backup canary skipped — nothing to round-trip[/]")
     recap_rows.append((title, _canary_recap_status(canary)))
-    if canary is not CanaryOutcome.FAILED and not haus_cmd.is_operator_haus():
+    has_backup = canary in (CanaryOutcome.VERIFIED, CanaryOutcome.SKIPPED)
+    if has_backup and not haus_cmd.is_operator_haus():
         daily = backup_schedule.load_schedule()
         recap_rows.append(
             (
@@ -674,8 +675,10 @@ def onboard_command(
         console.print(
             "[yellow]Your Sanctum is alive — your backup canary needs attention (see above).[/]"
         )
-    else:
+    elif canary is CanaryOutcome.VERIFIED:
         console.print(green_check("Setup verified — your Sanctum is alive"))
+    else:
+        console.print(green_check("Your Sanctum is alive"))
 
     console.print()
     try:
