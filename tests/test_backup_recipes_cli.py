@@ -155,7 +155,14 @@ def test_run_recipe_invokes_restic_with_excludes_file(
 
         return FakeProc()
 
+    first: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):  # type: ignore[no-untyped-def]
+        first.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
     with (
+        patch("sanctum_cli.commands.backup.subprocess.run", side_effect=fake_run),
         patch("sanctum_cli.commands.backup.subprocess.Popen", side_effect=fake_popen),
         patch("sanctum_cli.commands.backup.host_name", return_value="Test-Mac.local"),
         patch("sanctum_cli.commands.backup.shutil.which", return_value="/usr/local/bin/restic"),
@@ -164,6 +171,7 @@ def test_run_recipe_invokes_restic_with_excludes_file(
         result = runner.invoke(app, ["backup", "run", "--recipe", "test-tiny"])
 
     assert result.exit_code == 0, result.stdout + (result.stderr or "")
+    assert [cmd[-1] for cmd in first] == ["unlock"]  # a killed restic leaves its lock behind
     cmd = captured["cmd"]
     assert cmd[0] == "restic"
     assert "backup" in cmd
