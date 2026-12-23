@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
+import re
 import shutil
 import socket
 import subprocess
@@ -36,6 +38,8 @@ ESTIMATE_TIMEOUT_S = 60
 R2_FREE_TIER_GB = 10
 DAILY_TAG = "daily"
 ERROR_LINES_SHOWN = 10
+DAMAGED = "repository contains errors"  # the words of `restic check`
+DAMAGED_FIX = "Do not delete the store. Run `sanctum bug-report`, and we help you."
 
 RepoFilter = Literal["primary", "secondary", "all"]
 
@@ -112,6 +116,11 @@ def _restic_env(cfg: config.Config | None, repo: _Repo) -> dict[str, str]:
     return restic_env_for_repo_path(repo.path, password=password)
 
 
+def restic_command(repo: _Repo, *args: str) -> list[str]:
+    """restic for this store. When another Mac works in the store, it waits for up to 1 hour."""
+    return ["restic", "-r", repo.path, "--retry-lock", "1h", *args]
+
+
 # ─── run ────────────────────────────────────────────────────────────
 
 
@@ -167,7 +176,7 @@ def backup_run(
         raise LocalError(msg)
 
 
-def _backup_recipe(name: str, *, dry_run: bool) -> None:
+def _backup_recipe(name: str, *, dry_run: bool, tags: tuple[str, ...] = ()) -> None:
     """Run an in-CLI restic backup driven by a recipe."""
     cfg = config.load()
     recipe = recipes.resolve(name, cfg.cli)
@@ -198,10 +207,16 @@ def _backup_recipe(name: str, *, dry_run: bool) -> None:
         excludes_path = Path(fh.name)
 
     try:
-        cmd = ["restic", "-r", repo.path, "backup"]
+        cmd = restic_command(repo, "backup")
         if dry_run:
             cmd.append("--dry-run")
-        cmd.extend(["--host", host_name(), "--tag", DAILY_TAG, "--tag", recipe_tag(name)])
+        else:
+            # A restic that was killed leaves its lock behind. No backup would run ever again.
+            unlock = restic_command(repo, "unlock")
+            subprocess.run(unlock, capture_output=True, check=False, env=env)
+        cmd.extend(["--host", host_name()])
+        for tag in (DAILY_TAG, recipe_tag(name), *tags):
+            cmd.extend(["--tag", tag])
         cmd.extend(["--exclude-file", str(excludes_path), "--exclude-caches"])
         cmd.extend(str(s) for s in sources)
 
@@ -604,7 +619,7 @@ def backup_verify(
             console.print(f"[green]✓[/] {r.label} verified")
     if failed:
         msg = f"verification failed for: {', '.join(failed)}"
-        raise LocalError(msg, fix="run `restic -r <repo> rebuild-index` then re-verify")
+        raise LocalError(msg, fix=f"If restic says `{DAMAGED}`: {DAMAGED_FIX}")
 
 
 # ─── restore ────────────────────────────────────────────────────────
@@ -617,8 +632,12 @@ def backup_restore(
         str,
         typer.Option("--repo", help="Which repo: primary | secondary."),
     ] = "primary",
+    include: Annotated[
+        list[str] | None,
+        typer.Option("--include", help="Only this file or folder. Give its full path."),
+    ] = None,
 ) -> None:
-    """Restore a snapshot to a target directory."""
+    """Restore a snapshot, or some files of it, to a target directory."""
     cfg = config.load()
     if repo not in ("primary", "secondary"):
         msg = f"--repo must be primary or secondary, got {repo!r}"
@@ -628,18 +647,23 @@ def backup_restore(
     env = _restic_env(cfg, repos[0])
 
     target.mkdir(parents=True, exist_ok=True)
+    wanted = [str(Path(path).expanduser().absolute()) for path in include or ()]
+    # Without a lock: nothing that another run left behind may stop a restore.
+    cmd = ["restic", "-r", repo_path, "restore", snapshot, "--target", str(target), "--no-lock"]
+    for path in wanted:
+        cmd.extend(["--include", re.sub(r"([\\*?\[])", r"\\\1", path)])  # a name, not a pattern
     # No time limit. A family restore over a slow line takes more than half an hour, and a restore
     # that is cut leaves a part of the files.
-    proc = subprocess.run(
-        ["restic", "-r", repo_path, "restore", snapshot, "--target", str(target)],
-        text=True,
-        check=False,
-        env=env,
-    )
+    proc = subprocess.run(cmd, text=True, check=False, env=env)
     if proc.returncode != 0:
         msg = f"restic restore failed (rc={proc.returncode})"
         raise LocalError(msg)
-    console.print(f"[green]✓[/] restored {snapshot} → {target}")
+    missing = [path for path in wanted if not os.path.lexists(f"{target}{path}")]
+    if missing:
+        msg = f"the backup {snapshot} does not have {', '.join(missing)}"
+        raise LocalError(msg, fix="See the other backups with `sanctum backup snapshots`")
+    for path in wanted or [""]:
+        console.print(f"[green]✓[/] restored {snapshot} → {target}{path}")
 
 
 def _validate_repo(name: str) -> RepoFilter:

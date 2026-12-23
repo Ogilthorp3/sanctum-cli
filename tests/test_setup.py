@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from sanctum_cli.commands import setup
+from sanctum_cli.commands import backup_schedule, setup
 from sanctum_cli.commands.setup_page import PAGE
 
 # ── gather_state / tier-awareness ──────────────────────────────────────────────
@@ -422,6 +422,20 @@ def test_backup_save_writes_policy_preserving_blocks(
     assert data["cli"]["default_provider"] == "mlx_local"
     assert data["services"]["ha_green"]["enabled"] is True
     assert (inst.parent / "instance.yaml.bak").exists()
+
+
+def test_backup_save_names_a_daily_backup_with_another_recipe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(tmp_path / "instance.yaml"))
+    monkeypatch.setattr(
+        "sanctum_cli.commands.backup_schedule.load_schedule",
+        lambda: backup_schedule.Schedule("family", "02:00", keep_all=False),
+    )
+    assert "daily backup" not in setup.do_action("backup", "save", {"default_recipe": "family"})["detail"]
+    said = setup.do_action("backup", "save", {"default_recipe": "code"})["detail"]
+    assert "The daily backup still saves “family”" in said
+    assert "sanctum backup schedule --off, then sanctum backup schedule --on --recipe code" in said
 
 
 def test_backup_save_rejects_unknown_recipe_and_bad_retention(

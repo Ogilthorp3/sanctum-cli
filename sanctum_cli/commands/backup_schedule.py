@@ -5,9 +5,10 @@ the day is there. So a Mac that was asleep, switched off or without a network ca
 next hour, and nothing has to wait or to count its retries.
 
 Nobody looks at a backup that runs at night, so it has to prove itself. Once a week a tick checks
-the store and reads some of the user's own files back. Only then does it remove old backups. Each
-run leaves its result in ``~/.sanctum/state/daily-backup.json``, where ``sanctum status`` and the
-self-test read it. A problem that needs the user also shows a message on the screen, once a day.
+the store and reads some of the user's own files back. Only then does it remove old backups, and only
+those that it made itself. Each run leaves its result in ``~/.sanctum/state/daily-backup.json``, where
+``sanctum status`` and the self-test read it. A problem that needs the user also shows a message on
+the screen, once a day.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import signal
 import subprocess
 import time
 import traceback
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -44,12 +45,10 @@ console = Console()
 LABEL = "haus.sanctum.daily-backup"
 DEFAULT_AT = "02:00"
 DEFAULT_RECIPE = "family"
-# What stays in the store: 7 days, 5 weeks and 12 months, each with its newest backup.
-KEEP = ("--keep-daily", "7", "--keep-weekly", "5", "--keep-monthly", "12")
-KEEP_WORDS = "7 daily, 5 weekly and 12 monthly backups"
 PROOF_EVERY = timedelta(days=7)
-# A backup that is this old is a problem, also when the reason goes away by itself.
+# A backup or a proof that is this old is a problem, also when the reason goes away by itself.
 TOO_OLD = timedelta(hours=48)
+PROOF_TOO_OLD = 3 * PROOF_EVERY
 FILES_TO_READ_BACK = 5
 BIGGEST_FILE_TO_READ_BACK = 20 * 1024 * 1024
 # A folder that macOS protects does not answer until the user has clicked Allow or Don't Allow.
@@ -76,6 +75,8 @@ class State:
     # True when the problem stays until the user does something.
     needs_you: bool = False
     told_on: str = ""
+    # The folders of the backups, each with the time of its last one.
+    folders: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,11 +102,15 @@ def log_path() -> Path:
 
 
 def load_state() -> State:
+    state = State()
     try:
         data = json.loads(state_path().read_text(encoding="utf-8"))
-        return State(**{f.name: data[f.name] for f in fields(State) if f.name in data})
-    except (OSError, ValueError, TypeError):
-        return State()
+    except (OSError, ValueError):
+        return state
+    for f in fields(State) if isinstance(data, dict) else ():
+        if isinstance(value := data.get(f.name), type(getattr(state, f.name))):
+            setattr(state, f.name, value)
+    return state
 
 
 def save_state(state: State) -> None:
@@ -218,21 +223,34 @@ def _refuse_locked_folders(sources: list[Path]) -> None:
             raise backup_cmd.NoPermissionError(msg, fix=PERMISSION_FIX)
 
 
-def _restic(repo: backup_cmd._Repo, env: dict[str, str], *args: str) -> str:
-    """Run restic for the store and return what it prints."""
-    done = subprocess.run(
-        ["restic", "-r", repo.path, *args], capture_output=True, text=True, check=False, env=env
-    )
+def _restic(repo: backup_cmd._Repo, env: dict[str, str], *args: str) -> None:
+    cmd = backup_cmd.restic_command(repo, *args)
+    done = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)
     if done.returncode != 0:
-        msg = f"restic {args[0]} failed: {backup_cmd.last_words(done.stderr)}"
+        why = backup_cmd.last_words(done.stderr)
+        if why == backup_cmd.DAMAGED:
+            raise _ProofError(why, fix=backup_cmd.DAMAGED_FIX)
+        msg = f"restic {args[0]} failed: {why}"
         raise LocalError(msg)
-    return done.stdout
+
+
+def _own_tag() -> str:
+    """The mark of the backups that this job makes, for this Mac and this user.
+
+    Only backups with it are ever removed. The name of the Mac is not enough for that: a move to a
+    new Mac copies it, and 2 Macs with 1 store can have the same name."""
+    ask = ["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]
+    done = subprocess.run(ask, capture_output=True, text=True, timeout=30, check=False)
+    mac = re.search(r'"IOPlatformUUID" = "([^"]+)"', done.stdout)
+    if mac is None:
+        msg = "macOS does not say which Mac this is"
+        raise LocalError(msg)
+    return "scheduled:" + hashlib.sha256(f"{mac[1]} {os.getuid()}".encode()).hexdigest()[:12]
 
 
 def _own_snapshots(recipe: str) -> list[str]:
-    """The options that select the backups that this Mac made with this recipe."""
-    tags = f"{backup_cmd.DAILY_TAG},{backup_cmd.recipe_tag(recipe)}"
-    return ["--host", backup_cmd.host_name(), "--tag", tags]
+    """The options that select the backups that this job made with this recipe."""
+    return ["--tag", f"{_own_tag()},{backup_cmd.recipe_tag(recipe)}"]
 
 
 def _some_saved_files(repo: backup_cmd._Repo, env: dict[str, str], recipe: str) -> list[dict[str, Any]]:
@@ -242,7 +260,7 @@ def _some_saved_files(repo: backup_cmd._Repo, env: dict[str, str], recipe: str) 
     chance, seen = random.SystemRandom(), 0
     chosen: list[dict[str, Any]] = []
     with subprocess.Popen(
-        ["restic", "-r", repo.path, "ls", "latest", "--json", *_own_snapshots(recipe)],
+        backup_cmd.restic_command(repo, "ls", "latest", "--json", *_own_snapshots(recipe)),
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
@@ -271,7 +289,7 @@ def _sha256_from_store(
     """The checksum and the size of a file as the store gives it back. Nothing is written to disk."""
     digest, size = hashlib.sha256(), 0
     with subprocess.Popen(
-        ["restic", "-r", repo.path, "dump", "latest", path, *_own_snapshots(recipe)],
+        backup_cmd.restic_command(repo, "dump", "latest", path, *_own_snapshots(recipe)),
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         env=env,
@@ -313,31 +331,46 @@ def read_back(repo: backup_cmd._Repo, env: dict[str, str], recipe: str) -> int:
     chosen = _some_saved_files(repo, env, recipe)
     if not chosen:
         msg = "the newest backup holds no files"
-        raise LocalError(msg)
+        raise _ProofError(msg)
     chosen.sort(key=_same_as_saved, reverse=True)
     for node in chosen[:FILES_TO_READ_BACK]:
         checksum, size = _sha256_from_store(repo, env, recipe, node["path"])
         here = _checksum_here(node)
         if size != node["size"] or (here is not None and here != checksum):
             msg = f"{node['path']} comes back from the store with other content"
-            raise LocalError(msg, fix="Run: sanctum backup verify")
+            raise _ProofError(msg, fix=backup_cmd.DAMAGED_FIX)
     return min(len(chosen), FILES_TO_READ_BACK)
 
 
+def _keep_words(keep: config.CloudBackupRetention) -> str:
+    return (
+        f"{keep.keep_daily} daily, {keep.keep_weekly} weekly and {keep.keep_monthly} monthly backups"
+    )
+
+
+def _retention(cfg: config.Config) -> config.CloudBackupRetention:
+    """How many backups stay: the numbers of the settings."""
+    backup = cfg.cli.cloud_backup
+    return backup.retention if backup else config.CloudBackupRetention()
+
+
 def _prove_and_tidy(
-    repo: backup_cmd._Repo, env: dict[str, str], recipe: str, *, keep_all: bool
+    repo: backup_cmd._Repo,
+    env: dict[str, str],
+    recipe: str,
+    keep: config.CloudBackupRetention | None,
 ) -> str:
-    """Check the store, read files back, and only then remove old backups."""
-    _restic(repo, env, "unlock")  # only locks that a stopped program left behind
+    """Check the store, read files back, and only then remove old backups. ``None`` keeps them all."""
     _restic(repo, env, "check")
     count = read_back(repo, env, recipe)
     words = f"files of yours that came back from the store and are right: {count}"
-    if keep_all:
+    if keep is None:
         return words
-    _restic(
-        repo, env, "forget", *_own_snapshots(recipe), "--group-by", "host,tags", *KEEP, "--prune"
-    )
-    return f"{words}. The store keeps {KEEP_WORDS}"
+    rules = [f"--{rule.replace('_', '-')}={number}" for rule, number in keep.model_dump().items()]
+    # Backups with other folders are another group. So a disk that is away for some weeks does not
+    # lose the backups that have it.
+    _restic(repo, env, "forget", *_own_snapshots(recipe), "--group-by", "paths", *rules, "--prune")
+    return f"{words}. The store keeps {_keep_words(keep)}"
 
 
 def _tell(text: str) -> None:
@@ -366,6 +399,16 @@ def _say(text: str) -> None:
 
 def tick(*, recipe: str, at: str, keep_all: bool = False) -> bool:
     """Make the backup of the day when it is due. Returns False when something is wrong."""
+    try:
+        return _tick(recipe=recipe, at=at, keep_all=keep_all)
+    except Exception as exc:
+        # It cannot read or write its own files, so it cannot remember either that it told so.
+        if _now().hour % 4 == 0:
+            _tell(f"The daily backup cannot work: {exc}")
+        raise
+
+
+def _tick(*, recipe: str, at: str, keep_all: bool) -> bool:
     now = _now()
     if not is_due(load_state(), at, now):
         return True
@@ -399,7 +442,7 @@ def tick(*, recipe: str, at: str, keep_all: bool = False) -> bool:
 
 
 class _ProofError(LocalError):
-    """The backup was saved, but the store does not pass the weekly check."""
+    """The store gave an answer that is wrong."""
 
 
 def _words(exc: SanctumError) -> str:
@@ -435,34 +478,65 @@ def _keep_awake() -> None:
 def _run(state: State, *, recipe: str, keep_all: bool) -> None:
     cfg = config.load()
     chosen = recipes.resolve(recipe, cfg.cli)
-    _refuse_locked_folders(recipes.expand_sources(chosen))
+    sources = recipes.expand_sources(chosen)
+    _refuse_locked_folders(sources)
     incomplete: backup_cmd.IncompleteBackupError | None = None
     try:
-        backup_cmd.backup_run(recipe=recipe, script=None, dry_run=False)
+        backup_cmd._backup_recipe(recipe, dry_run=False, tags=(_own_tag(),))
     except backup_cmd.IncompleteBackupError as exc:
         incomplete = exc  # the rest is in the store
     state.last_saved = _now().isoformat()
+    state.folders.update({str(p): state.last_saved for p in sources if p.is_dir()})
     save_state(state)
     if _proof_is_due(state, _now()):
         repo = backup_cmd._resolve_recipe_target(cfg, chosen)
         # While the newest backup misses files, the older ones are the only copies of them.
-        keep = keep_all or incomplete is not None
+        keep = None if keep_all or incomplete else _retention(cfg)
         try:
-            _say(_prove_and_tidy(repo, backup_cmd._restic_env(cfg, repo), recipe, keep_all=keep))
-        except LocalError as exc:
+            _say(_prove_and_tidy(repo, backup_cmd._restic_env(cfg, repo), recipe, keep))
+        except _ProofError as exc:
             msg = f"the backup is saved, but the weekly check failed: {exc.message}"
             raise _ProofError(msg, fix=exc.fix) from exc
+        except LocalError as exc:  # no network, for example
+            msg = f"the backup is saved, but the weekly check did not end: {exc.message}"
+            raise LocalError(msg, fix="It runs again with the next backup.") from exc
         state.last_proof = _now().isoformat()
-    if incomplete is not None:
+    if incomplete := incomplete or _folder_is_away(state, chosen):
         raise incomplete
 
 
+def _folder_is_away(
+    state: State, recipe: config.Recipe
+) -> backup_cmd.IncompleteBackupError | None:
+    """A folder that earlier backups have, and this one does not. The usual case is a disk."""
+    wanted = {str(Path(source).expanduser()) for source in recipe.sources}
+    away = [f for f, saved in state.folders.items() if f in wanted and saved != state.last_saved]
+    if not away:
+        return None
+    since = _when(state.folders[away[0]])
+    days = (_now().date() - since.date()).days if since else 0
+    msg = (
+        f"the backup is saved without {away[0]}, because this folder is not there. "
+        f"Its last backup is {age_words(state.folders[away[0]], _now())}"
+    )
+    fix = "Connect its disk, or go on without it: sanctum backup schedule --on"
+    return backup_cmd.IncompleteBackupError(msg, fix=fix, needs_you=days > 0 and days % 7 == 0)
+
+
+def _too_old(state: State, now: datetime) -> bool:
+    saved, proof = _when(state.last_saved), _when(state.last_proof)
+    if saved is None or now - saved > TOO_OLD:
+        return True
+    # Without a proof and without a problem, the first run is still busy.
+    return now - proof > PROOF_TOO_OLD if proof else bool(state.problem)
+
+
 def _tell_once_a_day(state: State) -> None:
-    """A problem that goes away by itself is told only when no backup was made for too long."""
+    """A problem that can go away by itself is told only when it stays for too long."""
     now = _now()
-    saved = _when(state.last_saved)
-    too_old = saved is None or now - saved > TOO_OLD
-    if not state.problem or not (state.needs_you or too_old) or state.told_on == f"{now:%Y-%m-%d}":
+    if not state.problem or state.told_on == f"{now:%Y-%m-%d}":
+        return
+    if not state.needs_you and not _too_old(state, now):
         return
     _tell(state.problem)
     state.told_on = f"{now:%Y-%m-%d}"
@@ -487,7 +561,7 @@ def health() -> tuple[bool, str] | None:
     line = f"last backup {age_words(state.last_saved, now)}"
     if state.last_proof:
         line += f", files read back {age_words(state.last_proof, now)}"
-    if now - saved > TOO_OLD:
+    if _too_old(state, now):
         return False, f"{line}. {state.problem or f'Look at {log_path()}'}"
     if state.problem:
         return not state.needs_you, f"{line}. The last run: {state.problem}"
@@ -541,24 +615,48 @@ def _job(schedule: Schedule) -> dict[str, Any]:
     }
 
 
-def switch_on(*, recipe: str = DEFAULT_RECIPE, at: str = DEFAULT_AT, keep_all: bool = False) -> None:
+def on_command(recipe: str) -> str:
+    return f"sanctum backup schedule --on --recipe {recipe}"
+
+
+def _planned(
+    cfg: config.Config, recipe: str | None, at: str | None, keep_all: bool | None
+) -> Schedule:
+    """What the user asks for now, else what is on, else the settings."""
+    before = load_schedule()
+    if before and recipe and recipe != before.recipe:
+        msg = f"the daily backup is on for the recipe {before.recipe}, and a Mac has only one"
+        raise UserError(msg, fix=f"sanctum backup schedule --off, then: {on_command(recipe)}")
+    if before is None:
+        before = Schedule(cfg.cli.default_recipe or DEFAULT_RECIPE, DEFAULT_AT, keep_all=False)
+    return Schedule(
+        recipe=recipe or before.recipe,
+        at=at or before.at,
+        keep_all=before.keep_all if keep_all is None else keep_all,
+    )
+
+
+def switch_on(
+    *, recipe: str | None = None, at: str | None = None, keep_all: bool | None = None
+) -> None:
     """Install the daily job, run it once while the user is there, and show what came out."""
     from sanctum_cli.commands import haus_cmd
 
     if haus_cmd.is_operator_haus():
         msg = "this Mac already has a backup job of its own"
         raise UserError(msg)
-    _hour_minute(at)
     cfg = config.load()
-    chosen = recipes.resolve(recipe, cfg.cli)
+    schedule = _planned(cfg, recipe, at, keep_all)
+    _hour_minute(schedule.at)
+    chosen = recipes.resolve(schedule.recipe, cfg.cli)
     backup_cmd._resolve_recipe_target(cfg, chosen)
-    if not recipes.expand_sources(chosen):
-        msg = f"recipe {recipe!r} names no folder that exists on this Mac"
+    sources = recipes.expand_sources(chosen)
+    if not sources:
+        msg = f"recipe {schedule.recipe!r} names no folder that exists on this Mac"
         raise UserError(msg, fix="sanctum backup recipes")
     if not shutil.which("restic"):
         msg = "restic is not installed"
         raise LocalError(msg, fix="brew install restic")
-    schedule = Schedule(recipe=recipe, at=at, keep_all=keep_all)
     job = _job(schedule)
 
     started = _now()
@@ -574,11 +672,12 @@ def switch_on(*, recipe: str = DEFAULT_RECIPE, at: str = DEFAULT_AT, keep_all: b
         msg = f"launchd refused the daily job: {backup_cmd.last_words(loaded.stderr)}"
         raise LocalError(msg, fix="log out and in again, then try once more")
 
-    kept = "Every backup stays in the store" if keep_all else f"The store keeps {KEEP_WORDS}"
     console.print(
-        f"[green]✓[/] The daily backup is on: every day at {at}, or as soon as this Mac is awake "
-        f"again. {kept}."
+        f"[green]✓[/] The daily backup is on: every day at {schedule.at}, or as soon as this Mac is "
+        f"awake again. {_stays(schedule, cfg)}"
     )
+    saves = ", ".join(str(p).replace(str(Path.home()), "~", 1) for p in sources)
+    console.print(f"  Recipe {schedule.recipe}, it saves: {saves}", markup=False, highlight=False)
     console.print(
         "  It runs for the first time now. macOS can ask if it may read your Documents and "
         "Desktop. Click [bold]Allow[/], or the backup cannot see them."
@@ -587,9 +686,12 @@ def switch_on(*, recipe: str = DEFAULT_RECIPE, at: str = DEFAULT_AT, keep_all: b
         state = _wait_for_first_run(started)
     if state is None:
         console.print("  It still runs. See how it went with: [cyan]sanctum backup schedule[/]")
-    elif state.problem:
+    elif state.problem and (state.needs_you or not state.last_saved):
         msg = f"the daily backup is on, but its first run failed: {state.problem}"
-        raise LocalError(msg, fix="It tries again every hour. See: sanctum backup schedule")
+        again = "" if state.last_saved else "It tries again every hour. "
+        raise LocalError(msg, fix=f"{again}See: sanctum backup schedule")
+    elif state.problem:
+        console.print(f"  The first run is done: {state.problem}", style="yellow", markup=False)
     else:
         console.print("  [green]✓[/] The first run is saved, and files of yours came back the same.")
 
@@ -604,6 +706,16 @@ def _wait_for_first_run(started: datetime) -> State | None:
             return state
         time.sleep(1)
     return None
+
+
+def _stays(schedule: Schedule, cfg: config.Config) -> str:
+    """What the store keeps, for the user."""
+    if schedule.keep_all:
+        return "Every backup stays in the store."
+    return (
+        f"The store keeps {_keep_words(_retention(cfg))}, and all that you make yourself. While files "
+        "are missing from the newest backup, no old one goes away."
+    )
 
 
 def switch_off() -> None:
@@ -627,9 +739,8 @@ def show(*, json_output: bool = False) -> bool:
         console.print("The daily backup is off. Switch it on: [cyan]sanctum backup schedule --on[/]")
         return True
     good, line = verdict
-    kept = "every backup" if schedule.keep_all else KEEP_WORDS
     console.print(f"The daily backup is on: recipe {schedule.recipe}, every day at {schedule.at}.")
-    console.print(f"The store keeps {kept}.")
+    console.print(_stays(schedule, config.load()))
     console.print(f"[{'green' if good else 'red'}]{'✓' if good else '✗'}[/] ", end="")
     console.print(line, markup=False, highlight=False)
     if state.last_try:

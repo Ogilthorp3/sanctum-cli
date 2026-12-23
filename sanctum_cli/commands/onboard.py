@@ -431,13 +431,13 @@ def _run_data_chapter(
 
 def _offer_daily_backup(*, recipe: str, yes: bool) -> None:
     """One backup gets old. Offer the job that repeats it, while the user is there to allow it."""
-    if haus_cmd.is_operator_haus() or backup_schedule.load_schedule() is not None:
+    if not haus_cmd.has_daily_upkeep() or backup_schedule.load_schedule() is not None:
         return
     console.print("\n  [bold]Daily backup[/]")
     if not yes and not Confirm.ask(
         f"Back up by itself every day at {backup_schedule.DEFAULT_AT}?", default=True
     ):
-        console.print("  [dim]later: sanctum backup schedule --on[/]")
+        console.print(f"  [dim]later: {backup_schedule.on_command(recipe)}[/]")
         return
     try:
         backup_schedule.switch_on(recipe=recipe)
@@ -575,7 +575,10 @@ def onboard_command(
     if canary is not CanaryOutcome.FAILED and not haus_cmd.is_operator_haus():
         daily = backup_schedule.load_schedule()
         recap_rows.append(
-            ("Daily backup", f"every day at {daily.at}" if daily else "off: sanctum backup schedule --on")
+            (
+                "Daily backup",
+                f"every day at {daily.at}" if daily else f"off: {backup_schedule.on_command(recipe)}",
+            )
         )
     for saved in key_copy:
         recap_rows.append(("Backup key", "copy saved" if saved else "only on this Mac"))
@@ -628,7 +631,7 @@ def onboard_command(
         if daily
         else "Backups do not run by themselves yet. Make the next one with "
         f"[cyan]sanctum backup run --recipe {escape(recipe)}[/], or let your Mac make one every "
-        "day with [cyan]sanctum backup schedule --on[/].\n"
+        f"day with [cyan]{escape(backup_schedule.on_command(recipe))}[/].\n"
     )
     if canary is CanaryOutcome.VERIFIED:
         _intro = (

@@ -703,6 +703,7 @@ def _act_backup(payload: dict[str, Any]) -> dict[str, Any]:
     import yaml
 
     from sanctum_cli import recipes
+    from sanctum_cli.commands import backup_schedule
 
     raw_recipes = config.instance_value("cli.recipes")
     known = sorted(
@@ -757,7 +758,15 @@ def _act_backup(payload: dict[str, Any]) -> dict[str, Any]:
     saved = (
         f"policy saved — keep {keep['keep_daily']}d/{keep['keep_weekly']}w/{keep['keep_monthly']}m"
     )
-    return {"ok": True, "detail": (saved + (f", recipe “{recipe}”" if recipe else ""))}
+    if recipe:
+        saved += f", recipe “{recipe}”"
+    daily = backup_schedule.load_schedule()
+    if daily and recipe and daily.recipe != recipe:
+        saved += (
+            f". The daily backup still saves “{daily.recipe}”. To change it, run: "
+            f"sanctum backup schedule --off, then {backup_schedule.on_command(recipe)}"
+        )
+    return {"ok": True, "detail": saved}
 
 
 def _act_family(payload: dict[str, Any]) -> dict[str, Any]:

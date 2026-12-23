@@ -915,9 +915,13 @@ def backup_restore_top(
     snapshot: Annotated[str, typer.Argument(help="Snapshot id (short or full).")],
     target: Annotated[Path, typer.Argument(help="Directory to restore into.")],
     repo: Annotated[str, typer.Option("--repo", help="primary | secondary.")] = "primary",
+    include: Annotated[
+        list[str] | None,
+        typer.Option("--include", help="Only this file or folder. Give its full path."),
+    ] = None,
 ) -> None:
     try:
-        backup_cmd.backup_restore(snapshot=snapshot, target=target, repo=repo)
+        backup_cmd.backup_restore(snapshot=snapshot, target=target, repo=repo, include=include)
     except SanctumError as exc:
         _report(exc)
         raise typer.Exit(code=int(exc.exit_code)) from exc
@@ -933,14 +937,15 @@ def backup_schedule_top(
         bool, typer.Option("--off", help="Stop the daily backup. The store keeps its backups.")
     ] = False,
     recipe: Annotated[
-        str, typer.Option("--recipe", "-r", help="What to back up (with --on).")
-    ] = backup_schedule.DEFAULT_RECIPE,
+        str | None, typer.Option("--recipe", "-r", help="What to back up (with --on).")
+    ] = None,
     at: Annotated[
-        str, typer.Option("--at", help="Time of day, for example 02:00 (with --on).")
-    ] = backup_schedule.DEFAULT_AT,
+        str | None, typer.Option("--at", help="Time of day, for example 02:00 (with --on).")
+    ] = None,
     keep_all: Annotated[
-        bool, typer.Option("--keep-all", help="Never remove old backups (with --on).")
-    ] = False,
+        bool | None,
+        typer.Option("--keep-all/--no-keep-all", help="Never remove old backups (with --on)."),
+    ] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     try:

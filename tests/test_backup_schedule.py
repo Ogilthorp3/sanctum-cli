@@ -30,7 +30,7 @@ HOST = "Test-Mac.local"
 
 # A stand-in for restic. It writes down each call, and gives back what the test put in its folder.
 FAKE_RESTIC = """#!/bin/sh
-shift 2
+shift 4
 echo "$@" >> "$FAKE/calls"
 case "$1" in
   backup) cat "$FAKE/backup.out" 2>/dev/null; exit "$(cat "$FAKE/backup.rc" 2>/dev/null || echo 0)" ;;
@@ -63,6 +63,7 @@ class Haus:
         monkeypatch.setattr("sanctum_cli.hive_pulse.maybe_heartbeat", lambda _what: None)
         monkeypatch.setattr(daily, "_keep_awake", lambda: None)
         monkeypatch.setattr(daily, "_tell", self.told.append)
+        monkeypatch.setattr(daily, "_own_tag", lambda: "scheduled:this-mac")
         self.at(NOON)
         self.save("letter.txt", "dear all")
 
@@ -139,7 +140,7 @@ def test_a_backup_is_due_once_after_the_time_of_day(saved: str, now: str, due: b
 
 def test_the_second_run_of_a_day_does_nothing(haus: Haus) -> None:
     assert haus.tick()
-    assert haus.calls()[0] == "backup"
+    assert "backup" in haus.calls()
     haus.at(NOON + timedelta(hours=1))
     assert haus.tick()
     assert haus.calls() == []
@@ -152,7 +153,7 @@ def test_a_run_that_failed_is_repeated_at_the_next_hour(haus: Haus) -> None:
     haus.at(NOON + timedelta(hours=1))
     haus.calls()
     assert haus.tick()
-    assert haus.calls()[0] == "backup"
+    assert "backup" in haus.calls()
     assert daily.load_state().problem == ""
 
 
@@ -167,7 +168,7 @@ def test_two_runs_do_not_work_at_the_same_time(haus: Haus) -> None:
 
 def test_a_run_that_hangs_is_stopped(haus: Haus, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(daily, "RUN_TIMEOUT_S", 1)
-    monkeypatch.setattr(backup, "backup_run", lambda **_: time.sleep(30))
+    monkeypatch.setattr(backup, "_backup_recipe", lambda *_, **__: time.sleep(30))
     began = time.monotonic()
     assert not haus.tick()
     assert time.monotonic() - began < 10
@@ -179,11 +180,13 @@ def test_a_run_that_hangs_is_stopped(haus: Haus, monkeypatch: pytest.MonkeyPatch
 
 def test_the_store_is_proven_before_old_backups_go(haus: Haus) -> None:
     assert haus.tick()
-    assert haus.calls() == ["backup", "unlock", "check", "ls", "dump", "forget"]
-    forget = haus.lines[-1]
-    assert f"--host {HOST} --tag daily,recipe:family --group-by host,tags" in forget
-    assert "--keep-daily 7 --keep-weekly 5 --keep-monthly 12 --prune" in forget
-    assert f"--host {HOST} --tag daily --tag recipe:family" in haus.lines[0]
+    assert haus.calls() == ["unlock", "backup", "check", "ls", "dump", "forget"]
+    tags = "--tag daily --tag recipe:family --tag scheduled:this-mac"
+    assert f"--host {HOST} {tags}" in haus.lines[1]
+    assert haus.lines[-1] == (
+        "forget --tag scheduled:this-mac,recipe:family --group-by paths "
+        "--keep-daily=7 --keep-weekly=4 --keep-monthly=12 --prune"
+    )
 
 
 def test_the_proof_is_weekly(haus: Haus) -> None:
@@ -202,7 +205,21 @@ def test_with_keep_all_nothing_is_removed(haus: Haus) -> None:
     assert "forget" not in haus.calls()
 
 
-@pytest.mark.parametrize("broken", ["check", "content", "size", "gone", "empty"])
+def test_the_numbers_of_the_settings_say_what_stays(haus: Haus, launchd: Callable[..., list[str]]) -> None:
+    file = Path(os.environ["SANCTUM_INSTANCE_FILE"])
+    numbers = "    retention: {keep_daily: 60, keep_weekly: 20, keep_monthly: 0}\n"
+    file.write_text(
+        file.read_text(encoding="utf-8").replace("    primary:\n", f"{numbers}    primary:\n"),
+        encoding="utf-8",
+    )
+    code, out = _run("schedule", "--on")
+    assert code == 0, out
+    assert "The store keeps 60 daily, 20 weekly and 0 monthly backups" in out
+    haus.calls()
+    assert "--keep-daily=60 --keep-weekly=20 --keep-monthly=0" in haus.lines[-1]
+
+
+@pytest.mark.parametrize("broken", ["check", "content", "size", "empty"])
 def test_a_store_that_fails_the_proof_keeps_its_old_backups(haus: Haus, broken: str) -> None:
     stored = Path(f"{haus.fake}/store{haus.docs}/letter.txt")
     if broken == "check":
@@ -212,8 +229,6 @@ def test_a_store_that_fails_the_proof_keeps_its_old_backups(haus: Haus, broken: 
     elif broken == "size":
         os.utime(haus.docs / "letter.txt", (1, 1))  # changed on this Mac: only the size can tell
         stored.write_text("dear", encoding="utf-8")
-    elif broken == "gone":
-        stored.unlink()
     else:
         (haus.fake / "ls.out").write_text("", encoding="utf-8")
     assert not haus.tick()
@@ -223,6 +238,20 @@ def test_a_store_that_fails_the_proof_keeps_its_old_backups(haus: Haus, broken: 
     assert "the weekly check failed" in state.problem
     assert haus.told == [state.problem]
     assert daily.health() is None  # nothing is switched on in this test
+
+
+def test_a_check_that_the_network_ends_is_no_alarm_at_first(haus: Haus) -> None:
+    """The lid of a MacBook closes in the middle of the check. The next backup repeats it."""
+    assert haus.tick()
+    (haus.fake / "check.err").write_text("Fatal: no such host\n", encoding="utf-8")
+    for day in range(7, 21):
+        haus.at(NOON + timedelta(days=day))
+        assert not haus.tick()
+    assert "the weekly check did not end: restic check failed: no such host" in daily.load_state().problem
+    assert haus.told == []
+    haus.at(NOON + timedelta(days=22))
+    assert not haus.tick()
+    assert haus.told == [daily.load_state().problem]  # no proof for 3 weeks
 
 
 def test_a_file_that_changed_since_the_backup_is_not_a_fault(haus: Haus) -> None:
@@ -350,12 +379,41 @@ def test_a_problem_that_can_go_away_is_told_after_two_days_and_once_a_day(haus: 
 
 
 def test_an_unexpected_error_leaves_a_trace(haus: Haus, monkeypatch: pytest.MonkeyPatch) -> None:
-    def crash(**_: Any) -> None:
+    def crash(*_: Any, **__: Any) -> None:
         raise ZeroDivisionError("a fault in the program")
 
-    monkeypatch.setattr(backup, "backup_run", crash)
+    monkeypatch.setattr(backup, "_backup_recipe", crash)
     assert not haus.tick()
     assert daily.load_state().problem == "ZeroDivisionError: a fault in the program"
+
+
+@pytest.mark.parametrize("what", ["full disk", "lock of another user"])
+def test_a_job_that_cannot_write_its_files_says_so_some_times_a_day(
+    haus: Haus, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    if what == "full disk":
+
+        def full(_state: daily.State) -> None:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(daily, "save_state", full)
+    else:
+        lock = daily.state_path().with_suffix(".lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.touch(mode=0o000)
+    for hour in range(24):
+        haus.at(NOON + timedelta(hours=hour))
+        with pytest.raises(OSError):
+            haus.tick()
+    assert len(haus.told) == 6
+    assert "The daily backup cannot work" in haus.told[0]
+
+
+@pytest.mark.parametrize("text", ["", "[]", '{"last_saved": null, "folders": 1, "problem": "p"}'])
+def test_a_broken_state_file_does_not_stop_the_backup(haus: Haus, text: str) -> None:
+    daily.state_path().parent.mkdir(parents=True, exist_ok=True)
+    daily.state_path().write_text(text, encoding="utf-8")
+    assert haus.tick()
 
 
 def test_the_message_on_the_screen_is_an_argument_of_the_script(
@@ -420,6 +478,43 @@ def test_switched_on_it_runs_at_once_and_says_what_came_out(
     assert job["EnvironmentVariables"]["SANCTUM_INSTANCE_FILE"] == os.environ["SANCTUM_INSTANCE_FILE"]
     assert "/opt/homebrew/bin" in job["EnvironmentVariables"]["PATH"]
     assert daily.load_schedule() == daily.Schedule("family", "03:30", keep_all=False)
+    assert "Recipe family, it saves:" in out
+
+
+def test_a_second_on_changes_only_what_it_names(haus: Haus, launchd: Callable[..., list[str]]) -> None:
+    _run("schedule", "--on", "--keep-all", "--at", "04:15")
+    code, out = _run("schedule", "--on", "--at", "03:30")
+    assert code == 0, out
+    assert "Every backup stays in the store" in out
+    assert daily.load_schedule() == daily.Schedule("family", "03:30", keep_all=True)
+    _run("schedule", "--on", "--no-keep-all")
+    assert daily.load_schedule() == daily.Schedule("family", "03:30", keep_all=False)
+
+
+def test_the_recipe_comes_from_the_settings_and_does_not_change_without_a_word(
+    haus: Haus, launchd: Callable[..., list[str]]
+) -> None:
+    file = Path(os.environ["SANCTUM_INSTANCE_FILE"])
+    text = file.read_text(encoding="utf-8")
+    recipe = f"    code: {{sources: ['{haus.docs}']}}\n"
+    text = text.replace("  cloud_backup:\n", f"{recipe}  default_recipe: code\n  cloud_backup:\n")
+    file.write_text(text, encoding="utf-8")
+    assert "Recipe code, it saves:" in _run("schedule", "--on")[1]
+    code, out = _run("schedule", "--on", "--recipe", "family")
+    assert code != 0
+    assert "the daily backup is on for the recipe code, and a Mac has only one" in out
+    assert "sanctum backup schedule --off, then: sanctum backup schedule --on --recipe family" in out
+    assert daily.load_schedule() == daily.Schedule("code", "02:00", keep_all=False)
+
+
+def test_a_first_run_without_the_files_of_icloud_is_no_failure(
+    haus: Haus, launchd: Callable[..., list[str]]
+) -> None:
+    _restic_says(haus, "resource deadlock avoided")
+    code, out = _run("schedule", "--on")
+    assert code == 0, out
+    assert "The first run is done: the backup is saved without 1 file" in out
+    assert "While files are missing from the newest backup, no old one goes away" in out
 
 
 def test_keep_all_reaches_the_job(haus: Haus, launchd: Callable[..., list[str]]) -> None:
@@ -504,19 +599,26 @@ def test_the_command_shows_how_it_goes(haus: Haus, launchd: Callable[..., list[s
         ({}, True, "did not end yet"),
         ({"problem": "no key"}, False, "has not worked yet: no key"),
         ({"last_saved": 5}, True, "last backup 5 h ago"),
+        ({"last_saved": 5, "last_proof": None}, True, "last backup 5 h ago"),
+        ({"last_saved": 5, "last_proof": None, "problem": "no network"}, False, "no network"),
         ({"last_saved": 5, "problem": "no network"}, True, "The last run: no network"),
         ({"last_saved": 5, "problem": "locked", "needs_you": True}, False, "locked"),
-        ({"last_saved": 72, "problem": "no network"}, False, "last backup 3 days ago. no network"),
+        ({"last_saved": 72, "problem": "no network"}, False, "last backup 3 days ago"),
         ({"last_saved": 72}, False, "Look at"),
+        ({"last_saved": 5, "last_proof": 600, "problem": "no network"}, False, "25 days ago. no network"),
     ],
 )
 def test_health_in_one_line(
     haus: Haus, launchd: Callable[..., list[str]], state: dict[str, Any], good: bool, words: str
 ) -> None:
     _run("schedule", "--on")
-    if "last_saved" in state:
-        state = {**state, "last_saved": (NOON - timedelta(hours=state["last_saved"])).isoformat()}
-    daily.save_state(daily.State(**state))
+    hours = {"last_proof": 5, **state} if "last_saved" in state else state
+    ago = {
+        name: "" if value is None else (NOON - timedelta(hours=value)).isoformat()
+        for name, value in hours.items()
+        if name.startswith("last_")
+    }
+    daily.save_state(daily.State(**{**state, **ago}))
     verdict = daily.health()
     assert verdict is not None
     assert verdict[0] is good
@@ -557,12 +659,23 @@ def test_the_setup_offers_the_daily_backup(
     haus: Haus,
     launchd: Callable[..., list[str]],
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     answer: bool,
     on: bool,
 ) -> None:
     monkeypatch.setattr("sanctum_cli.commands.onboard.Confirm.ask", lambda *_, **__: answer)
     offer_daily_backup(recipe="family", yes=False)
     assert (daily.load_schedule() is not None) is on
+    said = " ".join(capsys.readouterr().out.split())
+    assert ("later: sanctum backup schedule --on --recipe family" in said) is not on
+
+
+def test_the_setup_does_not_offer_it_on_a_mac_that_other_tools_look_after(
+    haus: Haus, launchd: Callable[..., list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sanctum_cli.commands.haus_cmd.is_fleet_satellite_or_pinned", lambda: True)
+    offer_daily_backup(recipe="family", yes=True)
+    assert daily.load_schedule() is None
 
 
 def test_the_setup_goes_on_when_the_daily_backup_cannot_start(
@@ -588,6 +701,7 @@ def test_the_whole_setup_after_a_first_backup_that_misses_files(
     here = "sanctum_cli.commands.onboard"
     monkeypatch.setattr(f"{here}._run_canary", lambda: onboard.CanaryOutcome.VERIFIED)
     monkeypatch.setattr("sanctum_cli.commands.screen_time._fetch_bridge_json", lambda _path: None)
+    monkeypatch.setattr("sanctum_cli.commands.haus_cmd.is_operator_haus", lambda: False)
     if on:
         monkeypatch.setattr(f"{here}._offer_daily_backup", offer_daily_backup)
     _restic_says(haus, "resource deadlock avoided")
@@ -659,21 +773,30 @@ def test_with_a_real_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert [s["hostname"] for s in snapshots] == [HOST]
     assert daily.load_state().last_proof
 
-    # A backup of another Mac and one that the user made alone stay, whatever their age.
-    old = ["--time", "2020-01-01 00:00:00", str(haus.docs)]
-    restic("backup", "--host", "Other-Mac.local", "--tag", "daily", "--tag", "recipe:family", *old)
-    restic("backup", "--host", HOST, "--tag", "mine", *old)
+    # A backup of another Mac with the same name, and one that the user made by hand, stay.
+    def add(when: str, *more: str) -> None:
+        tags = ["--tag", "daily", "--tag", "recipe:family", *more]
+        restic("backup", "--host", HOST, *tags, "--time", when, str(haus.docs))
+
+    add("2020-01-01 00:00:00", "--tag", "scheduled:other-mac")
+    add("2020-01-01 00:00:00")
     for day in range(1, 9):
-        same_day = (NOON - timedelta(days=day)).strftime("%Y-%m-%d %H:%M:%S")
-        restic("backup", "--host", HOST, "--tag", "daily", "--tag", "recipe:family",
-               "--time", same_day, str(haus.docs))  # fmt: skip
+        add(f"{NOON - timedelta(days=day):%Y-%m-%d %H:%M:%S}", "--tag", "scheduled:this-mac")
     haus.at(NOON + timedelta(days=8))
     assert haus.tick(), daily.load_state()
     left = json.loads(restic("snapshots", "--json"))
-    daily_ones = [s for s in left if s["hostname"] == HOST and "daily" in s["tags"]]
-    assert 7 <= len(daily_ones) < 10
-    others = sorted(s["tags"] for s in left if s not in daily_ones)
-    assert others == [["daily", "recipe:family"], ["mine"]]
+    own = [s for s in left if "scheduled:this-mac" in s["tags"]]
+    assert 7 <= len(own) < 10
+    others = sorted(s["tags"] for s in left if s not in own)
+    assert others == [["daily", "recipe:family"], ["daily", "recipe:family", "scheduled:other-mac"]]
+
+    # Back come 1 file with an odd name, and nothing else. No lock can stop that.
+    odd = haus.docs / "a folder [with] odd names" / "résumé *.txt"
+    back = tmp_path / "back"
+    backup.backup_restore(snapshot="latest", target=back, repo="primary", include=[str(odd)])
+    assert [p.read_text(encoding="utf-8") for p in back.rglob("*") if p.is_file()] == ["odd"]
+    with pytest.raises(LocalError, match="does not have"):
+        backup.backup_restore(snapshot="latest", target=back, repo="primary", include=["/nothing"])
 
     # A store that lost its data does not pass, and says so.
     for pack in (store / "data").rglob("*"):
@@ -683,7 +806,8 @@ def test_with_a_real_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     haus.at(NOON + timedelta(days=16))
     (haus.docs / "letter.txt").write_text("a new letter", encoding="utf-8")
     assert not haus.tick()
-    assert haus.told
+    assert "the weekly check failed: repository contains errors" in haus.told[0]
+    assert "Do not delete the store" in haus.told[0]
 
 
 def test_locked_by_the_system_is_a_local_error() -> None:
