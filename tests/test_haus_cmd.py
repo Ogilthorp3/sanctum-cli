@@ -568,7 +568,8 @@ def test_c03_rust_suite_fails_closed_on_bad_sha256_and_untrusted_url(
             bin_dir,
         )
 
-    # 3. Compromised latest.json (empty sha or untrusted host) falls back safely to pinned DEFAULT_*
+    # 3. Compromised latest.json (empty sha or untrusted host): a new install uses the pinned
+    #    DEFAULT_*, and an update stops with an error (tests/test_release_feed.py)
     bad_latest = httpx.MockTransport(
         lambda _r: httpx.Response(
             200,
@@ -579,7 +580,8 @@ def test_c03_rust_suite_fails_closed_on_bad_sha256_and_untrusted_url(
             },
         )
     )
-    rel = haus_cmd.fetch_latest_rust_release(transport=bad_latest)
+    rel, note = haus_cmd.rust_release_to_install(transport=bad_latest)
+    assert note is not None
     assert rel["rust_url"] == haus_cmd.DEFAULT_RUST_URL
     assert rel["rust_sha256"] == haus_cmd.DEFAULT_RUST_SHA256
 

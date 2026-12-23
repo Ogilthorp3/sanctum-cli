@@ -50,15 +50,16 @@ def test_a_download_may_only_be_sent_on_to_githubs_file_hosts() -> None:
     assert not release_trust.is_release_url("https://evil.example/a", redirected=True)
 
 
-def test_a_feed_with_another_repository_falls_back_to_the_built_in_release() -> None:
+def test_with_another_repository_in_the_feed_an_install_uses_the_built_in_release() -> None:
     body = {
         "rust_tag": "rust-v9",
         "rust_url": "https://github.com/somebody/evil/releases/download/v9/suite.tar.gz",
         "rust_sha256": "a" * 64,
     }
-    got = haus_cmd.fetch_latest_rust_release(
+    got, note = haus_cmd.rust_release_to_install(
         transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=body))
     )
+    assert note is not None
     assert got["rust_url"] == haus_cmd.DEFAULT_RUST_URL
 
 

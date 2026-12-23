@@ -172,7 +172,7 @@ def _update_parts(*, dry_run: bool, skip_self_test: bool, cli_only: bool) -> Non
     console.print("[bold]Step 3.[/] sanctum self-test (gate)")
     if dry_run:
         console.print("  [dim](dry-run, skipping)[/]")
-        raise typer.Exit(code=0)
+        raise typer.Exit(code=int(extra_failed))
 
     self_test_rc = _start(_resolve_self_test_cmd())
     if self_test_rc != 0:

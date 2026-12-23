@@ -52,7 +52,7 @@ from rich.progress import (
 )
 from rich.table import Table
 
-from sanctum_cli import config, hive_pulse, release_trust
+from sanctum_cli import config, hive_pulse, release_feed, release_trust
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.mesh.metrics import detect_chip, detect_ram_gb
 
@@ -185,37 +185,50 @@ SATELLITE_SUITE_SKIP = (
 def fetch_latest_rust_release(
     *, transport: httpx.BaseTransport | None = None
 ) -> dict[str, str]:
-    """Resolve latest sanctum-rust-suite release from ``hive.sanctum.run/latest.json``."""
-    fallback = {
-        "rust_tag": DEFAULT_RUST_TAG,
-        "rust_url": DEFAULT_RUST_URL,
-        "rust_sha256": DEFAULT_RUST_SHA256,
-    }
+    """The newest Rust suite of the update feed (``hive.sanctum.run/latest.json``).
+
+    Raises :class:`release_feed.FeedError` when the feed does not name one that we can use.
+    """
     endpoint = hive_pulse._endpoint()
     extra_hosts: frozenset[str] = frozenset()
     if transport is not None:
         ep_parsed = urllib.parse.urlparse(endpoint)
         if ep_parsed.scheme == "https" and ep_parsed.hostname:
             extra_hosts = frozenset({ep_parsed.hostname.lower()})
+    data = release_feed.read(transport=transport)
+    tag = str(data.get("rust_tag") or "").strip()
+    url = str(data.get("rust_url") or "").strip()
+    sha = str(data.get("rust_sha256") or "").strip()
+    if not (
+        tag.startswith("rust-")
+        and release_feed.number(tag)
+        and _is_valid_sha256(sha)
+        and _is_allowed_release_url(url, extra_hosts=extra_hosts)
+    ):
+        msg = f"the update feed {endpoint}/latest.json names no Rust suite that this program accepts"
+        raise release_feed.FeedError(msg)
+    return {"rust_tag": tag, "rust_url": url, "rust_sha256": sha}
+
+
+def rust_release_to_install(
+    *, transport: httpx.BaseTransport | None = None
+) -> tuple[dict[str, str], str | None]:
+    """The Rust suite for a new install, and 1 sentence when it is not the one of the feed.
+
+    A new install may use the version that is built into this program. An update may not.
+    """
+    built_in = {
+        "rust_tag": DEFAULT_RUST_TAG,
+        "rust_url": DEFAULT_RUST_URL,
+        "rust_sha256": DEFAULT_RUST_SHA256,
+    }
     try:
-        with httpx.Client(timeout=5.0, transport=transport) as client:
-            r = client.get(f"{endpoint}/latest.json")
-            if r.status_code == 200:
-                data = r.json()
-                if isinstance(data, dict) and data.get("rust_tag") and data.get("rust_url"):
-                    cand_url = str(data["rust_url"]).strip()
-                    cand_sha = str(data.get("rust_sha256") or "").strip()
-                    if _is_valid_sha256(cand_sha) and _is_allowed_release_url(
-                        cand_url, extra_hosts=extra_hosts
-                    ):
-                        return {
-                            "rust_tag": str(data["rust_tag"]).strip(),
-                            "rust_url": cand_url,
-                            "rust_sha256": cand_sha,
-                        }
-    except Exception:
-        pass
-    return fallback
+        latest = fetch_latest_rust_release(transport=transport)
+    except release_feed.FeedError as exc:
+        return built_in, f"Using the built-in Rust suite {DEFAULT_RUST_TAG}, because {exc}."
+    if release_feed.is_newer(DEFAULT_RUST_TAG, latest["rust_tag"]):
+        return built_in, None
+    return latest, None
 
 
 def _sha256_file(path: Path) -> str:
@@ -1458,16 +1471,19 @@ def update_rust_suite_if_needed(
         if is_fleet_satellite_or_pinned():
             return True, SATELLITE_SUITE_SKIP
 
-    latest = fetch_latest_rust_release(transport=transport)
     cur_tag = str(st.get("release_tag") or "")
     cur_sha = str(st.get("tar_sha256") or "")
-    needs = cur_tag != latest["rust_tag"] or (
-        bool(latest["rust_sha256"]) and cur_sha.lower() != latest["rust_sha256"].lower()
-    )
-    if not needs:
+    try:
+        latest = fetch_latest_rust_release(transport=transport)
+    except release_feed.FeedError as exc:
+        return False, f"not updated, because {exc}. You still have {cur_tag}."
+    new_tag = latest["rust_tag"]
+    if release_feed.is_newer(cur_tag, new_tag):
+        return True, f"already up-to-date ({cur_tag}; the update feed still names {new_tag})"
+    if not release_feed.is_newer(new_tag, cur_tag) and cur_sha.lower() == latest["rust_sha256"].lower():
         return True, f"already up-to-date ({cur_tag})"
     if dry_run:
-        return True, f"would upgrade {cur_tag} -> {latest['rust_tag']}"
+        return True, f"would upgrade {cur_tag} -> {new_tag}"
 
     try:
         root = sanctum_root()
@@ -1484,7 +1500,7 @@ def update_rust_suite_if_needed(
                 dst.chmod(0o644)
         st.update(
             {
-                "release_tag": latest["rust_tag"],
+                "release_tag": new_tag,
                 "tar_sha256": actual_sha,
                 "binaries": binaries,
                 "updated_at": dt.datetime.now(dt.UTC).isoformat(),
@@ -1498,7 +1514,7 @@ def update_rust_suite_if_needed(
                 capture_output=True,
                 check=False,
             )
-        return True, f"upgraded {cur_tag} -> {latest['rust_tag']} ({len(binaries)} binaries)"
+        return True, f"upgraded {cur_tag} -> {new_tag} ({len(binaries)} binaries)"
     except Exception as exc:
         return False, f"failed: {exc}"
 
@@ -1547,8 +1563,17 @@ def haus_install(
     model_basename = hf_repo.split("/")[-1]
     want_coder = (ram_gb >= 60) and (not skip_coder)
     coder_basename = dragon_cmd.MODEL_9B.split("/")[-1] if want_coder else None
-    rust_rel = fetch_latest_rust_release()
-    dragon_rel = dragon_cmd.fetch_latest_dragon_release()
+    rust_rel, rust_note = rust_release_to_install()
+    dragon_rel, dragon_note = dragon_cmd.dragon_release_to_install()
+    for note in (rust_note, dragon_note):
+        if note:
+            console.print(f"[yellow]{note}[/]")
+    suite = load_rust_state()
+    keep_suite = is_rust_suite_installed() and release_feed.is_newer(
+        str(suite["release_tag"]), rust_rel["rust_tag"]
+    )
+    if keep_suite:  # the feed did not answer, or it is behind: never go back to an older suite
+        rust_rel = {**rust_rel, "rust_tag": str(suite["release_tag"])}
 
     home = Path.home()
     root = sanctum_root()
@@ -1586,15 +1611,22 @@ def haus_install(
         return
 
     # Step 1: Rust Suite binaries + mlx.metallib + ablation vectors
-    console.print("\n[bold]Step 1.[/] Downloading & verifying signed sanctum-rs Rust suite…")
-    try:
-        tar_sha, binaries = download_and_install_rust_suite(
-            rust_rel["rust_url"], rust_rel["rust_sha256"], bin_dir
+    if keep_suite:
+        tar_sha, binaries = str(suite.get("tar_sha256") or ""), list(suite.get("binaries") or [])
+        console.print(
+            f"\n[bold]Step 1.[/] Keeping the installed Rust suite {rust_rel['rust_tag']}, "
+            "because it is the newest one known"
         )
-    except Exception as exc:
-        console.print(f"[red]Rust suite install failed:[/] {exc}")
-        raise typer.Exit(code=1) from exc
-    console.print(f"  [green]✓[/] Installed {len(binaries)} signed Rust artifacts into {bin_dir}")
+    else:
+        console.print("\n[bold]Step 1.[/] Downloading & verifying signed sanctum-rs Rust suite…")
+        try:
+            tar_sha, binaries = download_and_install_rust_suite(
+                rust_rel["rust_url"], rust_rel["rust_sha256"], bin_dir
+            )
+        except Exception as exc:
+            console.print(f"[red]Rust suite install failed:[/] {exc}")
+            raise typer.Exit(code=1) from exc
+        console.print(f"  [green]✓[/] Installed {len(binaries)} signed Rust artifacts into {bin_dir}")
 
     # Step 2: Per-machine mTLS PKI, IPC tokens, Keychain & hub support files
     console.print("[bold]Step 2.[/] Provisioning unique per-machine mTLS PKI, Keychain & Memory Vault…")
@@ -1787,7 +1819,12 @@ def haus_status(
     st = load_rust_state()
     bin_dir = sanctum_root() / "bin"
     probes = probe_core_services()
-    latest = fetch_latest_rust_release()
+    latest_tag: str | None = None
+    feed_error: str | None = None
+    try:
+        latest_tag = fetch_latest_rust_release()["rust_tag"]
+    except release_feed.FeedError as exc:
+        feed_error = str(exc)
     installed_bins = sorted(
         p.name for p in bin_dir.iterdir() if p.is_file() and not p.name.startswith(".")
     ) if bin_dir.is_dir() else []
@@ -1796,7 +1833,8 @@ def haus_status(
         "installed": is_rust_suite_installed() or is_operator_haus(),
         "operator_haus": is_operator_haus(),
         "release_tag": st.get("release_tag") or ("operator-live" if is_operator_haus() else None),
-        "latest_tag": latest["rust_tag"],
+        "latest_tag": latest_tag,
+        "feed_error": feed_error,
         "binary_count": len(installed_bins),
         "probes": probes,
     }
@@ -1811,7 +1849,8 @@ def haus_status(
         t.add_row(name, "[green]HEALTHY[/]" if ok else "[dim]offline[/]")
     console.print(t)
     console.print(
-        f"[dim]Release: {info['release_tag'] or 'not installed'} (latest {info['latest_tag']}) · "
+        f"[dim]Release: {info['release_tag'] or 'not installed'} "
+        f"(latest {latest_tag or f'unknown: {feed_error}'}) · "
         f"{info['binary_count']} artifacts in {bin_dir}[/]"
     )
 
