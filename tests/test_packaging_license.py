@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import tomllib
 from pathlib import Path
 
@@ -37,3 +38,12 @@ def test_readme_matches_version_and_license() -> None:
     assert "sigstore/cosign-installer@" in release_wf
     assert "actions/attest-build-provenance@" in release_wf
     assert "id-token: write" in release_wf
+
+
+def test_security_policy_does_not_go_out_of_date() -> None:
+    """It named 0.15.x as the supported version, long after 1.0, and asked for mail with a key
+    that it did not give."""
+    policy = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+    assert re.search(r"\d+\.\d+\.(\d+|x)", policy) is None
+    assert "public key" not in policy
+    assert re.search(r"\d+ (business )?(hours|days|weeks)", policy) is None
