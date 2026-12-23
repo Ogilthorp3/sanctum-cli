@@ -150,6 +150,8 @@ def test_an_open_port_without_an_answer_is_red(
     result = st.probe_yoda_cathedral()
     assert not result.passed
     assert "still loading" in result.detail
+    # After an update by 1.0.22, or after a restart, the brain only needs more time.
+    assert "Wait some minutes, then run `sanctum self-test` again" in result.detail
     proxy.replies = [(200, WORDS)]
     assert st.probe_yoda_cathedral().passed
 

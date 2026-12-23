@@ -275,7 +275,12 @@ def probe_yoda_cathedral() -> ProbeResult:
     try:
         answer = brain.wait_for_answer(timeout_s=brain.SELF_TEST_TIMEOUT_S)
     except brain.BrainError as exc:
-        return ProbeResult(False, f"the port is open, but the brain does not answer: {exc}")
+        return ProbeResult(
+            False,
+            f"the port is open, but the brain does not answer: {str(exc).rstrip('.')}. After a "
+            "start or an update it loads its model first. Wait some minutes, then run "
+            "`sanctum self-test` again",
+        )
     return ProbeResult(True, f"answered a question in {answer.seconds:.1f}s")
 
 
