@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -126,6 +127,59 @@ def test_keys_backup_of_an_empty_keychain_is_an_error(
         kb.keys_backup_command(tmp_path / "copy.enc", yes=True)
     assert stop.value.exit_code == 1
     assert list(tmp_path.glob("*.enc")) == []
+
+
+@pytest.fixture
+def usb_stick(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """A USB stick has the exFAT or the FAT format. macOS refuses a hard link there."""
+
+    def no_links(*_a: object, **_k: object) -> None:
+        raise OSError(errno.ENOTSUP, "Operation not supported")
+
+    monkeypatch.setattr(kb.os, "link", no_links)
+    stick = tmp_path / "stick"
+    stick.mkdir()
+    return stick
+
+
+def test_a_copy_goes_to_a_usb_stick(user: User, usb_stick: Path) -> None:
+    user.files, user.passphrases, user.yes_or_no = [str(usb_stick)], [PASSPHRASE] * 2, [True]
+    assert kb.offer_a_copy(yes=False) is True
+    (file,) = usb_stick.iterdir()  # and no temporary file stays
+    assert file.stat().st_mode & 0o777 == 0o600
+    entries = kb._extract_in_memory_bundle(kb._decrypt_v2(file.read_bytes(), PASSPHRASE))
+    assert entries["sanctum-backup-key"] == KEY.encode()
+
+
+def test_a_usb_stick_keeps_the_file_that_it_has(
+    user: User, usb_stick: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another program can write the same name after the first check."""
+    file = usb_stick / "copy.enc"
+
+    def somebody_was_faster(*_a: object, **_k: object) -> None:
+        file.write_text("not ours")
+        raise OSError(errno.ENOTSUP, "Operation not supported")
+
+    monkeypatch.setattr(kb.os, "link", somebody_was_faster)
+    user.passphrases = [PASSPHRASE] * 2
+    with pytest.raises(typer.Exit):
+        kb.keys_backup_command(file, yes=True)
+    assert [p.name for p in usb_stick.iterdir()] == ["copy.enc"]
+    assert file.read_text() == "not ours"
+
+
+def test_a_full_usb_stick_gets_no_half_file(
+    user: User, usb_stick: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def full(_fd: int) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(kb.os, "fsync", full)
+    user.files, user.passphrases, user.yes_or_no = [str(usb_stick)], [PASSPHRASE] * 2, [False]
+    assert kb.offer_a_copy(yes=False) is False
+    assert "No space left on device" in capsys.readouterr().out
+    assert list(usb_stick.iterdir()) == []
 
 
 # ── In the onboarding ────────────────────────────────────────────────

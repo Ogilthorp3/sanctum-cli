@@ -253,6 +253,24 @@ def _extract_in_memory_bundle(tar_gz_bytes: bytes) -> dict[str, bytes]:
     return files
 
 
+def _give_the_file_its_name(tmp: Path, out: Path, data: bytes) -> None:
+    """Make ``out`` from the finished file ``tmp``. ``FileExistsError`` when ``out`` is there."""
+    try:
+        os.link(tmp, out)
+    except FileExistsError:
+        raise
+    except OSError:  # a USB stick (exFAT, FAT) has no hard links: write the file there directly
+        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())  # the user can pull the stick out at once
+        except BaseException:
+            out.unlink(missing_ok=True)
+            raise
+
+
 def keys_backup_command(
     out: Annotated[
         Path,
@@ -357,7 +375,7 @@ def keys_backup_command(
         with os.fdopen(fd, "wb") as fh:
             fh.write(envelope)
         try:
-            os.link(tmp, out)
+            _give_the_file_its_name(tmp, out, envelope)
         except FileExistsError as exc:
             console.print(f"[red]refusing to overwrite[/] {out}")
             raise typer.Exit(code=1) from exc

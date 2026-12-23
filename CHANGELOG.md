@@ -43,6 +43,8 @@ run lets this version check the Rust suite. After that, 1 run is enough.
 - **An update never puts an older Rust suite on your Mac.**
 - **`sanctum self-test` is no longer red without Node.** Only Yoda on Signal needs Node.
 - **`sanctum keys backup` stops when your Mac has no Sanctum keys.** Before, it wrote an empty file.
+- **`sanctum keys backup` writes to a USB stick.** Before, it stopped with an error, because most
+  sticks have no hard links.
 - **The last screen of the setup no longer promises daily backups.** Backups do not run by themselves
   yet. Run `sanctum backup run --recipe family` when you want one.
 - **README names only commands that exist.**
