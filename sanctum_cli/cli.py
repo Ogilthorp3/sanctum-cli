@@ -519,9 +519,13 @@ def upgrade_top(
 
 @app.command("uninstall", help="Remove sanctum from this machine. Preserves data by default.")
 def uninstall_top(
-    purge: Annotated[bool, typer.Option("--purge")] = False,
-    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
-    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    purge: Annotated[
+        bool, typer.Option("--purge", help="Also give ~/.sanctum another name. It is not deleted.")
+    ] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask.")] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Show what goes and what stays. Change nothing.")
+    ] = False,
 ) -> None:
     uninstall_cmd.uninstall_command(purge=purge, yes=yes, dry_run=dry_run)
 

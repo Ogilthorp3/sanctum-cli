@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.0.24] - Unreleased
 
-This release is for the years after the first hour.
+This release is for the years after the first hour: your Mac looks after Sanctum itself.
 
 ### Added
 
@@ -19,6 +19,10 @@ This release is for the years after the first hour.
 - **You hear about a backup that fails.** A problem that needs you shows a message on your screen.
   `sanctum status` and `sanctum self-test` name it too. macOS can ask if the backup may read your
   Documents and Desktop: click Allow. After an update of Homebrew it can ask again.
+- **A way back from a bad update.** An update now keeps the Rust suite from before it. That takes about
+  0.5 GB. When the new suite does not work on your Mac, Sanctum puts the old one back and tells you.
+  Do you find a problem later? `sanctum haus rollback` goes back too. After that, `sanctum update`
+  leaves out the suite that you went back from, and installs the next newer one.
 - **Alerts on your phone, through your Home Assistant.** The setup asks which phone gets them. The phone
   needs the Home Assistant app. Before, the setup stored a token, but the local engine did not know
   the address or the phone.
@@ -29,23 +33,32 @@ This release is for the years after the first hour.
   this one. The setup does not talk about a Claude subscription any more.
 - **No question about a Firewalla when no bridge answers.** The download does not contain that bridge
   yet.
-
-### Added
-
-- **A way back from a bad update.** An update now keeps the Rust suite from before it. That takes about
-  0.5 GB. When the new suite does not work on your Mac, Sanctum puts the old one back and tells you.
-  Do you find a problem later? `sanctum haus rollback` goes back too. After that, `sanctum update`
-  leaves out the suite that you went back from, and installs the next newer one.
+- **`sanctum uninstall` names everything that stays,** with its size and the command that removes it:
+  your data, the models (6 or 16 GB), the chats with Yoda. `sanctum uninstall --dry-run` shows the
+  same list. It asks nothing and changes nothing.
+- **`sanctum uninstall` removes more.** The programs in `~/.sanctum`, the app `Sanctum Setup` and 3 more
+  keys in your Keychain go now too. Before, they stayed, and nothing told you. Your data, your models
+  and the key of your backups stay.
 
 ### Fixed
 
 - **Every service comes back after an update.** macOS refuses to start a service again while the old
-  one still ends, and the brain needs a few seconds for that. `sanctum update` now waits. Is a service
-  missing after an older update? `sanctum haus start` brings it back.
+  one still ends, and the brain needs a few seconds for that. `sanctum update` and `sanctum haus start`
+  now wait. Is a service missing after an older update? `sanctum haus start` brings it back.
+- **The local certificates do not end any more.** The brain and the proxy on your Mac need them. They
+  last 1 year, and nothing made new ones. Now your Mac looks at them once a day. It makes new ones 30
+  days before the end, and restarts the services between 02:00 and 05:00. In the last 14 days it does
+  not wait for the night. `sanctum haus install` also makes new ones when they are old.
+- **You see it when that fails:** as a message on your screen, and in `sanctum haus status`.
+- **The logs stay small.** Before, they grew without end. Now a log over 10 MB starts again at 0. Its
+  last 10 MB stay next to it as `NAME.log.1`. The proxy also makes 1 log file a day. Those go after
+  30 days.
 - **A backup that misses files says which ones, and why.** Before, it stopped with `rc=3`. Files that are
   only in iCloud, and not on your Mac, are not in the backup. The message says how to change that.
 - **The store still knows your Mac when a router gives it another name.** Before, the next backup read
   every file again. Your first backup with this version does that 1 time.
+- **The uninstall tells you what did not work.** Before, it said "complete" each time. It now also
+  stops the Wi-Fi job that versions before 0.15.5 made.
 
 ## [1.0.23] - Unreleased
 
