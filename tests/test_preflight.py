@@ -1,0 +1,176 @@
+"""A Mac that cannot use the download is told so before the download, in 1 sentence."""
+
+from __future__ import annotations
+
+import collections
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from typer.testing import CliRunner
+
+from sanctum_cli.cli import app
+from sanctum_cli.commands import dragon as dragon_cmd
+from sanctum_cli.commands import haus_cmd
+
+runner = CliRunner()
+GB = 1_000_000_000
+Usage = collections.namedtuple("Usage", "total used free")
+SKIP = "SANCTUM_SKIP_PREFLIGHT"
+
+
+class _WentOnError(Exception):
+    """The program went on to the download."""
+
+
+@pytest.fixture
+def mac(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A Mac that the test describes. A download raises, so that the test sees it."""
+    monkeypatch.delenv(SKIP)
+    monkeypatch.setattr(haus_cmd.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(haus_cmd.platform, "machine", lambda: "arm64")
+
+    def download(*_a: Any, **_k: Any) -> None:
+        raise _WentOnError
+
+    monkeypatch.setattr(haus_cmd, "download_and_install_rust_suite", download)
+    monkeypatch.setattr(haus_cmd, "download_hf_snapshot", download)
+    monkeypatch.setattr(dragon_cmd, "_download_and_verify_bundle", download)
+
+    def describe(*, macos: str = "27.3.1", ram_gb: int = 64, free_gb: int = 500) -> None:
+        def run(cmd: list[str], **_k: Any) -> subprocess.CompletedProcess[str]:
+            out = f"{macos}\n" if Path(cmd[0]).name == "sw_vers" else ""
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+
+        monkeypatch.setattr(subprocess, "run", run)
+        monkeypatch.setattr(haus_cmd, "detect_ram_gb", lambda: ram_gb)
+        monkeypatch.setattr(dragon_cmd, "detect_ram_gb", lambda: ram_gb)
+        monkeypatch.setattr(shutil, "disk_usage", lambda _p: Usage(10**12, 0, free_gb * GB))
+
+    return describe
+
+
+def _install(*options: str) -> tuple[bool, str]:
+    """Whether ``sanctum haus install`` went on to a download, and what it printed."""
+    res = runner.invoke(app, ["haus", "install", *options])
+    text = " ".join(res.output.split())
+    went_on = "Rust suite install failed" in text or isinstance(res.exception, _WentOnError)
+    assert went_on or res.exit_code == 1, res.output
+    return went_on, text
+
+
+@pytest.mark.parametrize("macos", ["26.4", "15.7.2", "27.2.9"])
+def test_an_older_macos_stops_the_install(mac: Any, macos: str) -> None:
+    mac(macos=macos)
+    went_on, text = _install()
+    assert not went_on
+    assert (
+        f"The Rust suite {haus_cmd.DEFAULT_RUST_TAG} needs macOS 27.3 or newer, "
+        f"and this Mac has macOS {macos} ({SKIP}=1 skips this check)." in text
+    )
+
+
+@pytest.mark.parametrize("macos", ["27.3", "27.3.1", "27.10", "28.0"])
+def test_a_macos_that_is_new_enough_goes_on(mac: Any, macos: str) -> None:
+    mac(macos=macos)
+    assert _install()[0]
+
+
+def test_too_little_memory_stops_the_install(mac: Any) -> None:
+    mac(ram_gb=8)
+    went_on, text = _install()
+    assert not went_on
+    assert "needs 16 GB of memory, and this Mac has 8 GB" in text
+    assert SKIP in text
+    mac(ram_gb=16)
+    assert _install()[0]
+
+
+def test_a_full_disk_stops_the_install(mac: Any) -> None:
+    mac(ram_gb=32, free_gb=28)  # the 27B model: 16 GB, the suite: 2 GB, room to work: 10 GB
+    went_on, text = _install()
+    assert not went_on
+    assert "needs 29 GB of free disk space" in text
+    assert "this Mac has 28 GB free" in text
+    assert SKIP in text
+    mac(ram_gb=32, free_gb=29)
+    assert _install()[0]
+    mac(ram_gb=16, free_gb=18)  # the 9B model: 6 GB
+    assert _install()[0]
+    mac(ram_gb=32, free_gb=3)  # without a model, only the suite has to fit
+    assert _install("--skip-model")[0]
+
+
+def test_what_is_already_there_does_not_need_room_again(mac: Any) -> None:
+    mac(ram_gb=32, free_gb=14)
+    assert not _install()[0]
+    folder = Path.home() / "models" / "mlx" / "Arete-27B-MLX-4bit"
+    folder.mkdir(parents=True)
+    (folder / "model-00001-of-00003.safetensors").touch()
+    os.truncate(folder / "model-00001-of-00003.safetensors", 15 * GB)  # takes no real room
+    assert _install()[0]
+
+
+def test_the_variable_skips_the_check(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    mac(macos="15.0", ram_gb=8, free_gb=1)
+    monkeypatch.setenv(SKIP, "1")
+    assert _install()[0]
+
+
+def test_a_dry_run_tells_it_too(mac: Any) -> None:
+    mac(macos="26.0")
+    went_on, text = _install("--dry-run")
+    assert not went_on
+    assert "needs macOS 27.3" in text
+
+
+def _feed(tag: str, **more: str) -> httpx.MockTransport:
+    url = f"https://github.com/sanctum-haus/homebrew-sanctum/releases/download/{tag}/s.tar.gz"
+    body = {"rust_tag": tag, "rust_url": url, "rust_sha256": "a" * 64, **more}
+    return httpx.MockTransport(lambda _r: httpx.Response(200, json=body))
+
+
+@pytest.mark.parametrize(
+    ("macos", "min_macos", "stops"),
+    [
+        ("27.3.1", "28.0", True),
+        ("26.1", "26.0", False),
+        ("26.1", "", True),  # no word from the feed: the number next to the built-in suite
+        ("26.1", "soon", True),
+    ],
+)
+def test_the_feed_can_change_the_oldest_macos(
+    mac: Any, macos: str, min_macos: str, stops: bool
+) -> None:
+    mac(macos=macos)
+    haus_cmd.save_rust_state({"release_tag": "rust-v1.0.0", "tar_sha256": "old"})
+    more = {"min_macos": min_macos} if min_macos else {}
+    ok, message = haus_cmd.update_rust_suite_if_needed(
+        dry_run=True, transport=_feed("rust-v99.0.0", **more)
+    )
+    assert ok is not stops, message
+    if stops:
+        assert f"rust-v99.0.0 needs macOS {'28.0' if min_macos == '28.0' else '27.3'}" in message
+        assert "You still have rust-v1.0.0." in message
+
+
+def test_an_update_stops_before_the_download(mac: Any) -> None:
+    haus_cmd.save_rust_state({"release_tag": "rust-v1.0.0", "tar_sha256": "old"})
+    for wrong in ({"macos": "26.0"}, {"ram_gb": 8}, {"free_gb": 1}):
+        mac(**wrong)
+        ok, message = haus_cmd.update_rust_suite_if_needed(transport=_feed("rust-v99.0.0"))
+        assert not ok
+        assert SKIP in message, message
+
+
+def test_the_python_dragon_asks_for_disk_and_memory(mac: Any) -> None:
+    for wrong, word in (({"ram_gb": 8}, "memory"), ({"free_gb": 20}, "free disk space")):
+        mac(**wrong)
+        res = runner.invoke(app, ["dragon", "install", "--runtime", "python", "--tier", "27b"])
+        assert res.exit_code == 1
+        assert word in " ".join(res.output.split())
+        assert SKIP in res.output

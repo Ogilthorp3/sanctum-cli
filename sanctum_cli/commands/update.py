@@ -5,6 +5,12 @@ gate: refuses to call it "done" unless ``sanctum self-test`` passes
 after the upgrade. The two-line equivalent for the operator, but the
 self-test gate is the value-add (an upgrade that silently broke
 something is the kind of thing the operator finds out at 3am).
+
+The work has 2 halves, in 2 processes. This program runs Homebrew. Then it starts the
+program that Homebrew just installed, with the hidden option ``--after-brew``, and that one
+updates the Rust suite, the Dragon and Yoda and runs the self-test. The first program cannot
+do the second half: ``brew upgrade`` deletes the folder it runs from, and its checks are the
+old ones.
 """
 
 from __future__ import annotations
@@ -22,8 +28,8 @@ from rich.panel import Panel
 console = Console()
 
 
-def _resolve_self_test_cmd() -> list[str]:
-    """Resolve the post-upgrade ``sanctum self-test`` command on disk.
+def _program_on_disk() -> list[str]:
+    """The command that starts the ``sanctum`` that is installed now.
 
     Prefers ``shutil.which("sanctum")`` and Homebrew prefix bins before
     ``sys.executable`` so ``brew upgrade`` executes the newly symlinked
@@ -31,14 +37,28 @@ def _resolve_self_test_cmd() -> list[str]:
     """
     which_bin = shutil.which("sanctum")
     if which_bin:
-        return [which_bin, "self-test"]
+        return [which_bin]
     for candidate in (Path("/opt/homebrew/bin/sanctum"), Path("/usr/local/bin/sanctum")):
         if candidate.is_file():
-            return [str(candidate), "self-test"]
+            return [str(candidate)]
     sibling = Path(sys.executable).with_name("sanctum")
     if sibling.is_file():
-        return [str(sibling), "self-test"]
-    return [sys.executable, "-m", "sanctum_cli", "self-test"]
+        return [str(sibling)]
+    return [sys.executable, "-m", "sanctum_cli"]
+
+
+def _resolve_self_test_cmd() -> list[str]:
+    """Resolve the post-upgrade ``sanctum self-test`` command on disk."""
+    return [*_program_on_disk(), "self-test"]
+
+
+def _start(cmd: list[str]) -> int:
+    """Run ``cmd`` in this terminal and return its exit code."""
+    try:
+        return subprocess.run(cmd, check=False).returncode
+    except OSError as exc:
+        console.print(f"  [red]could not start {cmd[0]}:[/] {exc}")
+        raise typer.Exit(code=1) from exc
 
 
 def update_command(
@@ -51,11 +71,14 @@ def update_command(
     cli_only: Annotated[
         bool, typer.Option("--cli-only", help="Only update sanctum-cli (skip Dragon and Yoda/Signal).")
     ] = False,
+    after_brew: Annotated[
+        bool, typer.Option("--after-brew", hidden=True, help="The second half, without Homebrew.")
+    ] = False,
 ) -> None:
     """Pull the latest sanctum-cli (+ installed Rust suite, Dragon & Yoda/Signal) + self-test gate."""
-    from sanctum_cli.commands import dragon as dragon_cmd
-    from sanctum_cli.commands import haus_cmd
-    from sanctum_cli.commands import yoda as yoda_cmd
+    if after_brew:
+        _update_parts(dry_run=dry_run, skip_self_test=skip_self_test, cli_only=cli_only)
+        return
 
     console.print()
     console.print(Panel.fit("[bold]sanctum update[/]", border_style="cyan"))
@@ -94,6 +117,24 @@ def update_command(
         else:
             console.print("  upgraded")
 
+    if dry_run:  # nothing changed on disk, so this program can say the rest itself
+        _update_parts(dry_run=True, skip_self_test=skip_self_test, cli_only=cli_only)
+        return
+
+    cmd = [*_program_on_disk(), "update", "--after-brew"]
+    if skip_self_test:
+        cmd.append("--skip-self-test")
+    if cli_only:
+        cmd.append("--cli-only")
+    raise typer.Exit(code=_start(cmd))
+
+
+def _update_parts(*, dry_run: bool, skip_self_test: bool, cli_only: bool) -> None:
+    """The second half: the Rust suite, the Dragon, Yoda and the self-test."""
+    from sanctum_cli.commands import dragon as dragon_cmd
+    from sanctum_cli.commands import haus_cmd
+    from sanctum_cli.commands import yoda as yoda_cmd
+
     extra_failed = False
     if not cli_only and haus_cmd.is_rust_suite_installed():
         console.print("[bold]Step 2a.[/] Sanctum Rust Engine suite (sanctum-rs)")
@@ -131,24 +172,23 @@ def update_command(
     console.print("[bold]Step 3.[/] sanctum self-test (gate)")
     if dry_run:
         console.print("  [dim](dry-run, skipping)[/]")
-        raise typer.Exit(code=0)
+        raise typer.Exit(code=int(extra_failed))
 
-    cmd = _resolve_self_test_cmd()
-    try:
-        proc = subprocess.run(cmd, check=False)
-    except OSError as exc:
-        console.print(f"  [red]failed to launch self-test ({cmd[0]}):[/] {exc}")
-        raise typer.Exit(code=1) from exc
-
-    final_rc = 1 if extra_failed else proc.returncode
-    if final_rc == 0:
-        console.print(Panel(
-            "[bold green]Update complete.[/] Self-test passed.",
-            border_style="green",
-        ))
-    else:
+    self_test_rc = _start(_resolve_self_test_cmd())
+    if self_test_rc != 0:
         console.print(Panel(
             "[bold red]Update applied, but self-test failed.[/] Investigate before relying on the new version.",
             border_style="red",
         ))
-    raise typer.Exit(code=final_rc)
+    elif extra_failed:
+        console.print(Panel(
+            "[bold red]Update not complete.[/] The self-test passed, but 1 part was not updated. "
+            "Read the red line above, then run [bold]sanctum update[/] again.",
+            border_style="red",
+        ))
+    else:
+        console.print(Panel(
+            "[bold green]Update complete.[/] Self-test passed.",
+            border_style="green",
+        ))
+    raise typer.Exit(code=self_test_rc or int(extra_failed))

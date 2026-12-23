@@ -362,7 +362,7 @@ def _run_agent_list(params: dict[str, object]) -> str:  # noqa: ARG001
 
 def _run_logs_tail(params: dict[str, object]) -> str:
     """Tail the last N lines (≤200) of a named service log."""
-    from sanctum_cli.commands.logs import LOG_MAP
+    from sanctum_cli.commands.logs import LOG_MAP, paths_for
 
     service = str(params.get("service", ""))
     raw_lines = params.get("lines", 50)
@@ -372,7 +372,7 @@ def _run_logs_tail(params: dict[str, object]) -> str:
     except (ValueError, TypeError) as exc:
         return f"invalid lines value {raw_lines!r}: {exc}"
 
-    paths = LOG_MAP.get(service.lower())
+    paths = paths_for(service)
     if not paths:
         known = ", ".join(sorted(LOG_MAP))
         raise ValueError(f"unknown service '{service}'; known: {known}")

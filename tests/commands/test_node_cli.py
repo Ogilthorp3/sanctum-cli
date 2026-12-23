@@ -371,6 +371,7 @@ def test_node_adopt_fails_l6_on_an_unreadable_instance_yaml(
     instance = _wire_adopt(monkeypatch, tmp_path, ScriptedSsh(_healthy_script()))
     before = "instance:\n  name: Box\n  slug: box\nsince: 2026-02-30\n"
     instance.write_text(before, encoding="utf-8")
+    monkeypatch.setenv("COLUMNS", "400")  # a wide table: the path in the message does not wrap
     result = runner.invoke(
         app, ["node", "adopt", "sat.example", "--user", "operator", "--wait", "0"]
     )

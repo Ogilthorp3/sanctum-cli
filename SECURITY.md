@@ -1,65 +1,66 @@
 # Security Policy
 
-`sanctum-cli` manages cloud-backup credentials, Keychain secrets, and the local
-provider/proxy stack on the machines it runs on. We take vulnerability reports
-seriously and appreciate responsible disclosure.
+`sanctum-cli` handles cloud-backup credentials, Keychain secrets, and the local
+AI services on the Macs it runs on. Thank you for telling us about a problem
+before you tell the world.
 
 ## Reporting a Vulnerability
 
-**Do not open a public GitHub issue for a security problem.** Public issues are
-visible to everyone and can put users at risk before a fix ships.
+**Please do not open a public GitHub issue for a security problem.** Everybody
+can read it, also before there is a fix.
 
-Instead, report privately through either:
+1. **GitHub, private form.** This is the best way:
+   <https://github.com/sanctum-haus/sanctum-cli/security/advisories/new>. Only you
+   and the maintainers can read your report. You need a GitHub account.
+2. **Mail** to `security@sanctum.run`. We have no key for encrypted mail. So write
+   only that you found something, and in which part. Then we agree on a private
+   place for the details.
 
-- **GitHub Security Advisories** — the preferred channel. Open a draft advisory
-  at <https://github.com/sanctum-haus/sanctum-cli/security/advisories/new>. This
-  keeps the report private and lets us collaborate on a fix and a CVE.
-- **Email** — `security@sanctum.run`. Encrypt with our public key if the report
-  contains sensitive details.
+Please tell us:
 
-Please include:
+- The version (`sanctum --version`), your macOS version and your Mac model.
+- What the problem is, and what somebody could do with it.
+- How we can repeat it, if you know.
+- How you would fix it, if you have an idea.
 
-- The version (`sanctum --version`) and platform (macOS version, arch).
-- A clear description of the issue and its impact.
-- Reproduction steps or a proof of concept, if you have one.
-- Any suggested remediation.
+Never send a real password, key or backup.
 
 ## What to Expect
 
-- **Acknowledgement** within 3 business days.
-- **Triage + initial assessment** within 7 business days, including whether we
-  consider it in scope and a rough severity.
-- **Fix + coordinated disclosure** — we aim to ship a fix and publish an advisory
-  within 90 days, sooner for actively-exploited issues. We will credit you in the
-  advisory unless you ask us not to.
+Sanctum is a small project, so we do not promise a number of days. We do this:
+
+- We read your report, and we tell you if we can repeat the problem.
+- We tell you if we will fix it, and when the fix is out.
+- After the fix we publish an advisory on GitHub. It names you, unless you do not
+  want that.
+
+## Supported Versions
+
+Only the newest release gets security fixes. `sanctum --version` shows your
+version, and `sanctum update` installs the newest one.
+
+| Version | Security fixes |
+|---|---|
+| [The newest release](https://github.com/sanctum-haus/sanctum-cli/releases/latest) | ✅ |
+| Every older release | ❌ Run `sanctum update` |
 
 ## Scope
 
 In scope:
 
-- The `sanctum-cli` Python package and the `sanctum` binary in this repository.
-- Credential handling (Keychain reads/writes, backup keys, bridge/CF Access
-  tokens), the secret scanner, and the cloud-backup wizards.
-- The local provider/proxy transport (TLS verification, endpoint resolution).
+- The `sanctum-cli` Python package and the `sanctum` program in this repository.
+- Credentials: reading from and writing to the Keychain, backup keys, access
+  tokens, the secret scanner, and the cloud-backup wizards.
+- The connection to the local proxy: its certificate check and its address.
 
 Out of scope:
 
-- Vulnerabilities in third-party dependencies — please report those upstream,
-  though we welcome a heads-up so we can pin or patch.
-- Issues that require an attacker to already have local root / Keychain unlock on
-  the user's machine, or physical access.
-- The author's private Sanctum haus infrastructure (the Mini, Firewalla, council,
-  bridge). The CLI's haus-only commands are not part of the public beta.
-- Social engineering, denial of service against the author's own hosts, and
-  findings that only affect unsupported configurations.
-
-## Supported Versions
-
-Security fixes target the latest released version. Older versions are
-best-effort; please upgrade with `sanctum update` (or `brew upgrade sanctum-cli`)
-before reporting.
-
-| Version | Supported |
-|---|---|
-| 0.15.x | ✅ |
-| < 0.15 | ❌ (upgrade) |
+- Problems in packages by other people. Please report those to their makers. We
+  also like to hear about them, so that we can use a fixed version. A daily check
+  compares our packages with the GitHub Advisory Database.
+- Problems that need administrator rights, an unlocked Keychain, or the Mac itself
+  in the hands of the attacker.
+- The private systems and servers of the people who make Sanctum. Please do not
+  test them, and do not overload them.
+- Social engineering, and problems that only exist in a setup that we do not
+  support.

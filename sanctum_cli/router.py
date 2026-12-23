@@ -10,7 +10,8 @@ Override hierarchy (highest first):
     3. Subcommand  vision/code/local imply a provider
     4. Config rules (first match wins)
     5. Connectivity gate (offline → mlx_local if always_available)
-    6. Fallback (config.routing.fallback)
+    6. Fallback: config.routing.fallback, else config.default_provider, else the brain on
+       this Mac when it is installed, else the built-in default
 """
 
 from __future__ import annotations
@@ -89,8 +90,13 @@ def route(
     attachments: list[Attachment],
     flags: Flags,
     cfg: CliConfig,
+    *,
+    local_brain: bool = False,
 ) -> Decision:
-    """Pure dispatcher. Order is documented above and tested in tests/test_router.py."""
+    """Pure dispatcher. Order is documented above and tested in tests/test_router.py.
+
+    ``local_brain``: the Rust suite is installed on this Mac.
+    """
 
     # 1. Explicit CLI flag
     if flags.provider:
@@ -118,5 +124,11 @@ def route(
     if flags.offline and cfg.providers.mlx_local.always_available:
         return Decision("mlx_local", rule="offline.fallback")
 
-    # 6. Configured fallback
+    # 6. What the user chose, then the brain on this Mac, then the built-in default. The
+    #    install writes only default_provider, and nothing when instance.yaml already exists.
+    if "fallback" not in cfg.routing.model_fields_set:
+        if "default_provider" in cfg.model_fields_set:
+            return Decision(cfg.default_provider, rule="config.default_provider")
+        if local_brain:
+            return Decision("mlx_local", rule="local.brain")
     return Decision(cfg.routing.fallback, rule="config.routing.fallback")

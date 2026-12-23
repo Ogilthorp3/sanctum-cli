@@ -43,6 +43,7 @@ from rich.text import Text
 from sanctum_cli import config, recipes
 from sanctum_cli.backends import b2, gdrive, r2
 from sanctum_cli.commands import backup as backup_cmd
+from sanctum_cli.commands import keys_backup
 from sanctum_cli.commands import net as net_cmd
 from sanctum_cli.devices.base import NetContext as _NetContext
 from sanctum_cli.errors import ConfigError, LocalError, SanctumError, UserError
@@ -347,8 +348,12 @@ def _run_data_chapter(
     cfg: config.Config,
     rcp: config.Recipe,
     yes: bool,
+    key_copy: list[bool],
 ) -> CanaryOutcome:
-    """The "Your Data" chapter: estimate → cloud setup → dry-run → backup → canary.
+    """The "Your Data" chapter: estimate → cloud setup → key copy → dry-run → backup → canary.
+
+    The cloud setup makes the backup key. Only then does the user get the offer to save a
+    copy outside this Mac, and ``key_copy`` gets the answer.
 
     Returns the restore canary's :class:`CanaryOutcome` so the orchestrator can gate
     the green-check + recap row on the REAL round-trip result (never a blanket
@@ -393,6 +398,7 @@ def _run_data_chapter(
                 )
                 return CanaryOutcome.SKIPPED
             raise
+        key_copy.append(keys_backup.offer_a_copy(yes=yes))
     else:
         console.print(
             f"\n  [bold]Cloud target already configured ({rcp.target})[/] — skipping setup."
@@ -515,8 +521,15 @@ def onboard_command(
     # preserved (pinned by test_onboard_data_block_internal_order_is_invariant).
     title, why = _ARC_CHAPTERS[1]
     console.print(chapter_banner(2, total, title, why))
+    key_copy: list[bool] = []
     canary = _run_data_chapter(
-        recipe=recipe, backend=backend, no_open=no_open, cfg=cfg, rcp=rcp, yes=yes
+        recipe=recipe,
+        backend=backend,
+        no_open=no_open,
+        cfg=cfg,
+        rcp=rcp,
+        yes=yes,
+        key_copy=key_copy,
     )
     # HONEST VERIFY: the green-check + recap row reflect the REAL round-trip outcome —
     # never a blanket "verified". Mirrors how the AI/Network/You gates thread their
@@ -533,6 +546,8 @@ def onboard_command(
     else:  # SKIPPED
         console.print("  [dim]Backup canary skipped — nothing to round-trip[/]")
     recap_rows.append((title, _canary_recap_status(canary)))
+    for saved in key_copy:
+        recap_rows.append(("Backup key", "copy saved" if saved else "only on this Mac"))
 
     # ── Chapter 3 — You (operator identity + family setup gates) ──
     title, why = _ARC_CHAPTERS[2]
@@ -577,9 +592,8 @@ def onboard_command(
     # The "verified the restore" boast is true ONLY on a clean round-trip — never
     # claim it over a failed/skipped canary (the panel must agree with the recap).
     _tail = (
-        "From here, Sanctum keeps running in the background — daily backups, "
-        "drift heals, audit trails — without asking you to do anything. The "
-        "next time you'll hear from it is when something interesting happens.\n"
+        "Backups do not run by themselves yet. Make the next one with "
+        f"[cyan]sanctum backup run --recipe {escape(recipe)}[/].\n"
     )
     if canary is CanaryOutcome.VERIFIED:
         _intro = (

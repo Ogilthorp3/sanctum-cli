@@ -19,8 +19,48 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test:
+    # A release goes out only after this job is green on both systems. It installs exactly
+    # the packages of uv.lock, which are the versions that users get.
+    # When GitHub has no free Mac, this job fails and nothing goes out. Then open the run and
+    # choose "Re-run failed jobs".
+    name: Test on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install restic
+        run: brew install restic
+
+      - name: Install exactly the locked packages
+        run: |
+          python3 -m pip install --disable-pip-version-check --quiet "uv==0.14.0"
+          uv sync --locked --extra dev --python 3.12
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Lint (ruff)
+        run: ruff check sanctum_cli tests
+
+      - name: Type-check (mypy)
+        run: mypy sanctum_cli
+
+      - name: Test (pytest)
+        run: pytest
+
   release:
     name: Build, Sigstore-sign, attest, and publish
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

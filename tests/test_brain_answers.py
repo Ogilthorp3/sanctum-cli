@@ -1,0 +1,313 @@
+"""Install, update and self-test ask the local brain a real question. An open port is not enough."""
+
+from __future__ import annotations
+
+import http.server
+import json
+import threading
+import time
+from typing import TYPE_CHECKING, Any
+
+import httpx
+import pytest
+from typer.testing import CliRunner
+
+from sanctum_cli import brain
+from sanctum_cli.cli import app
+from sanctum_cli.commands import dragon as dragon_cmd
+from sanctum_cli.commands import haus_cmd
+from sanctum_cli.commands import self_test as st
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
+
+runner = CliRunner()
+WORDS = {"choices": [{"message": {"content": "Ready."}}], "usage": {"completion_tokens": 2}}
+THOUGHTS = {"choices": [{"message": {"content": "", "reasoning_content": "Hmm"}}]}
+TOKENS = {"choices": [{"message": {"content": ""}}], "usage": {"completion_tokens": 32}}
+NOTHING = {"choices": [{"message": {"content": " "}}], "usage": {"completion_tokens": 0}}
+
+
+class Proxy:
+    """A stand-in for the local proxy. It gives its replies in order and repeats the last."""
+
+    def __init__(self) -> None:
+        self.replies: list[tuple[int, Any]] = [(503, {"error": "the model is still loading"})]
+        self.asked: list[dict[str, Any]] = []
+
+    def next(self, headers: Any, body: Any) -> tuple[int, Any]:
+        self.asked.append({"headers": {k.lower(): v for k, v in headers.items()}, "body": body})
+        return self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+
+
+@pytest.fixture
+def proxy(monkeypatch: pytest.MonkeyPatch) -> Iterator[Proxy]:
+    state = Proxy()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            status, reply = state.next(self.headers, body)
+            data = json.dumps(reply).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        monkeypatch.setenv("SANCTUM_PROXYD_URL", f"http://127.0.0.1:{server.server_port}")
+        yield state
+        server.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """A clock that only a sleep moves, so that 5 minutes of waiting take no time."""
+    slept: list[float] = []
+    monkeypatch.setattr(time, "sleep", slept.append)
+    real = time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: real() + sum(slept))
+    return slept
+
+
+# ── The question itself ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("reply", [WORDS, THOUGHTS, TOKENS])
+def test_words_or_tokens_are_an_answer(proxy: Proxy, reply: Any) -> None:
+    from sanctum_cli import brain
+
+    proxy.replies = [(200, reply)]
+    assert brain.ask(timeout_s=5).seconds >= 0
+    question = proxy.asked[0]
+    assert question["body"]["model"] == "council-mlx"
+    assert question["body"]["max_tokens"] <= 64
+    # Without this header a cloud model could answer for a brain that is down.
+    assert question["headers"]["x-sanctum-no-fallback"] == "1"
+
+
+@pytest.mark.parametrize(
+    ("status", "reply", "reason"),
+    [
+        (200, NOTHING, "the answer was empty"),
+        (200, {}, "the answer was empty"),
+        (200, ["what"], "the answer was empty"),
+        (502, {"error": "no local seat"}, "HTTP 502.*no local seat"),
+    ],
+)
+def test_everything_else_is_not(proxy: Proxy, status: int, reply: Any, reason: str) -> None:
+    from sanctum_cli import brain
+
+    proxy.replies = [(status, reply)]
+    with pytest.raises(brain.BrainError, match=reason):
+        brain.ask(timeout_s=5)
+
+
+def test_a_silent_proxy_and_a_missing_certificate_are_explained(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from sanctum_cli import brain
+
+    with pytest.raises(brain.BrainError, match="did not answer"):
+        brain.ask(timeout_s=1)
+
+    def slow(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow")
+
+    with pytest.raises(brain.BrainError, match="no answer within 7 seconds"):
+        brain.ask(timeout_s=7, transport=httpx.MockTransport(slow))
+    monkeypatch.setenv("SANCTUM_PROXYD_CA", str(tmp_path / "missing.crt"))
+    with pytest.raises(brain.BrainError, match="did not answer"):
+        brain.ask(timeout_s=1)
+
+
+def test_it_asks_again_while_the_model_loads(proxy: Proxy, clock: list[float]) -> None:
+    from sanctum_cli import brain
+
+    loading = (503, {"error": "loading"})
+    proxy.replies = [loading, loading, (200, WORDS)]
+    assert brain.wait_for_answer(timeout_s=300).text == "Ready."
+    assert len(proxy.asked) == 3
+
+    proxy.replies = [loading]
+    with pytest.raises(brain.BrainError, match="loading"):
+        brain.wait_for_answer(timeout_s=300)
+    assert 280 <= sum(clock) <= 310
+
+
+# ── sanctum self-test ────────────────────────────────────────────────
+
+
+def test_an_open_port_without_an_answer_is_red(
+    proxy: Proxy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(st, "_tcp_reachable", lambda *_a, **_k: True)
+    result = st.probe_yoda_cathedral()
+    assert not result.passed
+    assert "still loading" in result.detail
+    # After an update by 1.0.22, or after a restart, the brain only needs more time.
+    assert "Wait some minutes, then run `sanctum self-test` again" in result.detail
+    proxy.replies = [(200, WORDS)]
+    assert st.probe_yoda_cathedral().passed
+
+
+def test_a_closed_port_is_red_at_once(clock: list[float]) -> None:
+    result = st.probe_yoda_cathedral()
+    assert not result.passed
+    assert "no response on :1337" in result.detail
+    assert clock == []
+
+
+# ── sanctum haus install ─────────────────────────────────────────────
+
+
+@pytest.fixture
+def quick_install(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``sanctum haus install`` without downloads, Keychain or LaunchAgents."""
+    monkeypatch.setattr(haus_cmd.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(haus_cmd.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(haus_cmd, "detect_ram_gb", lambda: 16)
+    monkeypatch.setattr(
+        haus_cmd, "download_and_install_rust_suite", lambda *_a, **_k: ("a" * 64, ["sanctum-mlx"])
+    )
+    monkeypatch.setattr(haus_cmd, "download_hf_snapshot", lambda *_a, **_k: None)
+    monkeypatch.setattr(haus_cmd, "ensure_local_tokens", lambda *_a, **_k: None)
+    monkeypatch.setattr(haus_cmd, "write_and_bootstrap_launchagents", lambda *_a, **_k: [])
+    monkeypatch.setattr(haus_cmd, "first_breath_greeting", lambda **_k: {"ok": False})
+
+
+@pytest.mark.usefixtures("quick_install")
+def test_an_install_without_an_answer_ends_with_an_error_and_the_next_step(proxy: Proxy) -> None:
+    res = runner.invoke(app, ["haus", "install"])
+    assert res.exit_code == 1, res.output
+    text = " ".join(res.output.split())
+    assert "the local brain does not answer" in text
+    assert "the model is still loading" in text  # the reason
+    for step in ("sanctum-mlx.log", "sanctum haus start", "sanctum self-test --only yoda"):
+        assert step in text
+    assert "Sanctum Rust Engine installed" not in text
+    # The files are there, so `sanctum haus start` and `sanctum update` can go on.
+    assert haus_cmd.load_rust_state()["release_tag"] == haus_cmd.DEFAULT_RUST_TAG
+
+
+@pytest.mark.usefixtures("quick_install")
+def test_an_install_with_an_answer_is_green(proxy: Proxy) -> None:
+    proxy.replies = [(503, {}), (200, WORDS)]
+    for options in ([], ["--no-greeting"]):
+        res = runner.invoke(app, ["haus", "install", *options])
+        assert res.exit_code == 0, res.output
+        assert "The local brain answered" in res.output
+        assert "Sanctum Rust Engine installed" in res.output
+    assert len(proxy.asked) == 3
+
+
+@pytest.mark.usefixtures("quick_install")
+@pytest.mark.parametrize("option", ["--skip-model", "--skip-boot"])
+def test_an_install_without_a_brain_does_not_ask(proxy: Proxy, option: str) -> None:
+    res = runner.invoke(app, ["haus", "install", option])
+    assert res.exit_code == 0, res.output
+    assert proxy.asked == []
+
+
+# ── Updates ──────────────────────────────────────────────────────────
+
+RELEASES = "https://github.com/sanctum-haus/homebrew-sanctum/releases/download"
+
+
+@pytest.fixture
+def feed() -> httpx.MockTransport:
+    body = {
+        "rust_tag": "rust-v99.0.0",
+        "rust_url": f"{RELEASES}/rust-v99.0.0/s.tar.gz",
+        "rust_sha256": "a" * 64,
+        "dragon_tag": "dragon-99",
+        "dragon_url": f"{RELEASES}/dragon-99/d.zip",
+        "dragon_sha256": "b" * 64,
+    }
+    return httpx.MockTransport(lambda _r: httpx.Response(200, json=body))
+
+
+def test_a_suite_update_asks_the_brain(
+    proxy: Proxy, feed: httpx.MockTransport, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        haus_cmd, "download_and_install_rust_suite", lambda *_a, **_k: ("a" * 64, ["sanctum-mlx"])
+    )
+    (tmp_path / "model").mkdir()
+    (tmp_path / "model" / "model.safetensors").touch()
+    old = {"release_tag": "rust-v1.0.0", "tar_sha256": "old", "model_dir": str(tmp_path / "model")}
+
+    haus_cmd.save_rust_state(old)
+    ok, message = haus_cmd.update_rust_suite_if_needed(transport=feed)
+    assert not ok, message
+    assert "upgraded rust-v1.0.0 -> rust-v99.0.0" in message
+    assert "does not answer" in message
+    assert "sanctum haus start" in message
+
+    haus_cmd.save_rust_state(old)
+    proxy.replies = [(200, WORDS)]
+    ok, message = haus_cmd.update_rust_suite_if_needed(transport=feed)
+    assert ok, message
+    assert "answered" in message
+
+    # After `sanctum haus install --skip-model` there is no brain to ask.
+    proxy.asked.clear()
+    haus_cmd.save_rust_state({**old, "model_dir": str(tmp_path / "nothing")})
+    assert haus_cmd.update_rust_suite_if_needed(transport=feed)[0]
+    assert proxy.asked == []
+
+
+def test_a_dragon_update_asks_the_brain(
+    proxy: Proxy, feed: httpx.MockTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dragon_cmd, "_download_and_verify_bundle", lambda *_a, **_k: "b" * 64)
+    old = {"release_tag": "dragon-3", "zip_sha256": "old", "runtime": "sanctum-mlx-rust"}
+    dragon_cmd.save_manifest(old)
+    ok, message = dragon_cmd.update_dragon_if_needed(transport=feed)
+    assert not ok, message
+    assert "does not answer" in message
+    dragon_cmd.save_manifest(old)
+    proxy.replies = [(200, WORDS)]
+    assert dragon_cmd.update_dragon_if_needed(transport=feed)[0]
+
+
+@pytest.mark.parametrize("part", ["suite", "dragon"])
+def test_an_update_says_that_the_first_answer_can_take_minutes(
+    part: str,
+    feed: httpx.MockTransport,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """It waits up to 5 minutes, and a program that says nothing looks broken."""
+    on_screen: list[str] = []
+
+    def wait(**_k: Any) -> brain.Answer:
+        on_screen.append(capsys.readouterr().out)
+        return brain.Answer(text="ready", seconds=170.0)
+
+    monkeypatch.setattr(brain, "wait_for_answer", wait)
+    monkeypatch.setattr(dragon_cmd, "_download_and_verify_bundle", lambda *_a, **_k: "b" * 64)
+    monkeypatch.setattr(
+        haus_cmd, "download_and_install_rust_suite", lambda *_a, **_k: ("a" * 64, ["sanctum-mlx"])
+    )
+    (tmp_path / "model").mkdir()
+    (tmp_path / "model" / "model.safetensors").touch()
+    haus_cmd.save_rust_state(
+        {"release_tag": "rust-v1.0.0", "tar_sha256": "old", "model_dir": str(tmp_path / "model")}
+    )
+    dragon_cmd.save_manifest(
+        {"release_tag": "dragon-3", "zip_sha256": "old", "runtime": "sanctum-mlx-rust"}
+    )
+    if part == "suite":
+        ok, message = haus_cmd.update_rust_suite_if_needed(transport=feed)
+    else:
+        ok, message = dragon_cmd.update_dragon_if_needed(transport=feed)
+    assert ok, message
+    assert len(on_screen) == 1
+    assert "can take some minutes" in on_screen[0]

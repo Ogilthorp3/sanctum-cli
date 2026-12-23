@@ -197,13 +197,13 @@ def test_unified_update_runs_dragon_and_yoda_when_installed(
         lambda *, dry_run=False: (called.append(f"yoda:{dry_run}"), (True, "current"))[1],
     )
 
-    res = runner.invoke(app, ["update", "--skip-self-test"])
+    res = runner.invoke(app, ["update", "--after-brew", "--skip-self-test"])
     assert res.exit_code == 0, res.output
     assert called == ["dragon:False", "yoda:False"]
 
     # --cli-only skips Dragon and Yoda
     called.clear()
-    res_only = runner.invoke(app, ["update", "--skip-self-test", "--cli-only"])
+    res_only = runner.invoke(app, ["update", "--after-brew", "--skip-self-test", "--cli-only"])
     assert res_only.exit_code == 0, res_only.output
     assert called == []
 
@@ -308,7 +308,8 @@ def test_c03_dragon_bundle_fails_closed_on_bad_sha256_and_untrusted_url(
             d_dir,
         )
 
-    # Compromised latest.json falls back to pinned DEFAULT_DRAGON_*
+    # Compromised latest.json: a new install uses the pinned DEFAULT_DRAGON_*, and an update
+    # stops with an error (tests/test_release_feed.py)
     bad_latest = httpx.MockTransport(
         lambda _r: httpx.Response(
             200,
@@ -319,7 +320,8 @@ def test_c03_dragon_bundle_fails_closed_on_bad_sha256_and_untrusted_url(
             },
         )
     )
-    rel = dragon_cmd.fetch_latest_dragon_release(transport=bad_latest)
+    rel, note = dragon_cmd.dragon_release_to_install(transport=bad_latest)
+    assert note is not None
     assert rel["dragon_url"] == dragon_cmd.DEFAULT_DRAGON_URL
     assert rel["dragon_sha256"] == dragon_cmd.DEFAULT_DRAGON_SHA256
 

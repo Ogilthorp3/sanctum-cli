@@ -41,7 +41,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
-from sanctum_cli import config, proxyd
+from sanctum_cli import brain, config, proxyd
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -204,21 +204,35 @@ def _codesign_check(node_path: Path) -> tuple[bool, bool, str]:
     return False, out.returncode == 0, signing
 
 
+def _needs_foundation_node() -> bool:
+    """The operator's own hub runs services on the signed Node.js Foundation build.
+
+    Nothing that ``sanctum haus install`` sets up uses Node. Only Yoda on Signal does, and
+    its setup installs the Homebrew build.
+    """
+    from sanctum_cli.commands import haus_cmd
+
+    return _haus_tier_installed() and (not _is_user_rust_hub() or haus_cmd.is_operator_haus())
+
+
 def probe_node_identity() -> ProbeResult:
-    """Verify node binary identity (strict HX7739G8FX on haus; Homebrew/PATH or n/a on CLI)."""
+    """Node is signed: by the Foundation on the operator's hub, by anybody elsewhere, or n/a."""
+    from sanctum_cli.commands import yoda as yoda_cmd
+
+    strict = _needs_foundation_node()
     haus_node = Path("/usr/local/bin/node")
     if haus_node.is_file():
         is_foundation, codesign_ok, detail = _codesign_check(haus_node)
         if is_foundation:
             return ProbeResult(True, "Node.js Foundation HX7739G8FX")
-        if _haus_tier_installed():
+        if strict:
             if not codesign_ok and detail.startswith("codesign failed:"):
                 return ProbeResult(False, detail)
             return ProbeResult(
                 False, "node is at /usr/local/bin but not signed by Node.js Foundation"
             )
 
-    if _haus_tier_installed():
+    if strict:
         return ProbeResult(False, "/usr/local/bin/node missing — see install runbook")
 
     candidates: list[Path] = []
@@ -244,17 +258,30 @@ def probe_node_identity() -> ProbeResult:
             detail if detail.startswith("codesign failed:") else f"codesign failed for {candidate}",
         )
 
+    if yoda_cmd.is_yoda_signal_installed():
+        return ProbeResult(False, "Yoda on Signal needs Node: run `brew install node`")
     return ProbeResult(
-        True,
-        not_applicable=True,
-        reason="CLI-only install: node not installed (optional outside haus)",
+        True, not_applicable=True, reason="Node is not installed, and only Yoda on Signal needs it"
     )
 
 
 def probe_yoda_cathedral() -> ProbeResult:
-    """Yoda 35B cathedral listens on :1337."""
-    ok = _tcp_reachable("127.0.0.1", 1337, 1.5)
-    return ProbeResult(ok, "TLS port reachable" if ok else "no response on :1337")
+    """The local brain on :1337 answers 1 real, tiny question, asked through the proxy.
+
+    An open port is not enough: it is also open when the model cannot answer.
+    """
+    if not _tcp_reachable("127.0.0.1", 1337, 1.5):
+        return ProbeResult(False, "no response on :1337")
+    try:
+        answer = brain.wait_for_answer(timeout_s=brain.SELF_TEST_TIMEOUT_S)
+    except brain.BrainError as exc:
+        return ProbeResult(
+            False,
+            f"the port is open, but the brain does not answer: {str(exc).rstrip('.')}. After a "
+            "start or an update it loads its model first. Wait some minutes, then run "
+            "`sanctum self-test` again",
+        )
+    return ProbeResult(True, f"answered a question in {answer.seconds:.1f}s")
 
 
 def _is_user_rust_hub() -> bool:
@@ -455,15 +482,38 @@ def probe_config_valid() -> ProbeResult:
 
 
 def probe_backup_recent() -> ProbeResult:
-    """Last backup snapshot landed within the expected window."""
+    """The newest backup is there, and it is not old.
+
+    A haus with its own daily backup job leaves a mark in ``backup-canary.status``. No other Mac
+    has that file, so there the backup store itself answers, as in ``sanctum status``.
+    """
     state_file = Path.home() / ".sanctum/state/backup-canary.status"
-    if not state_file.is_file():
-        return ProbeResult(True, "no backups yet (fresh install)")
-    age_s = time.time() - state_file.stat().st_mtime
-    age_h = age_s / 3600
-    if age_h > 36:  # daily-ish + 12h grace
-        return ProbeResult(False, f"last backup {age_h:.0f}h ago — daily cron may be down")
-    return ProbeResult(True, f"last backup {age_h:.1f}h ago")
+    if state_file.is_file():
+        age_s = time.time() - state_file.stat().st_mtime
+        age_h = age_s / 3600
+        if age_h > 36:  # daily-ish + 12h grace
+            return ProbeResult(False, f"last backup {age_h:.0f}h ago — daily cron may be down")
+        return ProbeResult(True, f"last backup {age_h:.1f}h ago")
+
+    from sanctum_cli.commands import status
+
+    try:
+        backups = status.collect_backups(config.load())
+    except Exception as e:
+        return ProbeResult(False, f"the backup settings cannot be read: {e}"[:160])
+    if not backups:
+        return ProbeResult(
+            True, not_applicable=True, reason="no backup set up yet: sanctum onboard --recipe family"
+        )
+    good = [b for b in backups if b.status in ("OPERATIONAL", "DEGRADED") and b.age_human]
+    if good:
+        return ProbeResult(True, " / ".join(f"last backup {b.age_human} ago" for b in good))
+    worst = backups[0]
+    if worst.age_human:
+        return ProbeResult(
+            False, f"last backup {worst.age_human} ago. Make one: sanctum backup run --recipe family"
+        )
+    return ProbeResult(False, f"no backup found: {worst.detail or worst.status.lower()}")
 
 
 # The router's TLS keys for a backend (sanctum-docs: architecture/dynamic-model-routing).

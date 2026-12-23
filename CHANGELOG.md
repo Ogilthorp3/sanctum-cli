@@ -5,13 +5,78 @@ All notable changes to `sanctum-cli` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.0.23] - Unreleased
+
+This release makes the first hour work: the install, the first chat and the first backup.
+
+**You have 1.0.22? Run `sanctum update` 2 times.** The first run brings this version. The second
+run lets this version check the Rust suite. After that, 1 run is enough.
+
+**You have 1.0.21 or older?** There `sanctum update` stops and says that Homebrew has no
+`ogilthorp3/sanctum/sanctum-cli`. Our Homebrew tap has a new name, and the old program does not know
+it. Run these 2 commands 1 time:
+
+```bash
+brew update && brew upgrade sanctum-haus/sanctum/sanctum-cli
+sanctum update
+```
+
+### Added
+
+- **A check before a big download.** Sanctum stops with 1 sentence when your macOS is too old for the
+  Rust suite, when your Mac has less than 16 GB of memory, or when the disk is too full. The Rust
+  suite `rust-v1.0.12` needs macOS 27.3. `SANCTUM_SKIP_PREFLIGHT=1` skips this check.
+- **A copy of your backup key.** Only this key opens your backups, and it is only in the Keychain of
+  your Mac. `sanctum onboard` now helps you to save an encrypted copy outside this Mac. You did the
+  setup before? Run `sanctum keys backup ~/Desktop/sanctum-keys.enc`, and keep the file and its
+  passphrase somewhere else.
+
+### Changed
+
+- **`sanctum chat` asks the brain on your Mac** after `sanctum haus install`. The question stays on
+  your Mac. Did you choose another model in `instance.yaml`? Then nothing changes for you.
+- **`sanctum dragon chat` works after a normal install.** `sanctum dragon serve` and `start` tell you
+  what to use instead: the brain is a service that `sanctum haus start` starts.
+- **"Installed" means that the brain answered a question.** `sanctum haus install`, `sanctum update`
+  and `sanctum self-test` ask 1 short question. Without an answer you see the reason and the next
+  steps. The first start of a large model can take a few minutes.
+- **The install checks each model file.** Each file has 1 known SHA-256. A file that you already have
+  is not downloaded again.
+
+### Fixed
+
+- **The setup of the backup asks for the right Cloudflare permission.** It makes a bucket for you, and
+  only `Admin Read & Write` allows that. Before, it told you to choose `Object Read & Write`, and then
+  it stopped with error 403.
+- **A long restore is not cut.** Before, `sanctum backup restore` stopped after 30 minutes and
+  `sanctum backup verify` after 2 minutes, also when they were still busy.
+- **`sanctum self-test` asks your backup store for the age of the last backup.** Before, this line
+  passed on a new Mac that had no backup.
+- **`sanctum logs` finds the logs of a normal install.** Before, it looked in the folder of an older
+  setup.
+- **1 `sanctum update` is enough.** The new version of the program now does the second half of the
+  update. Before, the old version did it, and the new Rust suite came only with the next update.
+- **An update tells you when it cannot reach the update list.** Before, it said that everything was
+  up to date.
+- **An update never puts an older Rust suite on your Mac.**
+- **`sanctum self-test` is no longer red without Node.** Only Yoda on Signal needs Node.
+- **`sanctum keys backup` stops when your Mac has no Sanctum keys.** Before, it wrote an empty file.
+- **`sanctum keys backup` writes to a USB stick.** Before, it stopped with an error, because most
+  sticks have no hard links.
+- **The last screen of the setup no longer promises daily backups.** Backups do not run by themselves
+  yet. Run `sanctum backup run --recipe family` when you want one.
+- **README names only commands that exist.**
 
 ### Security
 
 - **`sanctum update` and `sanctum haus install` check who made the Rust suite.** Every program must
   carry the signature of our Apple Developer team before it is installed. Release addresses must
   point to a release file of our own GitHub repositories.
+- **6 Python packages are newer:** `certifi`, `anyio`, `urllib3`, `pyasn1`, `cryptography` and `idna`.
+  A daily check now compares our packages with the GitHub Advisory Database.
+- **A release waits for its tests.** They run on macOS 15 and macOS 26, with the same packages that
+  you get.
+- [`SECURITY.md`](./SECURITY.md) says how to report a problem in private, and which version gets fixes.
 
 ## [1.0.22] - 2026-12-21
 

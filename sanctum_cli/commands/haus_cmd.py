@@ -52,7 +52,15 @@ from rich.progress import (
 )
 from rich.table import Table
 
-from sanctum_cli import config, hive_pulse, release_trust
+from sanctum_cli import (
+    brain,
+    config,
+    hive_pulse,
+    model_pins,
+    preflight,
+    release_feed,
+    release_trust,
+)
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.mesh.metrics import detect_chip, detect_ram_gb
 
@@ -70,6 +78,8 @@ DEFAULT_RUST_URL = (
     "rust-v1.0.12/sanctum-rust-suite-arm64.tar.gz"
 )
 DEFAULT_RUST_SHA256 = "77473652f74686281cf052b9110a226da72594f397a30140911fc3182bc9a299"
+# The oldest macOS that can run the suite above. The field min_macos of the update feed wins.
+DEFAULT_RUST_MIN_MACOS = "27.3"
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
@@ -185,37 +195,57 @@ SATELLITE_SUITE_SKIP = (
 def fetch_latest_rust_release(
     *, transport: httpx.BaseTransport | None = None
 ) -> dict[str, str]:
-    """Resolve latest sanctum-rust-suite release from ``hive.sanctum.run/latest.json``."""
-    fallback = {
-        "rust_tag": DEFAULT_RUST_TAG,
-        "rust_url": DEFAULT_RUST_URL,
-        "rust_sha256": DEFAULT_RUST_SHA256,
-    }
+    """The newest Rust suite of the update feed (``hive.sanctum.run/latest.json``).
+
+    Raises :class:`release_feed.FeedError` when the feed does not name one that we can use.
+    """
     endpoint = hive_pulse._endpoint()
     extra_hosts: frozenset[str] = frozenset()
     if transport is not None:
         ep_parsed = urllib.parse.urlparse(endpoint)
         if ep_parsed.scheme == "https" and ep_parsed.hostname:
             extra_hosts = frozenset({ep_parsed.hostname.lower()})
+    data = release_feed.read(transport=transport)
+    tag = str(data.get("rust_tag") or "").strip()
+    url = str(data.get("rust_url") or "").strip()
+    sha = str(data.get("rust_sha256") or "").strip()
+    if not (
+        tag.startswith("rust-")
+        and release_feed.number(tag)
+        and _is_valid_sha256(sha)
+        and _is_allowed_release_url(url, extra_hosts=extra_hosts)
+    ):
+        msg = f"the update feed {endpoint}/latest.json names no Rust suite that this program accepts"
+        raise release_feed.FeedError(msg)
+    min_macos = str(data.get("min_macos") or "").strip()
+    return {
+        "rust_tag": tag,
+        "rust_url": url,
+        "rust_sha256": sha,
+        "min_macos": min_macos if release_feed.number(min_macos) else DEFAULT_RUST_MIN_MACOS,
+    }
+
+
+def rust_release_to_install(
+    *, transport: httpx.BaseTransport | None = None
+) -> tuple[dict[str, str], str | None]:
+    """The Rust suite for a new install, and 1 sentence when it is not the one of the feed.
+
+    A new install may use the version that is built into this program. An update may not.
+    """
+    built_in = {
+        "rust_tag": DEFAULT_RUST_TAG,
+        "rust_url": DEFAULT_RUST_URL,
+        "rust_sha256": DEFAULT_RUST_SHA256,
+        "min_macos": DEFAULT_RUST_MIN_MACOS,
+    }
     try:
-        with httpx.Client(timeout=5.0, transport=transport) as client:
-            r = client.get(f"{endpoint}/latest.json")
-            if r.status_code == 200:
-                data = r.json()
-                if isinstance(data, dict) and data.get("rust_tag") and data.get("rust_url"):
-                    cand_url = str(data["rust_url"]).strip()
-                    cand_sha = str(data.get("rust_sha256") or "").strip()
-                    if _is_valid_sha256(cand_sha) and _is_allowed_release_url(
-                        cand_url, extra_hosts=extra_hosts
-                    ):
-                        return {
-                            "rust_tag": str(data["rust_tag"]).strip(),
-                            "rust_url": cand_url,
-                            "rust_sha256": cand_sha,
-                        }
-    except Exception:
-        pass
-    return fallback
+        latest = fetch_latest_rust_release(transport=transport)
+    except release_feed.FeedError as exc:
+        return built_in, f"Using the built-in Rust suite {DEFAULT_RUST_TAG}, because {exc}."
+    if release_feed.is_newer(DEFAULT_RUST_TAG, latest["rust_tag"]):
+        return built_in, None
+    return latest, None
 
 
 def _sha256_file(path: Path) -> str:
@@ -611,62 +641,77 @@ def ensure_hub_support_files(root: Path) -> tuple[Path, Path | None]:
     return prewarm_path, ablation_path
 
 
+class ModelFileError(RuntimeError):
+    """A model file is not the one that this version of Sanctum names."""
+
+
+def _download_pinned(
+    model: model_pins.Model,
+    file: model_pins.File,
+    out_path: Path,
+    label: str,
+    transport: httpx.BaseTransport | None,
+) -> None:
+    part = out_path.with_name(out_path.name + ".part")
+    digest, got = hashlib.sha256(), 0
+    with (
+        httpx.Client(timeout=600.0, follow_redirects=True, transport=transport) as client,
+        client.stream(
+            "GET", f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{file.name}"
+        ) as resp,
+    ):
+        if resp.status_code in (401, 403, 404, 410):  # moved, private or deleted
+            raise RuntimeError(
+                f"Hugging Face no longer gives {file.name} ({model.repo} at {model.revision[:8]}). "
+                "A newer Sanctum can know another place: run `sanctum update`, then try again. "
+                "When that does not help, run `sanctum bug-report`."
+            )
+        resp.raise_for_status()
+        with _make_download_progress() as progress, part.open("wb") as fh:
+            task_id = progress.add_task(label, total=file.size, visible=file.size >= 1_000_000)
+            for chunk in resp.iter_bytes(chunk_size=4 * 1024 * 1024):
+                got += len(chunk)
+                if got > file.size:
+                    break
+                fh.write(chunk)
+                digest.update(chunk)
+                progress.update(task_id, advance=len(chunk))
+    if got != file.size or digest.hexdigest() != file.sha256:
+        part.unlink()
+        raise ModelFileError(
+            f"{file.name} is not the file that this version of Sanctum expects "
+            f"({model.repo} at {model.revision[:8]}). The download was thrown away. "
+            "Try again. When it happens a second time, run `sanctum bug-report`."
+        )
+    part.replace(out_path)
+
+
 def download_hf_snapshot(
     repo_id: str,
     dest_dir: Path,
     *,
     transport: httpx.BaseTransport | None = None,
 ) -> Path:
-    """Download public HuggingFace MLX model files cleanly using httpx (resumable, zero extra deps)."""
+    """Put the pinned files of a model in ``dest_dir``.
+
+    A file that is already there with the right SHA-256 is not fetched again. A download that
+    differs from its pin never gets the name of a model file: :class:`ModelFileError`.
+    """
+    model = model_pins.MODELS[repo_id]
     dest_dir.mkdir(parents=True, exist_ok=True)
-    api_url = f"https://huggingface.co/api/models/{repo_id}"
-    with httpx.Client(timeout=30.0, follow_redirects=True, transport=transport) as client:
-        r = client.get(api_url)
-        r.raise_for_status()
-        meta = r.json()
-
-    siblings = meta.get("siblings") or []
-    files = [
-        str(s.get("rfilename") or "")
-        for s in siblings
-        if isinstance(s, dict)
-        and str(s.get("rfilename") or "")
-        and not str(s.get("rfilename") or "").startswith(".")
-    ]
-    if not files:
-        msg = f"No files listed for HuggingFace repo {repo_id}"
-        raise RuntimeError(msg)
-
-    for idx, fname in enumerate(files, 1):
-        out_path = (dest_dir / fname).resolve()
-        if not str(out_path).startswith(str(dest_dir.resolve()) + os.sep):
-            msg = f"Unsafe HF filename rejected: {fname}"
-            raise ValueError(msg)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        dl_url = f"https://huggingface.co/{repo_id}/resolve/main/{fname}"
-
-        with (
-            httpx.Client(timeout=600.0, follow_redirects=True, transport=transport) as client,
-            client.stream("GET", dl_url) as resp,
-        ):
-            resp.raise_for_status()
-            expected_len = int(resp.headers.get("content-length") or "0")
-            if out_path.is_file() and expected_len > 0 and out_path.stat().st_size == expected_len:
-                continue
-            label = f"[{idx}/{len(files)}] {fname}"
-            if expected_len < 1_000_000:
-                console.print(f"  [dim]{label}[/]")
-            tmp_path = out_path.with_name(out_path.name + ".part")
-            with _make_download_progress() as progress, tmp_path.open("wb") as fh:
-                task_id = progress.add_task(
-                    label,
-                    total=expected_len if expected_len > 0 else None,
-                    visible=expected_len >= 1_000_000,
-                )
-                for chunk in resp.iter_bytes(chunk_size=4 * 1024 * 1024):
-                    fh.write(chunk)
-                    progress.update(task_id, advance=len(chunk))
-            tmp_path.replace(out_path)
+    for idx, file in enumerate(model.files, 1):
+        label = f"[{idx}/{len(model.files)}] {file.name}"
+        out_path = dest_dir / file.name
+        if out_path.is_file() and out_path.stat().st_size == file.size:
+            if file.size >= 100_000_000:
+                console.print(f"  [dim]{label}: checking the copy on this Mac[/]")
+            with out_path.open("rb") as fh:
+                if hashlib.file_digest(fh, "sha256").hexdigest() == file.sha256:
+                    continue
+            console.print(f"  [yellow]{label}: the copy on this Mac is different. New download.[/]")
+        elif file.size < 1_000_000:
+            console.print(f"  [dim]{label}[/]")
+        _download_pinned(model, file, out_path, label, transport)
     return dest_dir
 
 
@@ -1458,16 +1503,28 @@ def update_rust_suite_if_needed(
         if is_fleet_satellite_or_pinned():
             return True, SATELLITE_SUITE_SKIP
 
-    latest = fetch_latest_rust_release(transport=transport)
     cur_tag = str(st.get("release_tag") or "")
     cur_sha = str(st.get("tar_sha256") or "")
-    needs = cur_tag != latest["rust_tag"] or (
-        bool(latest["rust_sha256"]) and cur_sha.lower() != latest["rust_sha256"].lower()
-    )
-    if not needs:
+    try:
+        latest = fetch_latest_rust_release(transport=transport)
+    except release_feed.FeedError as exc:
+        return False, f"not updated, because {exc}. You still have {cur_tag}."
+    new_tag = latest["rust_tag"]
+    if release_feed.is_newer(cur_tag, new_tag):
+        return True, f"already up-to-date ({cur_tag}; the update feed still names {new_tag})"
+    if not release_feed.is_newer(new_tag, cur_tag) and cur_sha.lower() == latest["rust_sha256"].lower():
         return True, f"already up-to-date ({cur_tag})"
+    problem = preflight.problem(
+        ram_gb=detect_ram_gb(),
+        download_bytes=preflight.SUITE_BYTES,
+        folder=sanctum_root() / "bin",
+        suite=new_tag,
+        min_macos=latest["min_macos"],
+    )
+    if problem:
+        return False, f"not updated. {problem} You still have {cur_tag}."
     if dry_run:
-        return True, f"would upgrade {cur_tag} -> {latest['rust_tag']}"
+        return True, f"would upgrade {cur_tag} -> {new_tag}"
 
     try:
         root = sanctum_root()
@@ -1484,7 +1541,7 @@ def update_rust_suite_if_needed(
                 dst.chmod(0o644)
         st.update(
             {
-                "release_tag": latest["rust_tag"],
+                "release_tag": new_tag,
                 "tar_sha256": actual_sha,
                 "binaries": binaries,
                 "updated_at": dt.datetime.now(dt.UTC).isoformat(),
@@ -1498,9 +1555,23 @@ def update_rust_suite_if_needed(
                 capture_output=True,
                 check=False,
             )
-        return True, f"upgraded {cur_tag} -> {latest['rust_tag']} ({len(binaries)} binaries)"
     except Exception as exc:
         return False, f"failed: {exc}"
+    done = f"upgraded {cur_tag} -> {new_tag} ({len(binaries)} binaries)"
+    if not has_local_model(st):
+        return True, done
+    console.print(f"  [dim]{brain.WAITING}[/]")
+    try:
+        answer = brain.wait_for_answer(timeout_s=brain.START_TIMEOUT_S)
+    except brain.BrainError as exc:
+        return False, f"{done}, but the local brain does not answer: {exc}.\n{brain.NEXT_STEPS}"
+    return True, f"{done}, and the local brain answered in {answer.seconds:.1f}s"
+
+
+def has_local_model(state: dict[str, Any]) -> bool:
+    """False after ``--skip-model``: then there is no brain that could answer."""
+    folder = str(state.get("model_dir") or "")
+    return bool(folder) and any(Path(folder).glob("*.safetensors"))
 
 
 @app.command(
@@ -1547,8 +1618,17 @@ def haus_install(
     model_basename = hf_repo.split("/")[-1]
     want_coder = (ram_gb >= 60) and (not skip_coder)
     coder_basename = dragon_cmd.MODEL_9B.split("/")[-1] if want_coder else None
-    rust_rel = fetch_latest_rust_release()
-    dragon_rel = dragon_cmd.fetch_latest_dragon_release()
+    rust_rel, rust_note = rust_release_to_install()
+    dragon_rel, dragon_note = dragon_cmd.dragon_release_to_install()
+    for note in (rust_note, dragon_note):
+        if note:
+            console.print(f"[yellow]{note}[/]")
+    suite = load_rust_state()
+    keep_suite = is_rust_suite_installed() and release_feed.is_newer(
+        str(suite["release_tag"]), rust_rel["rust_tag"]
+    )
+    if keep_suite:  # the feed did not answer, or it is behind: never go back to an older suite
+        rust_rel = {**rust_rel, "rust_tag": str(suite["release_tag"])}
 
     home = Path.home()
     root = sanctum_root()
@@ -1561,6 +1641,23 @@ def haus_install(
         home / "models" / "adapters" / dragon_rel["dragon_adapter"]
         if chosen_tier == "27b"
         else None
+    )
+
+    suite_bytes = 0 if keep_suite else preflight.SUITE_BYTES
+    model_bytes = 0
+    if not skip_model:
+        model_bytes = preflight.still_to_download(dragon_cmd.MODEL_BYTES[hf_repo], model_dir)
+        if coder_model_dir is not None:
+            model_bytes += preflight.still_to_download(
+                dragon_cmd.MODEL_BYTES[dragon_cmd.MODEL_9B], coder_model_dir
+            )
+    problem = preflight.problem(
+        ram_gb=ram_gb,
+        download_bytes=suite_bytes + model_bytes,
+        margin_bytes=preflight.MODEL_MARGIN_BYTES if model_bytes else 0,
+        folder=model_dir,
+        suite=rust_rel["rust_tag"],
+        min_macos="" if keep_suite else rust_rel["min_macos"],
     )
 
     coder_line = (
@@ -1581,20 +1678,31 @@ def haus_install(
         )
     )
 
+    if problem:
+        console.print(f"[red]{problem}[/]")
+        raise typer.Exit(code=1)
+
     if dry_run:
         console.print("[dim](dry-run — no files downloaded or services modified)[/]")
         return
 
     # Step 1: Rust Suite binaries + mlx.metallib + ablation vectors
-    console.print("\n[bold]Step 1.[/] Downloading & verifying signed sanctum-rs Rust suite…")
-    try:
-        tar_sha, binaries = download_and_install_rust_suite(
-            rust_rel["rust_url"], rust_rel["rust_sha256"], bin_dir
+    if keep_suite:
+        tar_sha, binaries = str(suite.get("tar_sha256") or ""), list(suite.get("binaries") or [])
+        console.print(
+            f"\n[bold]Step 1.[/] Keeping the installed Rust suite {rust_rel['rust_tag']}, "
+            "because it is the newest one known"
         )
-    except Exception as exc:
-        console.print(f"[red]Rust suite install failed:[/] {exc}")
-        raise typer.Exit(code=1) from exc
-    console.print(f"  [green]✓[/] Installed {len(binaries)} signed Rust artifacts into {bin_dir}")
+    else:
+        console.print("\n[bold]Step 1.[/] Downloading & verifying signed sanctum-rs Rust suite…")
+        try:
+            tar_sha, binaries = download_and_install_rust_suite(
+                rust_rel["rust_url"], rust_rel["rust_sha256"], bin_dir
+            )
+        except Exception as exc:
+            console.print(f"[red]Rust suite install failed:[/] {exc}")
+            raise typer.Exit(code=1) from exc
+        console.print(f"  [green]✓[/] Installed {len(binaries)} signed Rust artifacts into {bin_dir}")
 
     # Step 2: Per-machine mTLS PKI, IPC tokens, Keychain & hub support files
     console.print("[bold]Step 2.[/] Provisioning unique per-machine mTLS PKI, Keychain & Memory Vault…")
@@ -1610,6 +1718,11 @@ def haus_install(
             download_hf_snapshot(hf_repo, model_dir)
         except Exception as exc:
             console.print(f"[red]Model download failed:[/] {exc}")
+            if isinstance(exc, httpx.HTTPError):
+                console.print(
+                    "Check your internet connection, then run [cyan]sanctum haus install[/] again. "
+                    "It keeps each file that is complete."
+                )
             raise typer.Exit(code=1) from exc
         if adapter_dir is not None:
             console.print(f"  Installing Dragon champion LoRA ({dragon_rel['dragon_tag']})…")
@@ -1646,6 +1759,9 @@ def haus_install(
             console.print(f"  Ensuring Coder cathedral {dragon_cmd.MODEL_9B} → {coder_model_dir}…")
             try:
                 download_hf_snapshot(dragon_cmd.MODEL_9B, coder_model_dir)
+            except ModelFileError as exc:
+                console.print(f"[red]Model download failed:[/] {exc}")
+                raise typer.Exit(code=1) from exc
             except Exception as exc:
                 console.print(f"[yellow]Coder cathedral download failed (continuing with primary):[/] {exc}")
                 coder_model_dir = None
@@ -1740,17 +1856,35 @@ def haus_install(
             f"sanctum-mlx={'[green]UP[/]' if mlx_ok else '[yellow]loading GPU weights[/]'}"
         )
 
-        if not skip_model and not no_greeting and not os.environ.get("PYTEST_CURRENT_TEST"):
+        if not skip_model:
             chip = detect_chip()
-            with console.status(
-                f"[bold cyan]Waking your local Dragon on {chip} ({ram_gb} GB)…[/]",
-                spinner="dots",
-            ):
-                breath = first_breath_greeting(
-                    certs_dir=certs_dir,
-                    chip=chip,
-                    ram_gb=ram_gb,
+            breath: dict[str, Any] = {}
+            try:
+                with console.status(
+                    f"[bold cyan]Waking your local Dragon on {chip} ({ram_gb} GB). "
+                    "The first start can take some minutes…[/]",
+                    spinner="dots",
+                ):
+                    answer = brain.wait_for_answer(timeout_s=brain.START_TIMEOUT_S)
+                    if not no_greeting:
+                        breath = first_breath_greeting(
+                            certs_dir=certs_dir,
+                            chip=chip,
+                            ram_gb=ram_gb,
+                        )
+            except brain.BrainError as exc:
+                console.print(
+                    Panel(
+                        "[bold red]The files are installed, but the local brain does not answer.[/]\n"
+                        f"It got 1 short question and {brain.START_TIMEOUT_S / 60:.0f} minutes. "
+                        f"Result: {exc}\n\n{brain.NEXT_STEPS}",
+                        border_style="red",
+                    )
                 )
+                raise typer.Exit(code=1) from exc
+            console.print(
+                f"  [green]✓[/] The local brain answered a question in {answer.seconds:.1f}s"
+            )
             if breath.get("ok"):
                 console.print(
                     Panel.fit(
@@ -1761,11 +1895,8 @@ def haus_install(
                         border_style="yellow",
                     )
                 )
-            else:
-                console.print(
-                    "  [dim]Dragon is warming Metal shaders in the background — talk anytime via "
-                    "`sanctum ui` or `sanctum yoda chat \"hello\"`.[/]"
-                )
+        else:
+            console.print("  [dim]--skip-model: there is no local brain to ask yet[/]")
 
     console.print(
         Panel(
@@ -1787,7 +1918,12 @@ def haus_status(
     st = load_rust_state()
     bin_dir = sanctum_root() / "bin"
     probes = probe_core_services()
-    latest = fetch_latest_rust_release()
+    latest_tag: str | None = None
+    feed_error: str | None = None
+    try:
+        latest_tag = fetch_latest_rust_release()["rust_tag"]
+    except release_feed.FeedError as exc:
+        feed_error = str(exc)
     installed_bins = sorted(
         p.name for p in bin_dir.iterdir() if p.is_file() and not p.name.startswith(".")
     ) if bin_dir.is_dir() else []
@@ -1796,7 +1932,8 @@ def haus_status(
         "installed": is_rust_suite_installed() or is_operator_haus(),
         "operator_haus": is_operator_haus(),
         "release_tag": st.get("release_tag") or ("operator-live" if is_operator_haus() else None),
-        "latest_tag": latest["rust_tag"],
+        "latest_tag": latest_tag,
+        "feed_error": feed_error,
         "binary_count": len(installed_bins),
         "probes": probes,
     }
@@ -1811,7 +1948,8 @@ def haus_status(
         t.add_row(name, "[green]HEALTHY[/]" if ok else "[dim]offline[/]")
     console.print(t)
     console.print(
-        f"[dim]Release: {info['release_tag'] or 'not installed'} (latest {info['latest_tag']}) · "
+        f"[dim]Release: {info['release_tag'] or 'not installed'} "
+        f"(latest {latest_tag or f'unknown: {feed_error}'}) · "
         f"{info['binary_count']} artifacts in {bin_dir}[/]"
     )
 

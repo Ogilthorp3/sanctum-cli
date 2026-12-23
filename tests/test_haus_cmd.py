@@ -304,7 +304,7 @@ def test_unified_update_includes_rust_suite_step(
         lambda *, dry_run=False: (called.append(f"rust:{dry_run}"), (True, "upgraded"))[1],
     )
 
-    res = runner.invoke(app, ["update", "--skip-self-test"])
+    res = runner.invoke(app, ["update", "--after-brew", "--skip-self-test"])
     assert res.exit_code == 0, res.output
     assert called == ["rust:False"]
 
@@ -387,7 +387,7 @@ def test_suite_update_leaves_an_operator_hub_alone_unless_forced(
     untouched()
 
     # The command a user types says so and replaces nothing.
-    res = runner.invoke(app, ["update", "--skip-self-test"])
+    res = runner.invoke(app, ["update", "--after-brew", "--skip-self-test"])
     assert res.exit_code == 0, res.output
     assert "operator hub" in res.output
     untouched()
@@ -568,7 +568,8 @@ def test_c03_rust_suite_fails_closed_on_bad_sha256_and_untrusted_url(
             bin_dir,
         )
 
-    # 3. Compromised latest.json (empty sha or untrusted host) falls back safely to pinned DEFAULT_*
+    # 3. Compromised latest.json (empty sha or untrusted host): a new install uses the pinned
+    #    DEFAULT_*, and an update stops with an error (tests/test_release_feed.py)
     bad_latest = httpx.MockTransport(
         lambda _r: httpx.Response(
             200,
@@ -579,7 +580,8 @@ def test_c03_rust_suite_fails_closed_on_bad_sha256_and_untrusted_url(
             },
         )
     )
-    rel = haus_cmd.fetch_latest_rust_release(transport=bad_latest)
+    rel, note = haus_cmd.rust_release_to_install(transport=bad_latest)
+    assert note is not None
     assert rel["rust_url"] == haus_cmd.DEFAULT_RUST_URL
     assert rel["rust_sha256"] == haus_cmd.DEFAULT_RUST_SHA256
 

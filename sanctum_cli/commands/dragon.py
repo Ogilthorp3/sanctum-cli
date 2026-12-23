@@ -19,6 +19,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -33,7 +34,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from sanctum_cli import hive_pulse, release_trust
+from sanctum_cli import brain, hive_pulse, model_pins, preflight, release_feed, release_trust
 from sanctum_cli.mesh.metrics import detect_ram_gb
 
 console = Console()
@@ -55,6 +56,7 @@ DEFAULT_MLX_LM_VERSION = "0.32.2"
 DEFAULT_DRAGON_PORT = 8787
 MODEL_27B = "Duckets/Arete-27B-MLX-4bit"
 MODEL_9B = "mlx-community/Qwen3.5-9B-4bit"
+MODEL_BYTES = {repo: model.size for repo, model in model_pins.MODELS.items()}
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
@@ -125,45 +127,58 @@ def resolve_tier(requested: str = "auto", *, ram_gb: int | None = None) -> tuple
 def fetch_latest_dragon_release(
     *, transport: httpx.BaseTransport | None = None
 ) -> dict[str, str]:
-    """Fetch latest Dragon release metadata from ``hive.sanctum.run/latest.json``."""
-    fallback = {
-        "dragon_tag": DEFAULT_DRAGON_TAG,
-        "dragon_adapter": DEFAULT_DRAGON_ADAPTER,
-        "dragon_url": DEFAULT_DRAGON_URL,
-        "dragon_sha256": DEFAULT_DRAGON_SHA256,
-        "mlx_lm_version": DEFAULT_MLX_LM_VERSION,
-    }
+    """The newest Dragon of the update feed (``hive.sanctum.run/latest.json``).
+
+    Raises :class:`release_feed.FeedError` when the feed does not name one that we can use.
+    """
     endpoint = hive_pulse._endpoint()
     extra_hosts: frozenset[str] = frozenset()
     if transport is not None:
         ep_parsed = urllib.parse.urlparse(endpoint)
         if ep_parsed.scheme == "https" and ep_parsed.hostname:
             extra_hosts = frozenset({ep_parsed.hostname.lower()})
+    data = release_feed.read(transport=transport)
+    tag = str(data.get("dragon_tag") or "").strip()
+    url = str(data.get("dragon_url") or "").strip()
+    sha = str(data.get("dragon_sha256") or "").strip()
+    if not (
+        tag.startswith("dragon-")
+        and release_feed.number(tag)
+        and _is_valid_sha256(sha)
+        and _is_allowed_release_url(url, extra_hosts=extra_hosts)
+    ):
+        msg = f"the update feed {endpoint}/latest.json names no Dragon that this program accepts"
+        raise release_feed.FeedError(msg)
+    return {
+        "dragon_tag": tag,
+        "dragon_adapter": str(data.get("dragon_adapter") or DEFAULT_DRAGON_ADAPTER).strip(),
+        "dragon_url": url,
+        "dragon_sha256": sha,
+        "mlx_lm_version": str(data.get("mlx_lm_version") or DEFAULT_MLX_LM_VERSION).strip(),
+    }
+
+
+def dragon_release_to_install(
+    *, transport: httpx.BaseTransport | None = None
+) -> tuple[dict[str, str], str | None]:
+    """The Dragon for a new install, and 1 sentence when it is not the one of the feed.
+
+    A new install may use the version that is built into this program. An update may not.
+    """
+    built_in = {
+        "dragon_tag": DEFAULT_DRAGON_TAG,
+        "dragon_adapter": DEFAULT_DRAGON_ADAPTER,
+        "dragon_url": DEFAULT_DRAGON_URL,
+        "dragon_sha256": DEFAULT_DRAGON_SHA256,
+        "mlx_lm_version": DEFAULT_MLX_LM_VERSION,
+    }
     try:
-        with httpx.Client(timeout=5.0, transport=transport) as client:
-            r = client.get(f"{endpoint}/latest.json")
-            if r.status_code == 200:
-                data = r.json()
-                if isinstance(data, dict) and data.get("dragon_tag") and data.get("dragon_url"):
-                    cand_url = str(data["dragon_url"]).strip()
-                    cand_sha = str(data.get("dragon_sha256") or "").strip()
-                    if _is_valid_sha256(cand_sha) and _is_allowed_release_url(
-                        cand_url, extra_hosts=extra_hosts
-                    ):
-                        return {
-                            "dragon_tag": str(data["dragon_tag"]).strip(),
-                            "dragon_adapter": str(
-                                data.get("dragon_adapter") or DEFAULT_DRAGON_ADAPTER
-                            ).strip(),
-                            "dragon_url": cand_url,
-                            "dragon_sha256": cand_sha,
-                            "mlx_lm_version": str(
-                                data.get("mlx_lm_version") or DEFAULT_MLX_LM_VERSION
-                            ).strip(),
-                        }
-    except Exception:
-        pass
-    return fallback
+        latest = fetch_latest_dragon_release(transport=transport)
+    except release_feed.FeedError as exc:
+        return built_in, f"Using the built-in Dragon {DEFAULT_DRAGON_TAG}, because {exc}."
+    if release_feed.is_newer(DEFAULT_DRAGON_TAG, latest["dragon_tag"]):
+        return built_in, None
+    return latest, None
 
 
 def _sha256_file(path: Path) -> str:
@@ -315,28 +330,35 @@ def update_dragon_if_needed(
     if not mf:
         return True, "not installed"
 
-    latest = fetch_latest_dragon_release(transport=transport)
     cur_tag = str(mf.get("release_tag") or "")
     cur_sha = str(mf.get("zip_sha256") or "")
     cur_mlx = str(mf.get("mlx_lm_version") or "")
+    is_rust_runtime = mf.get("runtime") == "sanctum-mlx-rust"
+    try:
+        latest = fetch_latest_dragon_release(transport=transport)
+    except release_feed.FeedError as exc:
+        return False, f"not updated, because {exc}. You still have {cur_tag or 'the old one'}."
+    new_tag = latest["dragon_tag"]
+    if release_feed.is_newer(cur_tag, new_tag):
+        return True, f"already up-to-date ({cur_tag}; the update feed still names {new_tag})"
     needs_bundle = (
-        cur_tag != latest["dragon_tag"]
-        or (bool(latest["dragon_sha256"]) and cur_sha.lower() != latest["dragon_sha256"].lower())
+        release_feed.is_newer(new_tag, cur_tag) or cur_sha.lower() != latest["dragon_sha256"].lower()
     )
-    needs_mlx = cur_mlx != latest["mlx_lm_version"]
+    # The Rust brain does not use mlx-lm.
+    needs_mlx = not is_rust_runtime and release_feed.is_newer(latest["mlx_lm_version"], cur_mlx)
 
     if not needs_bundle and not needs_mlx:
         return True, f"already up-to-date ({cur_tag} · mlx-lm {cur_mlx})"
+    new_mlx = latest["mlx_lm_version"] if needs_mlx else cur_mlx
 
     if dry_run:
         return (
             True,
-            f"would upgrade {cur_tag or '?'} -> {latest['dragon_tag']} "
-            f"(mlx-lm {cur_mlx or '?'} -> {latest['mlx_lm_version']})",
+            f"would upgrade {cur_tag or '?'} -> {new_tag} "
+            f"(mlx-lm {cur_mlx or '?'} -> {new_mlx or '?'})",
         )
 
     was_running = _dragon_health() is not None
-    is_rust_runtime = mf.get("runtime") == "sanctum-mlx-rust"
     try:
         target = dragon_dir()
         actual_sha = cur_sha
@@ -355,15 +377,15 @@ def update_dragon_if_needed(
                     if dst_ad.exists():
                         shutil.rmtree(dst_ad)
                     shutil.copytree(src_ad, dst_ad)
-        if needs_mlx and not is_rust_runtime:
-            _ensure_venv(target, latest["mlx_lm_version"])
+        if needs_mlx:
+            _ensure_venv(target, new_mlx)
 
         mf.update(
             {
-                "release_tag": latest["dragon_tag"],
+                "release_tag": new_tag,
                 "champion_id": latest["dragon_adapter"],
                 "zip_sha256": actual_sha,
-                "mlx_lm_version": latest["mlx_lm_version"],
+                "mlx_lm_version": new_mlx,
                 "updated_at": datetime.now(UTC).isoformat(),
             }
         )
@@ -375,15 +397,21 @@ def update_dragon_if_needed(
                 capture_output=True,
                 check=False,
             )
-            return True, f"upgraded {cur_tag} -> {latest['dragon_tag']} (Rust sanctum-mlx restarted)"
+            done = f"upgraded {cur_tag} -> {new_tag} (Rust sanctum-mlx restarted)"
+            console.print(f"  [dim]{brain.WAITING}[/]")
+            try:
+                answer = brain.wait_for_answer(timeout_s=brain.START_TIMEOUT_S)
+            except brain.BrainError as exc:
+                return False, f"{done}, but it does not answer: {exc}.\n{brain.NEXT_STEPS}"
+            return True, f"{done}, and it answered in {answer.seconds:.1f}s"
         if was_running:
             _stop_server_process()
             return (
                 True,
-                f"upgraded {cur_tag} -> {latest['dragon_tag']} "
+                f"upgraded {cur_tag} -> {new_tag} "
                 "(stopped old server; restart with `sanctum dragon start`)",
             )
-        return True, f"upgraded {cur_tag} -> {latest['dragon_tag']} (mlx-lm {latest['mlx_lm_version']})"
+        return True, f"upgraded {cur_tag} -> {new_tag} (mlx-lm {new_mlx})"
     except Exception as exc:
         return False, f"failed: {exc}"
 
@@ -412,8 +440,16 @@ def dragon_install(
 
     ram_gb = detect_ram_gb()
     chosen_tier, model_id = resolve_tier(tier, ram_gb=ram_gb)
-    if ram_gb and ram_gb < 16:
-        console.print(f"[red]This Mac has {ram_gb} GB RAM. Local models need at least 16 GB.[/]")
+    hf_home = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface")
+    hf_folder = hf_home / "hub" / f"models--{model_id.replace('/', '--')}"
+    problem = preflight.problem(
+        ram_gb=ram_gb,
+        download_bytes=preflight.still_to_download(MODEL_BYTES[model_id], hf_folder),
+        margin_bytes=preflight.MODEL_MARGIN_BYTES,
+        folder=hf_folder,
+    )
+    if problem:
+        console.print(f"[red]{problem}[/]")
         raise typer.Exit(code=1)
     if chosen_tier == "27b" and ram_gb and ram_gb < 30:
         console.print(
@@ -421,7 +457,9 @@ def dragon_install(
             "Use `--tier 9b` for 16 GB Macs."
         )
 
-    latest = fetch_latest_dragon_release()
+    latest, note = dragon_release_to_install()
+    if note:
+        console.print(f"[yellow]{note}[/]")
     target = dragon_dir()
 
     console.print(
@@ -497,8 +535,71 @@ def dragon_update(
         raise typer.Exit(code=1)
 
 
+def _is_rust_brain() -> bool:
+    """The normal install runs the model as a service. ``--runtime python`` has its own folder."""
+    from sanctum_cli.commands import haus_cmd
+
+    if load_manifest().get("runtime") == "sanctum-mlx-rust":
+        return True
+    has_python = (dragon_dir() / ".venv" / "bin" / "python").is_file()
+    return not has_python and haus_cmd.is_rust_suite_installed()
+
+
+def _point_to_the_service() -> None:
+    from sanctum_cli.commands import haus_cmd
+
+    console.print(
+        "The Rust brain is a service of this Mac: start it with [cyan]sanctum haus start[/] and "
+        "use its API at [cyan]https://127.0.0.1:4040/v1[/] with the certificate "
+        "[cyan]~/.sanctum/certs/ca.crt[/]."
+    )
+    raise typer.Exit(code=0 if haus_cmd.mlx_health() else 1)
+
+
+def _chat_with_the_rust_brain() -> None:
+    """Questions from the terminal, or from a pipe, 1 per line. The proxy sends the words back."""
+    from sanctum_cli.config import MlxLocalProvider as LocalConfig
+    from sanctum_cli.providers.base import ChatOpts, Message
+    from sanctum_cli.providers.mlx_local import MlxLocalProvider
+
+    dragon = MlxLocalProvider(LocalConfig())
+    said: list[Message] = []
+    if sys.stdin.isatty():
+        console.print("[dim]This is your local Dragon. An empty line ends the chat.[/]")
+    while True:
+        try:
+            question = input("you> " if sys.stdin.isatty() else "").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not question:
+            if sys.stdin.isatty():
+                break
+            continue
+        said.append(Message(role="user", content=question))
+        answer = ""
+        try:
+            # An odd number, so that the talk that it gets always begins with the user.
+            for chunk in dragon.chat(said[-41:], ChatOpts(stream=True)):
+                answer += chunk
+                sys.stdout.write(chunk)
+                sys.stdout.flush()
+        except KeyboardInterrupt:  # stops this answer, not the chat
+            answer = answer or "(stopped)"
+        except Exception as exc:
+            console.print(f"[red]The local brain did not answer:[/] {exc}\n{brain.NEXT_STEPS}")
+            raise typer.Exit(code=1) from exc
+        if not answer:
+            console.print(f"[red]The local brain gave an empty answer.[/]\n{brain.NEXT_STEPS}")
+            raise typer.Exit(code=1)
+        console.print()
+        said.append(Message(role="assistant", content=answer))
+
+
 @app.command("chat", help="Start an interactive local chat with your Sanctum Dragon.")
 def dragon_chat() -> None:
+    if _is_rust_brain():
+        _chat_with_the_rust_brain()
+        return
     mf = load_manifest()
     py = dragon_dir() / ".venv" / "bin" / "python"
     script = dragon_dir() / "chat.py"
@@ -515,6 +616,8 @@ def dragon_chat() -> None:
 def dragon_serve(
     port: Annotated[int, typer.Option("--port", help="Loopback port.")] = DEFAULT_DRAGON_PORT,
 ) -> None:
+    if _is_rust_brain():
+        _point_to_the_service()
     mf = load_manifest()
     py = dragon_dir() / ".venv" / "bin" / "python"
     script = dragon_dir() / "serve.py"
@@ -536,6 +639,8 @@ def dragon_start(
     if _dragon_health(port) is not None:
         console.print(f"[green]✓[/] Dragon server already healthy on http://127.0.0.1:{port}")
         return
+    if _is_rust_brain():
+        _point_to_the_service()
     mf = load_manifest()
     py = dragon_dir() / ".venv" / "bin" / "python"
     script = dragon_dir() / "serve.py"
@@ -595,10 +700,18 @@ def dragon_status(
     mf = load_manifest()
     health = _dragon_health(port)
     rust_mlx_up = haus_cmd.mlx_health()
-    latest = fetch_latest_dragon_release()
-    update_available = bool(mf) and (
-        mf.get("release_tag") != latest["dragon_tag"]
-        or (mf.get("runtime") != "sanctum-mlx-rust" and mf.get("mlx_lm_version") != latest["mlx_lm_version"])
+    latest: dict[str, str] = {}
+    feed_error: str | None = None
+    try:
+        latest = fetch_latest_dragon_release()
+    except release_feed.FeedError as exc:
+        feed_error = str(exc)
+    update_available = bool(mf and latest) and (
+        release_feed.is_newer(latest["dragon_tag"], str(mf.get("release_tag") or ""))
+        or (
+            mf.get("runtime") != "sanctum-mlx-rust"
+            and release_feed.is_newer(latest["mlx_lm_version"], str(mf.get("mlx_lm_version") or ""))
+        )
     )
     info = {
         "installed": bool(mf) or haus_cmd.is_rust_suite_installed(),
@@ -612,9 +725,10 @@ def dragon_status(
         "rust_mlx_running": rust_mlx_up,
         "server_running": (health is not None) or rust_mlx_up,
         "server_url": "https://127.0.0.1:4040/v1" if rust_mlx_up else f"http://127.0.0.1:{port}/v1",
-        "latest_tag": latest["dragon_tag"],
-        "latest_mlx_lm": latest["mlx_lm_version"],
-        "update_available": update_available,
+        "latest_tag": latest.get("dragon_tag"),
+        "latest_mlx_lm": latest.get("mlx_lm_version"),
+        "feed_error": feed_error,
+        "update_available": update_available if latest else None,
     }
     if json_output:
         print(json.dumps(info, indent=2))
@@ -634,11 +748,14 @@ def dragon_status(
     )
     if health is not None:
         t.add_row("python (:8787)", f"[green]running[/] (http://127.0.0.1:{port}/v1)")
-    t.add_row(
-        "latest",
-        f"{info['latest_tag']}"
-        + (" [yellow](update available — run `sanctum update`)[/]" if update_available else " [green](current)[/]"),
-    )
+    if feed_error:
+        t.add_row("latest", f"[yellow]unknown: {feed_error}[/]")
+    else:
+        t.add_row(
+            "latest",
+            f"{info['latest_tag']}"
+            + (" [yellow](update available: run `sanctum update`)[/]" if update_available else " [green](current)[/]"),
+        )
     console.print(t)
     with contextlib.suppress(Exception):
         hive_pulse.maybe_heartbeat("status")

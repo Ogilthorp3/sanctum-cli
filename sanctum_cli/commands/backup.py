@@ -27,8 +27,7 @@ console = Console()
 err = Console(stderr=True)
 
 DEFAULT_BACKUP_SCRIPT = Path("~/Backups/sanctum-backup.sh").expanduser()
-RESTIC_TIMEOUT_S = 30
-SNAPSHOTS_TIMEOUT_S = 15
+SNAPSHOTS_TIMEOUT_S = 30
 BACKUP_TIMEOUT_S = 60 * 60  # 1h cap on a recipe-driven backup
 ESTIMATE_TIMEOUT_S = 60
 R2_FREE_TIER_GB = 10
@@ -388,14 +387,18 @@ def _restic_snapshots(repo: _Repo, env: dict[str, str]) -> list[_Snap]:
     if not shutil.which("restic"):
         msg = "restic not installed"
         raise LocalError(msg, fix="brew install restic")
-    out = subprocess.run(
-        ["restic", "-r", repo.path, "snapshots", "--json", "--no-lock"],
-        capture_output=True,
-        text=True,
-        timeout=SNAPSHOTS_TIMEOUT_S,
-        check=False,
-        env=env,
-    )
+    try:
+        out = subprocess.run(
+            ["restic", "-r", repo.path, "snapshots", "--json", "--no-lock"],
+            capture_output=True,
+            text=True,
+            timeout=SNAPSHOTS_TIMEOUT_S,
+            check=False,
+            env=env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        msg = f"{repo.label} did not answer within {SNAPSHOTS_TIMEOUT_S} seconds"
+        raise LocalError(msg, fix="check your internet connection, then try again") from exc
     if out.returncode != 0:
         last = (out.stderr.strip().splitlines() or ["restic failed"])[-1]
         msg = f"restic snapshots failed for {repo.label}: {last}"
@@ -481,10 +484,10 @@ def backup_verify(
     for r in repos:
         console.print(f"[bold]{r.label}[/] {r.path}")
         env = _restic_env(cfg, r)  # per-repo cloud creds
+        # No time limit: it shows its progress, and restic itself stops when the store is gone.
         proc = subprocess.run(
             ["restic", "-r", r.path, "check", "--no-lock"],
             text=True,
-            timeout=RESTIC_TIMEOUT_S * 4,  # check is heavier
             check=False,
             env=env,
         )
@@ -519,10 +522,11 @@ def backup_restore(
     env = _restic_env(cfg, repos[0])
 
     target.mkdir(parents=True, exist_ok=True)
+    # No time limit. A family restore over a slow line takes more than half an hour, and a restore
+    # that is cut leaves a part of the files.
     proc = subprocess.run(
         ["restic", "-r", repo_path, "restore", snapshot, "--target", str(target)],
         text=True,
-        timeout=RESTIC_TIMEOUT_S * 60,  # restore can be slow
         check=False,
         env=env,
     )

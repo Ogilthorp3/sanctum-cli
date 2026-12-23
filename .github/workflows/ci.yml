@@ -34,8 +34,12 @@ jobs:
       - name: Install restic
         run: brew install restic
 
-      - name: Install package + dev deps
-        run: pip install -e '.[dev]'
+      # From the lock file, so that the tests run on the versions that users get.
+      - name: Install exactly the locked packages
+        run: |
+          python3 -m pip install --disable-pip-version-check --quiet "uv==0.14.0"
+          uv sync --locked --extra dev --python 3.12
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Lint (ruff)
         run: ruff check sanctum_cli tests
