@@ -26,30 +26,32 @@ The beta-safe command set runs on any Mac:
 | `sanctum config validate` | Schema-check `instance.yaml` with a precise pointer | ✅ |
 | `sanctum keychain` / `keys backup` | Inspect/rotate + export Keychain-only credentials | ✅ |
 | `sanctum module` / `logs` / `update` | Module manifests, log tail, unified one-command update (CLI + Dragon + Yoda/Signal) | ✅ |
-| `sanctum dragon install / chat / start / update` | Install, run, and update the local Apple Silicon Dragon (`dragon-3` on `Arete-27B` for 32 GB+, 9B tier on 16 GB) | ✅ |
+| `sanctum chat` | Ask the local brain a question. Needs `sanctum haus install` | ✅ |
+| `sanctum dragon install / chat / update` | Install, talk to, and update the local Apple Silicon Dragon (`dragon-3` on `Arete-27B` for 32 GB+, 9B tier on 16 GB). `sanctum haus start` starts it | ✅ |
 | `sanctum yoda setup / status / chat / update` | Guided Yoda on Signal (`signal-cli` + OpenClaw + `@openclaw/signal` + Dragon) | ✅ |
-| `sanctum haus install / status / seats` | Full 31-binary Apple Silicon Rust engine suite (`sanctum-mlx`, `proxyd`, `presidio`, `castellan`, Memory Vault) + `$0` flat-rate subscription seat proxies | ✅ |
+| `sanctum haus install / start / status / seats` | For Apple Silicon with macOS 27.3 or newer and 16 GB of memory or more: full 31-binary Rust engine suite (`sanctum-mlx`, `proxyd`, `presidio`, `castellan`, Memory Vault) + `$0` flat-rate subscription seat proxies | ✅ |
 | `sanctum ui` | Local zero-cloud web dashboard (`127.0.0.1:1119`): 12 Rust services, Castellan RAM gauge, `$0` seats, local Dragon/Council chat, Gold Sovereign Seal theme | ✅ |
 | `sanctum bug-report` | Secret- & PII-redacted diagnostic report copied to clipboard + pre-filled GitHub issue | ✅ |
 | `sanctum hive join / seal / leave / stats` | Opt-in zero-PII Hive counter + cryptographic Sovereign Seal (`Seed #1` & `Founding Circle #2–#10`) + local SVG crest | ✅ |
 | `sanctum hive swarm init / serve / submit / work / status / ledger / drill` | Collective Apple Silicon GPU/RAM Compute Grid: PQ `SLH-DSA+Ed25519` signed zero-RCE work packets, Byzantine 3-node quorum, DiLoCo federated LoRA aggregation, and BitTorrent-style reciprocal GPU-second credits | ✅ |
-| `sanctum hive tb5 status / bench / up / down / watch` | Thunderbolt 5 Apple Silicon Cluster Mode: pools heterogeneous Macs (e.g. 64 GB + 128 GB = 192 GB unified RAM) via `ds4` tandem (`DeepSeek-V4.1-Flash-1214`) or native Rust `sanctum-mlx` asymmetric pipeline / tensor sharding, zero-touch cable auto-dock (`watch` / `install-autodock`), and safe local MLX RAM park/unpark | ✅ |
+| `sanctum hive tb5 status / bench / up / down / auto` | Thunderbolt 5 Apple Silicon Cluster Mode: pools heterogeneous Macs (e.g. 64 GB + 128 GB = 192 GB unified RAM) via `ds4` tandem (`DeepSeek-V4.1-Flash-1214`) or native Rust `sanctum-mlx` asymmetric pipeline / tensor sharding, zero-touch cable auto-dock (`sanctum hive tb5 auto on`), and safe local MLX RAM park/unpark | ✅ |
 | `sanctum bench seats / run / self-test / judge / history / status` | Canonical Real-IQ & Daily-Ops LLM benchmark norm (`sanctum-iq-bench`, 20 deterministic + blind-judged tasks, `--quick` 6-task smoke, `.sha256` sidecars, trend log) | ✅ |
-| `sanctum pact status / arm / disarm / audit` | Lean 4 gated Ulysses Pacts CLI with reversible adapters (Firewalla Bridge MAC Slow Lane with self-MAC guard, Home Assistant Green discovery) | ✅ |
+| `sanctum pact templates / create / list / verify / fire / pause / revoke / kill / arm` | Lean 4 gated Ulysses Pacts CLI with reversible adapters (Firewalla Bridge MAC Slow Lane with self-MAC guard, Home Assistant Green discovery) | ✅ |
 | `sanctum safari open / status / ...` | Hive-aware multi-Mac Best-Screen Safari co-working over zsh-safe remote SSH | ✅ |
 | `sanctum crypto audit` | Live 4-scenario post-quantum & crypto-apocalypse audit (zero-RSA PKI, `X25519MLKEM768` TLS 1.3, hybrid vs classical tailnet handshake per peer, PQ SSH, FIPS 204/205 `ML-DSA` + `SLH-DSA`, S4 PSK & at-rest checks) | ✅ |
 | `sanctum linkedin export` | Zero-dependency 1st-degree LinkedIn connections -> styled `.xlsx` workbook (interactive local browser CDP or `--from-csv` `.zip`/`Connections.csv`) | ✅ |
 | `sanctum browser open / upload / status / audit / clean` | Door 1 isolated Portal Browser (`0` macOS TCC grants, `180` s idle auto-close, `*.ts.net` block, fail-closed public CSR `upload`, `0600` JSONL audit) | ✅ |
 | `sanctum hands status / arm / disarm / kill / audit / safari-off` | Door 2 Touch ID Accessibility broker client (`--host` exact-origin Safari lock, `safari-off` and `kill` 2am switches, `0600` JSONL audit) | ✅ |
-| `sanctum apple doctor / developer / asc / apns / certs / screen` | Apple Developer, App Store Connect API, APNs JWT check, zero-picker `certs renew` (`Apple Development` + `Developer ID Application`), and `SanctumScreen` setup | ✅ |
+| `sanctum apple doctor / devices / profiles / asc / apns / certs / screen-time` | Apple Developer, App Store Connect API, APNs JWT check, zero-picker `certs renew` (`Apple Development` + `Developer ID Application`), and `SanctumScreen` setup | ✅ |
 | `sanctum gtm lint / pulse / audit / campaign / stunt / welcome / brief / publish` | Go-To-Market Atelier: zero-dash/zero-slop copy linter, live Hive & Lean 4 telemetry verifier, docs funnel audit, 22s constitutional sabotage demo, X OAuth `publish`, and Founding Circle Boarding Passes | ✅ |
 | Sigstore release signing | Keyless OIDC cosign bundles + SLSA build provenance (`release.yml`) | ✅ |
 
 Some commands need a **full Sanctum haus** (the Mini + Firewalla + council) and
-are not part of the beta — `brainstorm`, `council`, `chat`, `code`, `bridge`,
+are not part of the beta — `brainstorm`, `council`, `code`, `bridge`,
 `proxy`, `agent`, `screen-time`, `devices`, `schedule`, `endocrine`. Running one
 without the haus prints a short banner and exits cleanly; it never half-runs. See
-[sanctum.run](https://sanctum.run) for the full setup.
+[sanctum.run](https://sanctum.run) for the full setup. `sanctum chat` shows the same
+banner until `sanctum haus install` is done.
 
 A satellite (`instance.role: satellite`) is not the hub: there `brainstorm`,
 `council`, `chat`, `code`, `endocrine` and `bridge` print the same banner, and a bare
@@ -87,7 +89,8 @@ Day to day:
 
 ```bash
 sanctum status                       # one-line health: backup age, disk, providers
-sanctum backup                       # run a backup
+sanctum backup run --recipe family   # run a backup (they do not run by themselves yet)
+sanctum keys backup ~/Desktop/k.enc  # copy the backup key, then keep the file elsewhere
 sanctum self-test                    # honest, tier-aware health check
 sanctum doctor --ship backup         # score a module against the six ship-bar gates
 sanctum link status                  # Wi-Fi link health + IDENTITY verdict (is this node quarantined?)
