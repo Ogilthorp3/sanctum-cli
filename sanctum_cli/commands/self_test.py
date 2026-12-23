@@ -838,7 +838,7 @@ def probe_service_user_wave1() -> ProbeResult:
     """
     from sanctum_cli import service_user as su
 
-    if _is_user_rust_hub() and not Path("/Library/LaunchDaemons/haus.sanctum.proxyd.plist").is_file():
+    if _is_user_rust_hub() and not (su.DAEMON_DIR / "haus.sanctum.proxyd.plist").is_file():
         return ProbeResult(
             True,
             not_applicable=True,

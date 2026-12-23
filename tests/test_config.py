@@ -34,7 +34,7 @@ def test_missing_file_raises_with_fix(tmp_path: Path) -> None:
         config.load(target)
     assert "not found" in ei.value.message
     assert ei.value.fix is not None
-    assert "instance:" in ei.value.fix
+    assert "sanctum onboard" in ei.value.fix
 
 
 def test_invalid_yaml_raises(tmp_path: Path) -> None:

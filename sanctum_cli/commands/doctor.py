@@ -477,20 +477,22 @@ def collect(cfg: config.Config) -> Report:
 
 
 def _print_service_user_wave1() -> None:
-    """Haus-tier: show whether wave-1 control plane runs as UserName=sanctum."""
-    try:
-        from sanctum_cli import service_user as su
-    except Exception:
+    """Haus-tier: show whether wave-1 control plane runs as UserName=sanctum.
+
+    The self-test decides. A normal install runs in the account of the user, and the separate
+    user is an extra there: no fault when it is missing.
+    """
+    from sanctum_cli.commands import self_test
+
+    if not haus_tier_present():
         return
-    if not su.haus_tier_present():
+    result = self_test.probe_service_user_wave1()
+    if result.not_applicable:
         return
-    report = su.check_wave1()
-    if not report.applicable:
-        return
-    status: Status = "OPERATIONAL" if report.ok else "FAILED"
+    status: Status = "OPERATIONAL" if result.passed else "FAILED"
     detail = (
         "proxyd/force-flow/memory-vault as sanctum"
-        if report.ok
+        if result.passed
         else "run: sanctum service-user install"
     )
     console.print(f"[bold]Service principal (wave-1)[/]  {_color(status)}  {detail}")

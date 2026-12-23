@@ -564,10 +564,7 @@ def load(path: Path | None = None) -> Config:
         msg = f"instance config not found: {target}"
         raise ConfigError(
             msg,
-            fix=(
-                f"create {target} with at minimum:\n"
-                "  instance:\n    name: My Sanctum\n    slug: my-sanctum\n"
-            ),
+            fix="`sanctum onboard` sets up this Mac (`sanctum init` makes only this file)",
         )
 
     raw = load_raw(target)

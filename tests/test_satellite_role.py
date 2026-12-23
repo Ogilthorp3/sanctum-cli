@@ -25,6 +25,7 @@ from sanctum_cli import config
 from sanctum_cli import service_user as su
 from sanctum_cli.cli import app
 from sanctum_cli.commands import (
+    haus_cmd,
     onboard,
     self_test,
     service_user_cmd,  # noqa: F401 — registers the subcommand
@@ -742,7 +743,26 @@ def test_doctor_on_a_satellite_never_expects_or_suggests_hub_daemons(tmp_path, m
     assert labels == ["haus.sanctum.vault-armor"]
 
 
-def test_doctor_on_a_declared_hub_expects_force_flow_and_wave1(tmp_path, monkeypatch) -> None:
+def test_doctor_after_a_normal_install_does_not_miss_the_separate_user(
+    tmp_path, monkeypatch
+) -> None:
+    """`sanctum haus install` runs everything in the account of the user. The separate user is an
+    extra, so its absence is no fault: the self-test said so, and doctor said FAILED."""
+    monkeypatch.setattr(su, "DAEMON_DIR", tmp_path / "no-daemons")
+    _instance(tmp_path, monkeypatch, HUB)
+    state = Path.home() / ".sanctum/state/rust-suite.json"
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text("{}", encoding="utf-8")
+    result = _doctor("--full")
+    assert result.exit_code == 0, result.output
+    out = result.stdout + (result.stderr or "")
+    assert "haus.sanctum.force-flow" in out
+    assert "Service principal" not in out
+    assert "service-user" not in out
+
+
+def test_doctor_on_an_operator_hub_expects_force_flow_and_wave1(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
     monkeypatch.setattr(su, "DAEMON_DIR", tmp_path / "no-daemons")
     _instance(tmp_path, monkeypatch, HUB)
     failing = su.Wave1Report(applicable=True, items=[su.CheckItem("sanctum user exists", False)])
