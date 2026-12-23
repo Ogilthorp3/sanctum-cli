@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import socket
 import subprocess
+import threading
 from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
 from typer.testing import CliRunner
 
+from sanctum_cli import hive_pulse, release_feed
 from sanctum_cli.cli import app
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.commands import haus_cmd
@@ -101,6 +104,22 @@ def test_an_update_says_that_the_feed_gave_no_usable_answer(
     assert "update feed" in message
     assert "dragon-3" in message
     assert no_download == []
+
+
+def test_a_feed_that_takes_the_question_and_says_nothing_is_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(release_feed, "TIMEOUT_S", 0.2)
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        monkeypatch.setenv(hive_pulse.ENV_HIVE_URL, f"http://127.0.0.1:{server.getsockname()[1]}")
+        # Without a time limit in the program, this ends the wait with another error.
+        stop = threading.Timer(3, server.close)
+        stop.start()
+        try:
+            with pytest.raises(release_feed.FeedError, match="timed out"):
+                release_feed.read()
+        finally:
+            stop.cancel()
 
 
 def test_no_answer_never_puts_an_older_suite_back(no_download: list[str]) -> None:

@@ -15,6 +15,7 @@ from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.commands import haus_cmd
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 REPO, REVISION = "somebody/small-model", "c" * 40
@@ -25,7 +26,7 @@ class Site:
     """Hugging Face, with files that a test can change."""
 
     def __init__(self) -> None:
-        self.files = dict(CONTENT)
+        self.files: dict[str, bytes | Iterator[bytes]] = dict(CONTENT)
         self.paths: list[str] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -116,6 +117,21 @@ def test_a_different_download_is_thrown_away(site: Site, tmp_path: Path, change:
     with pytest.raises(haus_cmd.ModelFileError, match=r"model\.safetensors is not the file"):
         _fetch(site, tmp_path / "model")
     assert [p.name for p in (tmp_path / "model").iterdir()] == ["config.json"]
+
+
+def test_a_download_that_does_not_end_is_stopped(site: Site, tmp_path: Path) -> None:
+    """The size is known, so a server that goes on for ever cannot fill the disk."""
+    sent = []
+
+    def too_much() -> Iterator[bytes]:
+        for number in range(20):  # it does end, so that this test cannot hang
+            sent.append(number)
+            yield b"x" * 1024 * 1024
+
+    site.files["model.safetensors"] = too_much()
+    with pytest.raises(haus_cmd.ModelFileError, match=r"model\.safetensors is not the file"):
+        _fetch(site, tmp_path / "model")
+    assert len(sent) < 10
 
 
 @pytest.mark.parametrize(("tampered", "exit_code"), [(True, 1), (False, 0)])
