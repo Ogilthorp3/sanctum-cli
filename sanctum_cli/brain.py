@@ -22,6 +22,7 @@ QUESTION = "Answer with 1 word: are you ready?"
 # The first start reads up to 16 GB from the disk and compiles the GPU code.
 START_TIMEOUT_S = 300.0
 SELF_TEST_TIMEOUT_S = 60.0
+WAITING = "Asking the local brain 1 question. Its first answer can take some minutes…"
 NEXT_STEPS = (
     "What to do next:\n"
     "  1. Read the end of its log:  [cyan]tail -50 ~/.sanctum/logs/sanctum-mlx.log[/]\n"

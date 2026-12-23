@@ -1560,6 +1560,7 @@ def update_rust_suite_if_needed(
     done = f"upgraded {cur_tag} -> {new_tag} ({len(binaries)} binaries)"
     if not has_local_model(st):
         return True, done
+    console.print(f"  [dim]{brain.WAITING}[/]")
     try:
         answer = brain.wait_for_answer(timeout_s=brain.START_TIMEOUT_S)
     except brain.BrainError as exc:

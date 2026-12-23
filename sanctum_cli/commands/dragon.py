@@ -398,6 +398,7 @@ def update_dragon_if_needed(
                 check=False,
             )
             done = f"upgraded {cur_tag} -> {new_tag} (Rust sanctum-mlx restarted)"
+            console.print(f"  [dim]{brain.WAITING}[/]")
             try:
                 answer = brain.wait_for_answer(timeout_s=brain.START_TIMEOUT_S)
             except brain.BrainError as exc:

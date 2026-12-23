@@ -12,6 +12,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
+from sanctum_cli import brain
 from sanctum_cli.cli import app
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.commands import haus_cmd
@@ -271,3 +272,40 @@ def test_a_dragon_update_asks_the_brain(
     dragon_cmd.save_manifest(old)
     proxy.replies = [(200, WORDS)]
     assert dragon_cmd.update_dragon_if_needed(transport=feed)[0]
+
+
+@pytest.mark.parametrize("part", ["suite", "dragon"])
+def test_an_update_says_that_the_first_answer_can_take_minutes(
+    part: str,
+    feed: httpx.MockTransport,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """It waits up to 5 minutes, and a program that says nothing looks broken."""
+    on_screen: list[str] = []
+
+    def wait(**_k: Any) -> brain.Answer:
+        on_screen.append(capsys.readouterr().out)
+        return brain.Answer(text="ready", seconds=170.0)
+
+    monkeypatch.setattr(brain, "wait_for_answer", wait)
+    monkeypatch.setattr(dragon_cmd, "_download_and_verify_bundle", lambda *_a, **_k: "b" * 64)
+    monkeypatch.setattr(
+        haus_cmd, "download_and_install_rust_suite", lambda *_a, **_k: ("a" * 64, ["sanctum-mlx"])
+    )
+    (tmp_path / "model").mkdir()
+    (tmp_path / "model" / "model.safetensors").touch()
+    haus_cmd.save_rust_state(
+        {"release_tag": "rust-v1.0.0", "tar_sha256": "old", "model_dir": str(tmp_path / "model")}
+    )
+    dragon_cmd.save_manifest(
+        {"release_tag": "dragon-3", "zip_sha256": "old", "runtime": "sanctum-mlx-rust"}
+    )
+    if part == "suite":
+        ok, message = haus_cmd.update_rust_suite_if_needed(transport=feed)
+    else:
+        ok, message = dragon_cmd.update_dragon_if_needed(transport=feed)
+    assert ok, message
+    assert len(on_screen) == 1
+    assert "can take some minutes" in on_screen[0]
