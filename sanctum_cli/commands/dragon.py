@@ -33,7 +33,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from sanctum_cli import hive_pulse
+from sanctum_cli import hive_pulse, release_trust
 from sanctum_cli.mesh.metrics import detect_ram_gb
 
 console = Console()
@@ -56,15 +56,6 @@ DEFAULT_DRAGON_PORT = 8787
 MODEL_27B = "Duckets/Arete-27B-MLX-4bit"
 MODEL_9B = "mlx-community/Qwen3.5-9B-4bit"
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-ALLOWED_RELEASE_HOSTS: frozenset[str] = frozenset(
-    {
-        "sanctum.run",
-        "hive.sanctum.run",
-        "github.com",
-        "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com",
-    }
-)
 
 
 def _is_valid_sha256(digest: str | None) -> bool:
@@ -76,16 +67,12 @@ def _is_allowed_release_url(
     *,
     extra_hosts: frozenset[str] = frozenset(),
     allow_custom_transport: bool = False,
+    redirected: bool = False,
 ) -> bool:
-    parsed = urllib.parse.urlparse(url.strip())
-    if parsed.scheme != "https" or parsed.username or parsed.password:
-        return False
-    host = (parsed.hostname or "").lower()
-    if not host:
-        return False
-    if allow_custom_transport:
-        return True
-    return host in (ALLOWED_RELEASE_HOSTS | extra_hosts)
+    if allow_custom_transport:  # tests with their own transport
+        parsed = urllib.parse.urlparse(url.strip())
+        return bool(parsed.scheme == "https" and parsed.hostname and not parsed.username)
+    return release_trust.is_release_url(url, redirected=redirected, extra_hosts=extra_hosts)
 
 
 def dragon_dir() -> Path:
@@ -223,7 +210,9 @@ def _download_and_verify_bundle(
             httpx.Client(timeout=300.0, follow_redirects=True, transport=transport) as client,
             client.stream("GET", url) as resp,
         ):
-            if transport is None and not _is_allowed_release_url(str(resp.url)):
+            if transport is None and not _is_allowed_release_url(
+                str(resp.url), redirected=True
+            ):
                 msg = f"refusing redirect to untrusted Dragon release host: {resp.url}"
                 raise ValueError(msg)
             resp.raise_for_status()

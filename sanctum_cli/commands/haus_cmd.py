@@ -52,7 +52,7 @@ from rich.progress import (
 )
 from rich.table import Table
 
-from sanctum_cli import config, hive_pulse
+from sanctum_cli import config, hive_pulse, release_trust
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.mesh.metrics import detect_chip, detect_ram_gb
 
@@ -71,15 +71,6 @@ DEFAULT_RUST_URL = (
 )
 DEFAULT_RUST_SHA256 = "77473652f74686281cf052b9110a226da72594f397a30140911fc3182bc9a299"
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-ALLOWED_RELEASE_HOSTS: frozenset[str] = frozenset(
-    {
-        "sanctum.run",
-        "hive.sanctum.run",
-        "github.com",
-        "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com",
-    }
-)
 
 
 def _is_valid_sha256(digest: str | None) -> bool:
@@ -91,16 +82,12 @@ def _is_allowed_release_url(
     *,
     extra_hosts: frozenset[str] = frozenset(),
     allow_custom_transport: bool = False,
+    redirected: bool = False,
 ) -> bool:
-    parsed = urllib.parse.urlparse(url.strip())
-    if parsed.scheme != "https" or parsed.username or parsed.password:
-        return False
-    host = (parsed.hostname or "").lower()
-    if not host:
-        return False
-    if allow_custom_transport:
-        return True
-    return host in (ALLOWED_RELEASE_HOSTS | extra_hosts)
+    if allow_custom_transport:  # tests with their own transport
+        parsed = urllib.parse.urlparse(url.strip())
+        return bool(parsed.scheme == "https" and parsed.hostname and not parsed.username)
+    return release_trust.is_release_url(url, redirected=redirected, extra_hosts=extra_hosts)
 
 CATHEDRAL_PREWARM_TXT = (
     "<|im_start|>system\n"
@@ -292,7 +279,7 @@ def download_and_install_rust_suite(
     *,
     transport: httpx.BaseTransport | None = None,
 ) -> tuple[str, list[str]]:
-    """Download, SHA-256 verify, and atomically install the Rust suite into ``bin_dir``."""
+    """Download, verify (SHA-256 and Apple signature) and atomically install the Rust suite."""
     clean_sha = (expected_sha256 or "").strip()
     if not _is_valid_sha256(clean_sha):
         msg = "expected_sha256 must be a valid 64-character hex SHA-256 digest"
@@ -306,7 +293,9 @@ def download_and_install_rust_suite(
             httpx.Client(timeout=600.0, follow_redirects=True, transport=transport) as client,
             client.stream("GET", url) as resp,
         ):
-            if transport is None and not _is_allowed_release_url(str(resp.url)):
+            if transport is None and not _is_allowed_release_url(
+                str(resp.url), redirected=True
+            ):
                 msg = f"refusing redirect to untrusted Rust suite release host: {resp.url}"
                 raise ValueError(msg)
             resp.raise_for_status()
@@ -325,6 +314,10 @@ def download_and_install_rust_suite(
             )
             raise ValueError(msg)
 
+        if transport is None:
+            # The hash comes from the same feed as the address. The signature does not.
+            staged = Path(td) / "staged"
+            release_trust.require_signed_suite(staged, _safe_extract_tar_gz(tar_path, staged))
         binaries = _safe_extract_tar_gz(tar_path, bin_dir)
         return actual_sha, binaries
 

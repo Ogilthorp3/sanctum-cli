@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **`sanctum update` and `sanctum haus install` check who made the Rust suite.** Every program must
+  carry the signature of our Apple Developer team before it is installed. Release addresses must
+  point to a release file of our own GitHub repositories.
+
 ## [1.0.22] - 2026-12-21
 
 ### Added
