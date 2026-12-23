@@ -257,6 +257,35 @@ def test_probe_node_identity_cli_only_allows_homebrew_or_na(monkeypatch):
     assert na_res.not_applicable is True
 
 
+def test_node_is_optional_after_the_public_install(monkeypatch):
+    from pathlib import Path
+
+    from sanctum_cli.commands import haus_cmd
+    from sanctum_cli.commands import yoda as yoda_cmd
+
+    there = {"rust-suite.json"}
+    monkeypatch.setattr(st, "_haus_tier_installed", lambda: True)
+    monkeypatch.setattr(Path, "is_file", lambda self: self.name in there)
+    monkeypatch.setattr(st.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(st, "_codesign_check", lambda _p: (False, True, "Signature=adhoc"))
+
+    res = st.probe_node_identity()
+    assert res.passed is True, res.detail
+    assert res.not_applicable is True
+
+    # Yoda on Signal runs on Node, and its setup installs the Homebrew build.
+    monkeypatch.setattr(yoda_cmd, "is_yoda_signal_installed", lambda: True)
+    res = st.probe_node_identity()
+    assert res.passed is False
+    assert "brew install node" in res.detail
+    there.add("node")
+    assert st.probe_node_identity().passed is True
+
+    # The operator's own hub stays strict, also when it has a state file of the suite.
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
+    assert st.probe_node_identity().passed is False
+
+
 def test_probe_r2d2_heartbeat_attaches_ipc_bearer_token(monkeypatch, tmp_path):
     """chitti enforces control-plane IPC Bearer auth; probe_r2d2_heartbeat sends it."""
     secrets_dir = tmp_path / ".sanctum" / "secrets"

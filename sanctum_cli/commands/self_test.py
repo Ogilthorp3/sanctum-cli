@@ -204,21 +204,35 @@ def _codesign_check(node_path: Path) -> tuple[bool, bool, str]:
     return False, out.returncode == 0, signing
 
 
+def _needs_foundation_node() -> bool:
+    """The operator's own hub runs services on the signed Node.js Foundation build.
+
+    Nothing that ``sanctum haus install`` sets up uses Node. Only Yoda on Signal does, and
+    its setup installs the Homebrew build.
+    """
+    from sanctum_cli.commands import haus_cmd
+
+    return _haus_tier_installed() and (not _is_user_rust_hub() or haus_cmd.is_operator_haus())
+
+
 def probe_node_identity() -> ProbeResult:
-    """Verify node binary identity (strict HX7739G8FX on haus; Homebrew/PATH or n/a on CLI)."""
+    """Node is signed: by the Foundation on the operator's hub, by anybody elsewhere, or n/a."""
+    from sanctum_cli.commands import yoda as yoda_cmd
+
+    strict = _needs_foundation_node()
     haus_node = Path("/usr/local/bin/node")
     if haus_node.is_file():
         is_foundation, codesign_ok, detail = _codesign_check(haus_node)
         if is_foundation:
             return ProbeResult(True, "Node.js Foundation HX7739G8FX")
-        if _haus_tier_installed():
+        if strict:
             if not codesign_ok and detail.startswith("codesign failed:"):
                 return ProbeResult(False, detail)
             return ProbeResult(
                 False, "node is at /usr/local/bin but not signed by Node.js Foundation"
             )
 
-    if _haus_tier_installed():
+    if strict:
         return ProbeResult(False, "/usr/local/bin/node missing — see install runbook")
 
     candidates: list[Path] = []
@@ -244,10 +258,10 @@ def probe_node_identity() -> ProbeResult:
             detail if detail.startswith("codesign failed:") else f"codesign failed for {candidate}",
         )
 
+    if yoda_cmd.is_yoda_signal_installed():
+        return ProbeResult(False, "Yoda on Signal needs Node: run `brew install node`")
     return ProbeResult(
-        True,
-        not_applicable=True,
-        reason="CLI-only install: node not installed (optional outside haus)",
+        True, not_applicable=True, reason="Node is not installed, and only Yoda on Signal needs it"
     )
 
 
