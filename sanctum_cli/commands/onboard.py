@@ -42,7 +42,7 @@ from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.text import Text
 
-from sanctum_cli import config, recipes
+from sanctum_cli import config, keychain, recipes
 from sanctum_cli.backends import b2, gdrive, r2
 from sanctum_cli.commands import backup as backup_cmd
 from sanctum_cli.commands import backup_schedule, haus_cmd, keys_backup
@@ -50,9 +50,11 @@ from sanctum_cli.commands import net as net_cmd
 from sanctum_cli.devices.base import NetContext as _NetContext
 from sanctum_cli.errors import ConfigError, LocalError, SanctumError, UserError
 from sanctum_cli.gear.scan import build_default_scan, discover_haus
+from sanctum_cli.keychain import KeychainEntryMissingError
 from sanctum_cli.net import heal, link, system
 from sanctum_cli.onboard_experience import chapter_banner, green_check, recap_card
 from sanctum_cli.providers.base import HealthSnapshot
+from sanctum_cli.restic import restic_env_for_repo
 
 if TYPE_CHECKING:
     from sanctum_cli.devices.base import DeviceProvider, NetContext
@@ -78,11 +80,13 @@ class CanaryOutcome(enum.Enum):
     * ``FAILED`` — the canary RAN and the restore did NOT round-trip (restic restore
       errored, or the restored bytes differ from live): a real backup-integrity
       problem the operator must see, never papered over with a green check.
+    * ``NO_BACKUP`` — the setup went on without a backup: no cloud account yet, or no keys.
     """
 
     VERIFIED = "verified"
     SKIPPED = "skipped"
     FAILED = "failed"
+    NO_BACKUP = "no backup"
 
 
 def _canary_recap_status(outcome: CanaryOutcome) -> str:
@@ -97,6 +101,7 @@ def _canary_recap_status(outcome: CanaryOutcome) -> str:
         CanaryOutcome.VERIFIED: "backup + canary ✓",
         CanaryOutcome.SKIPPED: "backup ✓ · canary skipped",
         CanaryOutcome.FAILED: "FAILED — needs attention",
+        CanaryOutcome.NO_BACKUP: "no backup yet",
     }[outcome]
 
 
@@ -366,7 +371,8 @@ def _run_data_chapter(
     confirms (``proceed?`` / ``run the real backup now?``) still ``Exit(0)`` on a
     decline — the tool chapters above have already completed, so a user who stops
     here keeps their configured AI/network gear (forgiving, tools-before-data).
-    ``--yes`` skips both confirms.
+    ``--yes`` skips both confirms. Without a cloud account, or without the keys of the store,
+    there is no backup, and the other chapters still come.
     """
     # Pre-flight estimate.
     console.print("\n  [bold]Pre-flight estimate[/]")
@@ -377,34 +383,34 @@ def _run_data_chapter(
         raise typer.Exit(code=0)
 
     # Cloud setup if needed.
-    cb = cfg.cli.cloud_backup
-    needs_setup = (
-        cb is None
-        or (rcp.target == "primary" and cb.primary is None)
-        or (rcp.target == "secondary" and cb.secondary is None)
-    )
-    if needs_setup:
-        console.print(f"\n  [bold]Cloud setup ({backend})[/]")
-        try:
+    store = _store(cfg, rcp)
+    try:
+        if store is None:
+            console.print(f"\n  [bold]Cloud setup ({backend})[/]")
             _dispatch_cloud_setup(backend, no_open=no_open)
-        except UserError as exc:
-            # Backups need `restic`; a fresh Mac often lacks it. Skip the whole chapter
-            # gracefully instead of hard-crashing mid-onboard — the beta user reaches the
-            # finish line, then adds backups later via `sanctum cloud setup`. (Only the
-            # missing-restic case is swallowed; every other setup error still surfaces.)
-            if "restic" in str(exc).lower():
-                console.print(
-                    "\n  [yellow]restic not installed — skipping the backup chapter.[/]"
-                    "\n  [dim]Install it later (brew install restic), then run "
-                    "`sanctum cloud setup` to enable backups.[/]"
-                )
-                return CanaryOutcome.SKIPPED
-            raise
-        key_copy.append(keys_backup.offer_a_copy(yes=yes))
-    else:
-        console.print(
-            f"\n  [bold]Cloud target already configured ({rcp.target})[/] — skipping setup."
-        )
+            key_copy.append(keys_backup.offer_a_copy(yes=yes))
+        else:
+            console.print(
+                f"\n  [bold]Cloud target already configured ({rcp.target})[/] — skipping setup."
+            )
+            if _keys_are_gone(store) and not _new_keys(store, no_open=no_open, yes=yes):
+                return CanaryOutcome.NO_BACKUP
+    except b2.NoAccountYetError:
+        console.print("\n  [yellow]No backup yet.[/] The setup goes on without it.")
+        return CanaryOutcome.NO_BACKUP
+    except UserError as exc:
+        # Backups need `restic`; a fresh Mac often lacks it. Skip the whole chapter
+        # gracefully instead of hard-crashing mid-onboard — the beta user reaches the
+        # finish line, then adds backups later via `sanctum cloud setup`. (Only the
+        # missing-restic case is swallowed; every other setup error still surfaces.)
+        if exc.message == "restic not installed":
+            console.print(
+                "\n  [yellow]restic not installed — skipping the backup chapter.[/]"
+                "\n  [dim]Install it later (brew install restic), then run "
+                "`sanctum cloud setup` to enable backups.[/]"
+            )
+            return CanaryOutcome.NO_BACKUP
+        raise
 
     # Dry-run for transparency.
     console.print("\n  [bold]Dry-run (no bytes written)[/]")
@@ -427,6 +433,59 @@ def _run_data_chapter(
     if outcome is not CanaryOutcome.FAILED:
         _offer_daily_backup(recipe=recipe, yes=yes)
     return outcome
+
+
+def _store(cfg: config.Config, rcp: config.Recipe) -> config.CloudBackupRepo | None:
+    """The place for the backups of this recipe. None before the cloud setup."""
+    return getattr(cfg.cli.cloud_backup, rcp.target, None)
+
+
+def _keys_are_gone(store: config.CloudBackupRepo) -> bool:
+    """`sanctum uninstall` takes the keys away and leaves the settings."""
+    try:
+        restic_env_for_repo(store)
+    except KeychainEntryMissingError:
+        return True
+    except LocalError:  # a locked Keychain, for example: the backup says that itself
+        return False
+    return False
+
+
+def _new_keys(store: config.CloudBackupRepo, *, no_open: bool, yes: bool) -> bool:
+    """Ask for new keys of a store that is in the settings. True when they are in the Keychain."""
+    console.print(
+        "\n  Your backup store is in the settings, but its keys are not on this Mac any more."
+    )
+    if yes:
+        return False
+    b2.stop_for_the_key_file()
+    if not keychain.exists(store.keychain.account, store.keychain.service):
+        console.print(
+            "  Nobody can open the store without its own key. For a new store, remove the part\n"
+            "  [cyan]cloud_backup:[/] from ~/.sanctum/instance.yaml, and run "
+            "[cyan]sanctum onboard[/] again."
+        )
+        return False
+    if store.repo.startswith("b2:"):
+        b2.renew_key(store.repo, auto_open=not no_open)
+    elif ".r2.cloudflarestorage.com" in store.repo:
+        r2.renew_token(store.repo, auto_open=not no_open)
+    else:
+        return False
+    console.print("  [green]✓[/] the new keys are in your Keychain")
+    return True
+
+
+def _no_backup_yet(*, has_store: bool) -> str:
+    """What the last screen says when the setup went on without a backup."""
+    if has_store:
+        return (
+            "No backup yet, because the keys of your backup store are not on this Mac. Bring them "
+            "back with [cyan]sanctum keys restore FILE[/], or run [cyan]sanctum onboard[/] again."
+        )
+    if not shutil.which("restic"):
+        return "No backup yet. Run [cyan]brew install restic[/], then [cyan]sanctum onboard[/] again."
+    return "No backup yet. Run [cyan]sanctum onboard[/] again when you have an account."
 
 
 def _offer_daily_backup(*, recipe: str, yes: bool) -> None:
@@ -569,7 +628,7 @@ def onboard_command(
                 ("Backup canary FAILED — your restore did not round-trip", "red"),
             )
         )
-    else:  # SKIPPED
+    elif canary is CanaryOutcome.SKIPPED:
         console.print("  [dim]Backup canary skipped — nothing to round-trip[/]")
     recap_rows.append((title, _canary_recap_status(canary)))
     if canary is not CanaryOutcome.FAILED and not haus_cmd.is_operator_haus():
@@ -635,6 +694,8 @@ def onboard_command(
             "It just ran its first backup and verified the restore by round-"
             "tripping a known file through your cloud bucket. " + _tail
         )
+    elif canary is CanaryOutcome.NO_BACKUP:
+        _intro = _no_backup_yet(has_store=_store(cfg, rcp) is not None) + "\n"
     else:
         _intro = _tail
     body = Group(

@@ -85,6 +85,13 @@ class _SetupResult:
     keychain_account: str
 
 
+NO_ACCOUNT_YET = "  No account yet? Type [cyan]later[/]."
+
+
+class NoAccountYetError(UserError):
+    """The user has nothing to paste. The first setup goes on without a backup."""
+
+
 # ─── Pre-flight ─────────────────────────────────────────────────────
 
 
@@ -341,14 +348,19 @@ def _store_to_use_again(
         f"\n  Your account has a store from Sanctum: [cyan]{', '.join(old)}[/].\n"
         "  Its key is not on this Mac, and nobody can open the store without the key."
     )
+    stop_for_the_key_file()
+    console.print("  Then Sanctum makes a new store. The old one stays in your account.")
+    return None
+
+
+def stop_for_the_key_file() -> None:
+    """The keys of a store are gone. The key file is the best way back, so end here for it."""
     if Confirm.ask("  Do you have the file from `sanctum keys backup`?", default=False):
         console.print(
-            "  This command brings the key and the store back:\n"
+            "  This command brings the keys and the store back:\n"
             "    [cyan]sanctum keys restore FILE[/]"
         )
         raise typer.Exit(code=0)
-    console.print("  Then Sanctum makes a new store. The old one stays in your account.")
-    return None
 
 
 # ─── Persistence ────────────────────────────────────────────────────
@@ -379,6 +391,52 @@ def _persist_to_instance_yaml(
 # ─── Wizard ─────────────────────────────────────────────────────────
 
 
+def _ask_for_the_key(*, auto_open: bool) -> tuple[str, str]:
+    """The user makes a key at Backblaze and pastes it here."""
+    app_keys_url = "https://secure.backblaze.com/app_keys.htm"
+    console.print(
+        f"\n[bold]Step 1.[/] Open the B2 application-keys page and either "
+        f"create a new key (recommended: 'Allow access to all buckets, "
+        f"capabilities: Read+Write+Delete+List') or reuse an existing one.\n"
+        f"[dim]{app_keys_url}[/]"
+    )
+    if auto_open:
+        webbrowser.open(app_keys_url)
+    console.print(NO_ACCOUNT_YET)
+    key_id = _prompt_validated(
+        "keyID (25 hex chars)",
+        validator=lambda v: bool(B2_KEY_ID_RE.match(v.strip())),
+        hint="expected 25 hex characters",
+    )
+    app_key = _prompt_validated(
+        "applicationKey (starts with K0../K00.. then ~50 chars)",
+        validator=lambda v: bool(B2_APP_KEY_RE.match(v.strip())),
+        hint="expected pattern Kxxx<base64-ish chars>",
+        password=True,
+    )
+    return key_id, app_key
+
+
+def _keep_the_key(key_id: str, app_key: str, *, replace: bool = True) -> None:
+    _ensure_keychain_entry(KEYCHAIN_SERVICE_KEY_ID, KEYCHAIN_ACCOUNT, key_id, replace=replace)
+    _ensure_keychain_entry(KEYCHAIN_SERVICE_APP_KEY, KEYCHAIN_ACCOUNT, app_key, replace=replace)
+
+
+def renew_key(repo: str, *, auto_open: bool = True) -> None:
+    """The store is in the settings, but its B2 key is not in the Keychain: take a new one."""
+    key_id, app_key = _ask_for_the_key(auto_open=auto_open)
+    auth = _b2_authorize(key_id, app_key)
+    check_the_store_is_there(repo, _b2_list_buckets(auth, key_id, app_key))
+    _keep_the_key(key_id, app_key)
+
+
+def check_the_store_is_there(repo: str, buckets: list[str]) -> None:
+    """A key of another account is a good key too, but it does not reach this store."""
+    if not any(repo.endswith((f":{name}", f"/{name}")) for name in buckets):
+        msg = f"the account of this key does not have your store {repo}"
+        raise UserError(msg, fix="make a key in the account that has it, then run `sanctum onboard`")
+
+
 def run_wizard(
     *,
     auto_open: bool = True,
@@ -402,29 +460,8 @@ def run_wizard(
         )
     )
 
-    # 1. Open the B2 console so the operator can create / find a key
-    app_keys_url = "https://secure.backblaze.com/app_keys.htm"
-    console.print(
-        f"\n[bold]Step 1.[/] Open the B2 application-keys page and either "
-        f"create a new key (recommended: 'Allow access to all buckets, "
-        f"capabilities: Read+Write+Delete+List') or reuse an existing one.\n"
-        f"[dim]{app_keys_url}[/]"
-    )
-    if auto_open:
-        webbrowser.open(app_keys_url)
-
-    # 2. Paste credentials
-    key_id = _prompt_validated(
-        "keyID (25 hex chars)",
-        validator=lambda v: bool(B2_KEY_ID_RE.match(v.strip())),
-        hint="expected 25 hex characters",
-    )
-    app_key = _prompt_validated(
-        "applicationKey (starts with K0../K00.. then ~50 chars)",
-        validator=lambda v: bool(B2_APP_KEY_RE.match(v.strip())),
-        hint="expected pattern Kxxx<base64-ish chars>",
-        password=True,
-    )
+    # 1 and 2. The operator creates / finds a key in the B2 console, and pastes it
+    key_id, app_key = _ask_for_the_key(auto_open=auto_open)
 
     # 3. Auth probe
     console.print("\n[bold]Step 2.[/] Probing B2 with the supplied key …")
@@ -446,12 +483,7 @@ def run_wizard(
     replace = Confirm.ask(
         "  overwrite existing entries if present?", default=True
     )
-    _ensure_keychain_entry(
-        KEYCHAIN_SERVICE_KEY_ID, KEYCHAIN_ACCOUNT, key_id, replace=replace
-    )
-    _ensure_keychain_entry(
-        KEYCHAIN_SERVICE_APP_KEY, KEYCHAIN_ACCOUNT, app_key, replace=replace
-    )
+    _keep_the_key(key_id, app_key, replace=replace)
     if not keychain.exists(KEYCHAIN_ACCOUNT_RESTIC, KEYCHAIN_SERVICE_RESTIC):
         _ensure_keychain_entry(
             KEYCHAIN_SERVICE_RESTIC, KEYCHAIN_ACCOUNT_RESTIC, passphrase, replace=False
@@ -524,10 +556,14 @@ def _prompt_validated(
     password: bool = False,
     max_attempts: int = 3,
 ) -> str:
+    again = "run `sanctum cloud setup` again when you have an account"
     for attempt in range(1, max_attempts + 1):
         value = Prompt.ask(f"  {label}", password=password).strip()
+        if value.lower() == "later":
+            msg = "no backup yet"
+            raise NoAccountYetError(msg, fix=again)
         if validator(value):
             return value
         console.print(f"  [red]invalid format[/] — {hint} (attempt {attempt}/{max_attempts})")
     msg = f"too many invalid attempts for {label}"
-    raise UserError(msg)
+    raise NoAccountYetError(msg, fix=again)
