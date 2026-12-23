@@ -104,6 +104,8 @@ def _next_step(provider: str, problem: str) -> str:
     """What the user can do about ``problem``."""
     if provider != "mlx_local":
         return "run `sanctum doctor` to probe provider health"
+    if haus_cmd.is_rust_suite_installed() and not haus_cmd.has_local_model(haus_cmd.load_rust_state()):
+        return "there is no model on this Mac yet, and `sanctum haus install` downloads it"
     if "CERTIFICATE_VERIFY_FAILED" not in problem:
         return (
             "start the local brain with `sanctum haus start`, "

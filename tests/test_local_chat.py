@@ -71,7 +71,10 @@ def installed() -> Path:
     root = Path.home() / ".sanctum"
     (root / "bin").mkdir(parents=True)
     (root / "bin" / "sanctum-mlx").touch()
-    haus_cmd.save_rust_state({"release_tag": haus_cmd.DEFAULT_RUST_TAG})
+    model = Path.home() / "models" / "mlx" / "brain"
+    model.mkdir(parents=True)
+    (model / "model.safetensors").touch()
+    haus_cmd.save_rust_state({"release_tag": haus_cmd.DEFAULT_RUST_TAG, "model_dir": str(model)})
     haus_cmd.ensure_hub_instance_yaml(root / "instance.yaml")
     return root / "instance.yaml"
 
@@ -120,6 +123,19 @@ def test_chat_without_an_answer_names_the_next_step(proxy: Proxy) -> None:
         assert reason in text
         assert "sanctum haus start" in text
         proxy.status, proxy.words = 200, []
+
+
+@pytest.mark.usefixtures("installed")
+def test_chat_after_an_install_without_a_model_names_the_install(proxy: Proxy) -> None:
+    """``sanctum haus install --skip-model``: there is no brain that could start."""
+    haus_cmd.save_rust_state({"release_tag": haus_cmd.DEFAULT_RUST_TAG, "model_dir": "/nowhere"})
+    proxy.status = 503
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    text = " ".join(res.output.split())
+    assert "there is no model on this Mac yet" in text
+    assert "sanctum haus install" in text
+    assert "sanctum haus start" not in text
 
 
 @pytest.mark.usefixtures("proxy", "installed")
