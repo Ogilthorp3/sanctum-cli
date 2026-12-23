@@ -35,6 +35,7 @@ FAKE_RESTIC = """#!/bin/sh
 store="$STORES/$(printf %s "$2" | tr -c 'a-zA-Z0-9-' _)"
 secrets="$RESTIC_PASSWORD $AWS_ACCESS_KEY_ID $AWS_SECRET_ACCESS_KEY"
 shift 2
+[ "$1" != --retry-lock ] || shift 2
 echo "$1" >> "$STORES/calls"
 [ "$1" != init ] || { mkdir -p "$store" && echo "$secrets" > "$store/key"; exit; }
 [ -d "$store" ] || { echo "Fatal: repository does not exist" >&2; exit 10; }
