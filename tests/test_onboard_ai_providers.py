@@ -16,6 +16,7 @@ shell-out, NO live network, and ``--yes`` never hangs on stdin.
 from __future__ import annotations
 
 import getpass
+import itertools
 import sys
 import warnings
 from typing import TYPE_CHECKING, Any
@@ -27,7 +28,7 @@ from typer.testing import CliRunner
 
 from sanctum_cli import config, recipes
 from sanctum_cli.cli import app
-from sanctum_cli.commands import onboard, setup, setup_page
+from sanctum_cli.commands import chat, onboard, setup, setup_page
 from sanctum_cli.keychain import KeychainEntryMissingError
 from sanctum_cli.providers.base import HealthSnapshot
 
@@ -674,6 +675,64 @@ def test_a_company_that_refuses_the_key_loses_the_questions(
     assert companies.cli()["default_provider"] == ("gemini" if moves else "claude")
     words = "now sends your questions to Gemini." if moves else "still sends your questions to Claude."
     assert f"`sanctum chat` {words}" in said
+
+
+@pytest.mark.parametrize("brain", ["no engine", "no model", "ready"])
+def test_after_the_setup_the_one_that_it_names_can_answer(
+    monkeypatch: pytest.MonkeyPatch, companies: Companies, brain: str
+) -> None:
+    """Every mix of settings, keys and answers. Each repair of this forgot another one."""
+    monkeypatch.setattr("sanctum_cli.haus.is_present", lambda _part: brain != "no engine")
+    haus_cmd = "sanctum_cli.commands.haus_cmd"
+    monkeypatch.setattr(f"{haus_cmd}.is_rust_suite_installed", lambda: brain != "no engine")
+    monkeypatch.setattr(f"{haus_cmd}.has_local_model", lambda _state: brain == "ready")
+    cli: dict[str, Any] = {}
+
+    def ensure() -> config.Config:
+        return config.Config.model_validate({"instance": {"name": "X", "slug": "x"}, "cli": cli})
+
+    def write(*, default_provider: str | None, **blocks: dict[str, Any] | None) -> None:
+        cli["providers"] |= {name: block for name, block in blocks.items() if block}
+        if default_provider:
+            cli["default_provider"] = default_provider
+
+    monkeypatch.setattr(config, "ensure", ensure)
+    monkeypatch.setattr(onboard, "set_provider_config", write)
+
+    def works(who: str | None) -> bool:
+        if who == "mlx_local":
+            return brain == "ready"
+        return who is not None and companies.health(who, ensure()).ok
+
+    mixes = itertools.product(
+        ({}, {"claude": CLAUDE}, {"gemini": GEMINI}, {"claude": CLAUDE, "gemini": GEMINI}),
+        (None, "claude", "gemini", "mlx_local"),
+        ("", "sk-ant-good", "sk-ant-gone"),
+        ("", "AIza-good", "AIza-gone"),
+        ("", "sk-ant-new", "a typo"),
+        ("", "AIza-good", "a typo"),
+    )
+    for blocks, default, *old, claude, gemini in mixes:
+        cli.clear()
+        cli |= {"providers": dict(blocks)} | ({"default_provider": default} if default else {})
+        companies.kept = {
+            name: key for name, key in zip((CLAUDE_KEY, GEMINI_KEY), old, strict=True) if key
+        }
+        before = chat.who_answers(ensure().cli)
+        worked = works(before)
+        tried = {kind: onboard.connect(kind, key) for kind, key in (("claude", claude), ("gemini", gemini))}
+        found = {kind: connection for kind, connection in tried.items() if not connection.problem}
+        if not found:
+            continue
+        said = onboard.save_connections(found)
+        after = chat.who_answers(ensure().cli)
+        mix = (blocks, default, old, claude, gemini)
+        assert works(after), mix
+        words = "asks your local" if after == "mlx_local" else f"sends your questions to {str(after).title()}"
+        assert f"{words}" in said.splitlines()[0], mix
+        new = [kind for kind in found if found[kind].is_new]
+        if worked and (before != "mlx_local" or not new):
+            assert after == before, mix
 
 
 def test_a_choice_for_1_shell_does_not_go_into_the_settings(

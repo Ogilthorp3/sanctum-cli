@@ -1510,8 +1510,9 @@ def _keeps_the_questions(
     if kind in found:
         return True
     set_up = kind in cfg.cli.providers.model_fields_set
-    if not set_up and "default_provider" not in cfg.cli.model_fields_set:
-        return False  # the built-in default, and nobody chose it
+    chosen = set_up or "default_provider" in cfg.cli.model_fields_set
+    if not chosen or not chat.is_ready(kind, cfg.cli):
+        return False  # the built-in default, or a name in the settings and nothing behind it
     health = _provider_health(kind, cfg)
     why = health.detail or ""
     refused = is_key_problem(why) or "Keychain entry missing" in why
