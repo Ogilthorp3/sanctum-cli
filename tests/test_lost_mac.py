@@ -67,6 +67,9 @@ class Mac:
         monkeypatch.setenv("STORES", str(self.stores))
         monkeypatch.setattr(keychain, "read", self._read)
         monkeypatch.setattr(
+            keychain, "exists", lambda account, service: (account, service) in self.keychain
+        )
+        monkeypatch.setattr(
             keychain,
             "write",
             lambda account, service, value, update=True: self.keychain.update(

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -135,18 +137,75 @@ def test_without_the_library_of_macos_the_keychain_counts_as_open(
 @patch("sanctum_cli.keychain.subprocess.run")
 def test_a_locked_keychain_opens_no_window(run_mock, _locked_mock, _which_mock):  # type: ignore[no-untyped-def]
     """``security`` would wait for the password there, and nobody may be at the Mac."""
-    with pytest.raises(KeychainLockedError):
-        keychain.read("a", "b")
-    with pytest.raises(KeychainLockedError):
-        keychain.write("a", "b", "c")
-    assert keychain.exists("a", "b") is False
+    for refused in (
+        lambda: keychain.read("a", "b"),
+        lambda: keychain.write("a", "b", "c"),
+        keychain.must_be_open,
+    ):
+        with pytest.raises(KeychainLockedError) as ei:
+            refused()
+        assert ei.value.fix == "unlock with: security unlock-keychain"
     run_mock.assert_not_called()
 
 
+@patch("sanctum_cli.keychain._locked", return_value=True)
+@patch("sanctum_cli.keychain.subprocess.run")
+def test_a_locked_keychain_still_tells_what_is_in_it(run_mock, _locked_mock):  # type: ignore[no-untyped-def]
+    """macOS opens a window only for the value (``-w``). "Missing" would be a wrong word there."""
+    run_mock.return_value = _completed(0)
+    assert keychain.exists("a", "b") is True
+    assert keychain.exists(None, "b") is True
+    assert [call.args[0][1:] for call in run_mock.call_args_list] == [
+        ["find-generic-password", "-a", "a", "-s", "b"],
+        ["find-generic-password", "-s", "b"],
+    ]
+
+
+@pytest.mark.parametrize("fault", [FileNotFoundError(), subprocess.TimeoutExpired("security", 1)])
+def test_without_an_answer_an_entry_counts_as_missing(
+    fault: Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_answer(*_a: object, **_kw: object) -> None:
+        raise fault
+
+    monkeypatch.setattr(keychain.subprocess, "run", no_answer)
+    assert keychain.exists("a", "b") is False
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="asks macOS")
+def test_the_real_macos_tells_that_a_keychain_is_locked(tmp_path: Path) -> None:
+    """For a user, the Keychain of the system is always locked. Here it is the default one.
+
+    In a new process, because macOS remembers the default Keychain of the first look.
+    """
+    folder = tmp_path / "Library" / "Keychains"
+    folder.mkdir(parents=True)
+    (folder / "login.keychain-db").symlink_to("/Library/Keychains/System.keychain")
+    said = subprocess.run(
+        [sys.executable, "-c", "from sanctum_cli import keychain; print(keychain._locked())"],
+        env={**os.environ, "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert said.stdout.strip() == "True", said.stderr
+
+
+def test_the_answer_of_security_is_text_and_goes_to_sanctum_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    program = tmp_path / "security"
+    program.write_text("#!/bin/sh\necho the-secret\n", encoding="utf-8")
+    program.chmod(0o755)
+    monkeypatch.setattr(keychain, "SECURITY_BIN", str(program))
+    assert keychain.read("a", "b") == "the-secret"
+    assert capfd.readouterr() == ("", "")
+
+
 def test_every_part_looks_first_if_the_keychain_is_locked() -> None:
-    """``keychain.ask`` does that. These 4 may go without it: macOS lets everybody delete."""
+    """``keychain.ask`` does that. The others may go without: macOS lets them look and delete."""
     call = re.compile(
-        r'([\w.]+)(?:\(| = )\s*\[\s*(?:"(?:/usr/bin/)?security"|SECURITY_BIN),\s*'
+        r'([\w.]+)(?:\(| = )\s*\[\s*(?:"(?:/usr/bin/)?security"|(?:\w+\.)?SECURITY_BIN),\s*'
         r'"(-i|import|delete-certificate|\w+-generic-password)"'
     )
     package = Path(keychain.__file__).parent
@@ -158,6 +217,7 @@ def test_every_part_looks_first_if_the_keychain_is_locked() -> None:
     }
     assert found == {
         ("apple_dev.py", "import_key_cmd", "import"),  # goes to ask_keychain in the next lines
+        ("keychain.py", "cmd", "find-generic-password"),  # only looks if it is there
         ("onboard.py", "subprocess.run", "delete-generic-password"),
         ("uninstall.py", "subprocess.run", "delete-generic-password"),
         ("uninstall.py", "subprocess.run", "find-generic-password"),  # only looks if it is there

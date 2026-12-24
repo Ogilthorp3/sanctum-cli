@@ -402,6 +402,7 @@ def _persist_to_instance_yaml(
 
 def _ask_for_the_key(*, auto_open: bool) -> tuple[str, str]:
     """The user makes a key at Backblaze and pastes it here."""
+    keychain.must_be_open()
     app_keys_url = "https://secure.backblaze.com/app_keys.htm"
     console.print(
         f"\n[bold]Step 1.[/] Open the B2 application-keys page and either "

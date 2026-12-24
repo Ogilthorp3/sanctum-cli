@@ -428,11 +428,11 @@ def _tick(*, recipe: str, at: str, keep_all: bool) -> bool:
             with _time_limit():
                 _run(state, recipe=recipe, keep_all=keep_all)
         except (backup_cmd.NoPermissionError, _ProofError) as exc:
-            state.problem, state.needs_you = _words(exc), True
+            state.problem, state.needs_you = exc.words, True
         except backup_cmd.IncompleteBackupError as exc:
-            state.problem, state.needs_you = _words(exc), exc.needs_you
+            state.problem, state.needs_you = exc.words, exc.needs_you
         except SanctumError as exc:
-            state.problem = _words(exc)
+            state.problem = exc.words
         except Exception as exc:  # a run that dies without a word would look healthy for 2 days
             traceback.print_exc()
             state.problem = f"{type(exc).__name__}: {exc}"
@@ -444,10 +444,6 @@ def _tick(*, recipe: str, at: str, keep_all: bool) -> bool:
 
 class _ProofError(LocalError):
     """The store gave an answer that is wrong."""
-
-
-def _words(exc: SanctumError) -> str:
-    return f"{exc.message}. {exc.fix}" if exc.fix else exc.message
 
 
 @contextlib.contextmanager

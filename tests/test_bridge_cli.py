@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import httpx
+import pytest
 import respx
 from typer.testing import CliRunner
 
 from sanctum_cli.bridge_client import BridgeCreds
 from sanctum_cli.cli import app
 from sanctum_cli.commands import bridge
-from sanctum_cli.errors import LocalError
-
-if TYPE_CHECKING:
-    import pytest
 
 runner = CliRunner()
 
@@ -846,9 +842,12 @@ def test_bridge_upload_metadata_kv_parsing(tmp_path):
     assert b'"stage":"IC"' in body
 
 
-def test_a_keychain_that_gives_no_answer_is_a_failed_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    def no_answer(*_a: object, **_k: object) -> None:
-        raise LocalError("security CLI timed out")
-
-    monkeypatch.setattr(bridge.keychain, "ask", no_answer)
-    assert {check.status for check in bridge._check_keychain()} == {"FAIL", "SKIP"}
+@pytest.mark.parametrize("there", [True, False])
+def test_the_doctor_looks_for_each_entry_of_any_account(
+    there: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        bridge.keychain, "exists", lambda account, _service: there and account is None
+    )
+    states = [check.status for check in bridge._check_keychain()]
+    assert states == (["OK"] * 8 if there else ["FAIL"] * 4 + ["SKIP"] * 4)

@@ -22,8 +22,9 @@ from typing import Any
 from rich.console import Console
 from rich.table import Table
 
-from sanctum_cli import config
+from sanctum_cli import config, keychain
 from sanctum_cli.errors import LocalError
+from sanctum_cli.keychain import KeychainLockedError
 from sanctum_cli.restic import removable_volume_tcc_receipt, restic_env_for_repo
 
 console = Console()
@@ -251,6 +252,11 @@ def collect_backups(cfg: config.Config) -> list[BackupInfo]:
     backups: list[BackupInfo] = []
     cb = cfg.cli.cloud_backup
     if cb is not None:
+        try:
+            keychain.must_be_open()  # without the password, a good backup looks like a broken one
+        except KeychainLockedError as exc:
+            repos = [repo.repo for repo in (cb.primary, cb.secondary) if repo is not None]
+            return [BackupInfo(repo, None, None, None, "UNKNOWN", exc.words) for repo in repos]
         base_env = dict(_os.environ)
         cache: dict[tuple[str, str], str] = {}
         targets: list[tuple[str, dict[str, str]]] = []

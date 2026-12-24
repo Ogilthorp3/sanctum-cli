@@ -344,6 +344,7 @@ def run_wizard(*, auto_open: bool = True, persist: bool = True) -> _SetupResult:
     )
 
     # 1. Cloud Console
+    keychain.must_be_open()
     _walk_console(auto_open=auto_open)
 
     # 2. Paste client_id + secret with regex validation

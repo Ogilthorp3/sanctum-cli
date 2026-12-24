@@ -7,6 +7,7 @@ import datetime
 import json
 import plistlib
 import stat
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -567,3 +568,21 @@ def test_a_locked_keychain_gets_no_key_and_opens_no_window(
     with pytest.raises(LocalError, match="import failed: the Keychain is locked"):
         apple_dev.import_and_verify_signing_cert(tmp_path / "key.pem", tmp_path / "cert.cer")
     assert apple_dev.retire_local_keychain_cert("AB" * 20) is False
+
+
+def test_the_key_goes_to_the_keychain_that_was_looked_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The look before is at the default Keychain, and ``-k`` could name another one."""
+    asked: list[list[str]] = []
+
+    def ask(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        asked.append(cmd)
+        return subprocess.CompletedProcess(cmd, len(asked) - 1, "", "stop here")
+
+    monkeypatch.setattr(apple_dev, "ask_keychain", ask)
+    monkeypatch.setattr(apple_dev, "_cert_sha1_from_file", lambda _path: "AB" * 20)
+    with pytest.raises(LocalError, match="stop here"):
+        apple_dev.import_and_verify_signing_cert(tmp_path / "key.pem", tmp_path / "cert.cer")
+    assert [cmd[1] for cmd in asked] == ["import", "import"]
+    assert not any("-k" in cmd for cmd in asked)

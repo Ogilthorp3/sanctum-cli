@@ -41,6 +41,16 @@ def _locked() -> bool:
     return not failed and not state.value & 1
 
 
+def _locked_error() -> KeychainLockedError:
+    return KeychainLockedError("Keychain is locked", fix="unlock with: security unlock-keychain")
+
+
+def must_be_open() -> None:
+    """For a command that makes something elsewhere first, and has only the Keychain to keep it."""
+    if _locked():
+        raise _locked_error()
+
+
 def ask(cmd: list[str], *, input: str = "") -> subprocess.CompletedProcess[str]:
     """Run ``security``, but not while the Keychain is locked.
 
@@ -95,11 +105,7 @@ def read(account: str, service: str) -> str:
             fix=f'security add-generic-password -a "{account}" -s "{service}" -w',
         )
     if result.returncode == 36:  # errSecAuthFailed / locked
-        msg = "Keychain is locked"
-        raise KeychainLockedError(
-            msg,
-            fix="unlock with: security unlock-keychain",
-        )
+        raise _locked_error()
     stderr = result.stderr.strip() or "unknown error"
     msg = f"security CLI failed (rc={result.returncode}): {stderr}"
     raise LocalError(msg)
@@ -136,20 +142,18 @@ def write(account: str, service: str, value: str, *, update: bool = True) -> Non
     if result.returncode == 0:
         return
     if result.returncode == 36:
-        msg = "Keychain is locked"
-        raise KeychainLockedError(
-            msg,
-            fix="unlock with: security unlock-keychain",
-        )
+        raise _locked_error()
     stderr = result.stderr.strip() or "unknown error"
     msg = f"Keychain write failed: {stderr}"
     raise LocalError(msg)
 
 
-def exists(account: str, service: str) -> bool:
-    """Return True iff the entry can be read. Never raises."""
+def exists(account: str | None, service: str) -> bool:
+    """Is the entry there? Asks without its value, so macOS opens no window, also when it is locked."""
+    whose = [] if account is None else ["-a", account]
+    cmd = [SECURITY_BIN, "find-generic-password", *whose, "-s", service]
     try:
-        read(account, service)
-    except (KeychainEntryMissingError, KeychainLockedError, LocalError):
+        look = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT_S, check=False)
+    except (OSError, subprocess.TimeoutExpired):
         return False
-    return True
+    return look.returncode == 0

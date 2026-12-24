@@ -124,7 +124,8 @@ The setup and the checks:
   setup waited for your answer without a word.
 - **When your Keychain is locked, Sanctum says so at once,** and names the command that unlocks it.
   Before, macOS asked for the password of your Mac, and Sanctum closed that window after 5 seconds.
-  When macOS asks if `security` may use a key, you have 2 minutes to answer now.
+  When macOS asks if `security` may use a key, you have 2 minutes to answer now. A command that needs
+  you to make a key or a certificate says it before that, and a good backup does not look broken.
 - **`sanctum setup`, the setup in your browser, fits a normal Mac.** It names the right steps for
   Tailscale, and you can go on without it. It no longer shows permissions that your Mac does not need.
   You can also choose the backup before you give the Mac its name.

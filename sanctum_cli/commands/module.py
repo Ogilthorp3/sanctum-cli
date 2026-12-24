@@ -423,7 +423,7 @@ def _real_keychain_mint(account: str, service: str) -> None:
     try:
         keychain.write(account=account, service=service, value=value, update=False)
     except LocalError as exc:
-        raise ManifestError(f"keychain mint failed for {service}: {exc.message}") from exc
+        raise ManifestError(f"keychain mint failed for {service}: {exc.words}") from exc
 
 
 def _real_remove_path(path: Path) -> bool:

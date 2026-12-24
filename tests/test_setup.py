@@ -16,7 +16,7 @@ import yaml
 from sanctum_cli import config, recipes
 from sanctum_cli.commands import backup_schedule, haus_cmd, setup, tailnet
 from sanctum_cli.commands.setup_page import PAGE
-from sanctum_cli.errors import LocalError
+from sanctum_cli.errors import LocalError, SanctumError, UserError
 
 # ── gather_state / tier-awareness ──────────────────────────────────────────────
 
@@ -371,7 +371,10 @@ def test_the_ai_pane_knows_the_key_that_is_there(
 ) -> None:
     from sanctum_cli.commands import onboard
 
-    monkeypatch.setattr(onboard, "key_on_this_mac", lambda kind: "k" if kind == "gemini" else "")
+    gemini = onboard.CLOUDS["gemini"].keychain
+    monkeypatch.setattr(
+        setup.keychain, "exists", lambda account, service: (service, account) == gemini
+    )
     assert setup.gather_state()["steps"]["ai"]["keys"] == ["gemini"]
     for kind in ("claude", "gemini"):
         assert f"""id="{kind}key" placeholder="${{keyHint('{kind}',""" in PAGE
@@ -1040,15 +1043,24 @@ def test_http_server_enforces_csrf_host_origin_content_type_and_size(
         server.server_close()
 
 
-def test_the_page_says_that_the_keychain_is_locked(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("wrong", "words"),
+    [
+        (LocalError("Keychain is locked", fix="unlock it"), "Keychain is locked. unlock it"),
+        (UserError("this name is taken"), "this name is taken"),
+    ],
+)
+def test_the_page_says_what_is_wrong(
+    wrong: SanctumError, words: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Before, the page got no reply at all."""
     import http.client
     import json
 
-    def locked(*_a: object) -> None:
-        raise LocalError("Keychain is locked", fix="unlock with: security unlock-keychain")
+    def refuse(*_a: object) -> None:
+        raise wrong
 
-    monkeypatch.setattr(setup, "do_action", locked)
+    monkeypatch.setattr(setup, "do_action", refuse)
     server, session, port = _start_setup_server(monkeypatch)
     try:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -1063,10 +1075,7 @@ def test_the_page_says_that_the_keychain_is_locked(monkeypatch: pytest.MonkeyPat
                 "X-Sanctum-Setup-Token": session.token,
             },
         )
-        assert json.loads(conn.getresponse().read()) == {
-            "ok": False,
-            "detail": "Keychain is locked. unlock with: security unlock-keychain",
-        }
+        assert json.loads(conn.getresponse().read()) == {"ok": False, "detail": words}
         conn.close()
     finally:
         server.shutdown()

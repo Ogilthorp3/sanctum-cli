@@ -31,6 +31,11 @@ class SanctumError(Exception):
         self.message = message
         self.fix = fix
 
+    @property
+    def words(self) -> str:
+        """The error and the way out, in 1 line."""
+        return f"{self.message}. {self.fix}" if self.fix else self.message
+
 
 class UserError(SanctumError):
     """Bad CLI input — missing arg, malformed flag value, etc."""

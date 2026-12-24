@@ -22,6 +22,7 @@ from sanctum_cli.commands import backup, logs, onboard, self_test
 from sanctum_cli.commands import backup_schedule as daily
 from sanctum_cli.commands.onboard import _offer_daily_backup as offer_daily_backup
 from sanctum_cli.errors import LocalError, UserError
+from sanctum_cli.keychain import KeychainLockedError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -317,6 +318,7 @@ def test_files_that_macos_locks_are_named_and_the_old_backups_stay(haus: Haus) -
     state = daily.load_state()
     assert "saved without 2 files" in state.problem
     assert f"{haus.docs}/0.txt" in state.problem
+    assert state.problem.endswith("Files & Folders, and allow the folder")
     assert state.needs_you and state.last_saved and state.last_proof
     assert haus.told == [state.problem]
 
@@ -377,6 +379,19 @@ def test_a_problem_that_can_go_away_is_told_after_two_days_and_once_a_day(haus: 
     haus.at(NOON + timedelta(hours=73))
     assert not haus.tick()
     assert len(haus.told) == 2
+
+
+def test_a_locked_keychain_is_told_with_the_command_that_opens_it(
+    haus: Haus, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def locked(_repo: object) -> None:
+        raise KeychainLockedError("Keychain is locked", fix="unlock it")
+
+    assert haus.tick()
+    monkeypatch.setattr(backup, "restic_env_for_repo", locked)
+    haus.at(NOON + timedelta(hours=49))
+    assert not haus.tick()
+    assert haus.told == ["Keychain is locked. unlock it"]
 
 
 def test_the_log_stays_small_and_a_user_can_open_it(

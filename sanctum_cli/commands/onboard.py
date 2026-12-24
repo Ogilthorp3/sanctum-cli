@@ -585,6 +585,7 @@ def onboard_command(
     # gets a minimal one scaffolded here instead of hard-failing on first run.
     cfg = config.ensure()
     rcp = recipes.resolve(recipe, cfg.cli)
+    keychain.must_be_open()  # said now, and not after the user has typed keys and passwords
 
     total = len(_ARC_CHAPTERS)
     recap_rows: list[tuple[str, str]] = []
