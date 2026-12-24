@@ -405,7 +405,8 @@ def test_in_the_last_14_days_it_does_not_wait_for_the_night(
     mac: Mac, certs: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     haus_cmd.mint_local_pki(certs, leaf_days=13, force=True)
-    assert heartbeat(monkeypatch, NOON).exit_code == 0
+    res = heartbeat(monkeypatch, NOON)
+    assert res.exit_code == 0, res.output
     assert end_of(certs / "server.crt") > NOW + 300 * DAY
     assert upkeep.PROXY in mac.restarted
 
@@ -519,9 +520,31 @@ def test_without_a_model_the_proxy_must_answer(mac: Mac, monkeypatch: pytest.Mon
 def test_a_silent_chitti_does_not_stop_the_upkeep(
     mac: Mac, certs: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    pauses: list[float] = []
+
+    def pause(seconds: float) -> None:
+        assert end_of(certs / "server.crt") > NOW + 300 * DAY  # the upkeep does not wait for chitti
+        pauses.append(seconds)
+
     monkeypatch.setattr(haus_cmd, "post_r2d2_heartbeat", lambda: False)
-    assert heartbeat(monkeypatch, NIGHT).exit_code == 1
-    assert end_of(certs / "server.crt") > NOW + 300 * DAY
+    monkeypatch.setattr(haus_cmd.time, "sleep", pause)
+    res = heartbeat(monkeypatch, NIGHT)
+    assert res.exit_code == 1
+    assert "chitti (:2188) unreachable" in " ".join(res.output.split())
+    assert pauses == [1, 2, 4, 8]
+
+
+def test_the_heartbeat_waits_for_a_chitti_that_starts_in_the_same_second(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers, pauses = [False, False, True], []
+    monkeypatch.setattr(haus_cmd, "post_r2d2_heartbeat", lambda: answers.pop(0))
+    monkeypatch.setattr(haus_cmd.time, "sleep", pauses.append)
+    res = heartbeat(monkeypatch, NIGHT)
+    assert res.exit_code == 0
+    assert "Posted heartbeat to chitti (:2188)" in " ".join(res.output.split())
+    assert "unreachable" not in res.output
+    assert (answers, pauses) == ([], [1, 2])
 
 
 # ── The logs ─────────────────────────────────────────────────────────

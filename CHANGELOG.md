@@ -127,7 +127,8 @@ The setup and the checks:
   You can also choose the backup before you give the Mac its name.
 - **`sanctum doctor` names real faults only.** Before, it said "failed" about a brain that works, a
   brain that you stopped with `sanctum agent stop mlx`, a provider that you did not set up, and a
-  system user that a normal install does not have.
+  system user that a normal install does not have. It also said "degraded" in the first 5 minutes after
+  an install or a login.
 - **`sanctum haus status` sees that the proxy works.** After a question that came while the brain was
   loading, it said "offline" for some time. `sanctum yoda chat` and the chat of `sanctum ui` then
   found no engine.
