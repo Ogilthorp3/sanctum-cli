@@ -332,9 +332,7 @@ def probe_coder_cathedral() -> ProbeResult:
     ok = _tcp_reachable("127.0.0.1", 3301, 1.5)
     if ok:
         return ProbeResult(True, "port reachable")
-    if haus_cmd.is_rust_suite_installed() and not (
-        Path.home() / "Library/LaunchAgents/haus.sanctum.mlx-coder.plist"
-    ).is_file():
+    if not haus_cmd.uses_a_coder():
         return ProbeResult(
             True,
             not_applicable=True,
@@ -839,11 +837,16 @@ def probe_background_services() -> ProbeResult:
         why = "other tools look after the services of this Mac"
         return ProbeResult(True, not_applicable=True, reason=why)
     services = haus_cmd.services_in_launchd()
-    lost = [label for label, there in services.items() if not there]
-    if services and not lost:
-        return ProbeResult(True, f"macOS has all {len(services)} of them")
-    names = ", ".join(lost) if len(lost) < len(services) else "nothing runs"
-    return ProbeResult(False, f"{names}{_start_it()}")
+    if not any(services.values()):
+        return ProbeResult(False, f"nothing runs{_start_it()}")
+    lost, resting = haus_cmd.services_away()
+    if lost:
+        return ProbeResult(False, f"{', '.join(lost)}{_start_it()}")
+    if gone := haus_cmd.services_without_a_file():
+        return ProbeResult(False, haus_cmd.file_is_gone(gone))
+    if resting:
+        return ProbeResult(True, f"stopped on purpose: {', '.join(resting)}. macOS has the others")
+    return ProbeResult(True, f"macOS has all {len(services)} of them")
 
 
 def probe_service_user_wave1() -> ProbeResult:
@@ -857,7 +860,7 @@ def probe_service_user_wave1() -> ProbeResult:
         return ProbeResult(
             True,
             not_applicable=True,
-            reason="not set up (optional root hardening: sanctum service-user install)",
+            reason="not set up, and a normal install does not need it",
         )
 
     report = su.check_wave1()

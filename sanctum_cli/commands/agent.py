@@ -8,6 +8,7 @@ json``), avoiding hardcoded log locations.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import plistlib
@@ -43,6 +44,45 @@ class AgentRow:
     pid: str
     last_exit: str
     status: Status
+
+
+def _stopped_path() -> Path:
+    return Path.home() / ".sanctum" / "state" / "stopped-services.json"
+
+
+def _this_start() -> str:
+    """A name for the time since the last start of the Mac. After a restart it is another one."""
+    done = subprocess.run(
+        ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"],
+        capture_output=True,
+        text=True,
+        timeout=LAUNCHCTL_TIMEOUT_S,
+        check=False,
+    )
+    return done.stdout.strip()
+
+
+def stopped_by_user() -> set[str]:
+    """The services that the user stopped. The daily upkeep does not start them again.
+
+    A stop holds until the Mac restarts, because macOS starts every service then.
+    """
+    try:
+        note = json.loads(_stopped_path().read_text(encoding="utf-8"))
+        return set(note["services"]) if note["start"] == _this_start() else set()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return set()
+
+
+def save_stopped(labels: set[str]) -> None:
+    path = _stopped_path()
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        if not labels:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        note = {"start": _this_start(), "services": sorted(labels)}
+        path.write_text(json.dumps(note) + "\n", encoding="utf-8")
 
 
 def _launchctl_list() -> list[AgentRow]:
@@ -190,26 +230,25 @@ def _run_launchctl(args: list[str]) -> None:
 
 def agent_start(label: str) -> None:
     plist = _resolve_plist(label)
+    save_stopped(stopped_by_user() - {label})
     _run_launchctl(["bootstrap", _gui_target(), str(plist)])
     console.print(f"[green]✓[/] bootstrapped {label}")
 
 
 def agent_stop(label: str) -> None:
     _run_launchctl(["bootout", f"{_gui_target()}/{label}"])
+    save_stopped(stopped_by_user() | {label})
     console.print(f"[green]✓[/] booted out {label}")
 
 
 def agent_restart(label: str) -> None:
+    from sanctum_cli.commands.haus_cmd import load_job
+
     plist = _resolve_plist(label)
-    # Bootout is allowed to fail (e.g., not currently loaded)
-    subprocess.run(
-        [LAUNCHCTL_BIN, "bootout", f"{_gui_target()}/{label}"],
-        capture_output=True,
-        text=True,
-        timeout=LAUNCHCTL_TIMEOUT_S,
-        check=False,
-    )
-    _run_launchctl(["bootstrap", _gui_target(), str(plist)])
+    save_stopped(stopped_by_user() - {label})
+    if not load_job(plist, label):
+        msg = f"macOS did not start {label}"
+        raise LocalError(msg, fix="sanctum haus start")
     console.print(f"[green]✓[/] restarted {label}")
 
 

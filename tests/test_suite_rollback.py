@@ -281,7 +281,7 @@ def test_a_stopped_service_is_not_asked(
     new = Suite(2)
     ok, said = mac.update(new)
     assert ok
-    assert "The services are stopped" in said and "`sanctum haus start`" in said
+    assert "A service that must answer is stopped" in said and "`sanctum haus start`" in said
     assert mac.has(new)
 
 
@@ -528,7 +528,7 @@ def test_a_rollback_while_the_services_are_stopped(mac: Mac) -> None:
     mac.stopped = ("proxyd", "sanctum-mlx")
     res = runner.invoke(app, ["haus", "rollback"])
     assert res.exit_code == 0, res.output
-    assert "The services are stopped" in res.output
+    assert "A service that must answer is stopped" in " ".join(res.output.split())
     assert mac.has(old)
 
 

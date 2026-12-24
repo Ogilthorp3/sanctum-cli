@@ -502,7 +502,8 @@ def test_first_breath_greeting_happy_and_warming_up(tmp_path: Path) -> None:
 
     def ok_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/health":
-            return httpx.Response(200, json={"status": "ok"})
+            # The proxy still counts the errors from the time when the brain was loading.
+            return httpx.Response(503 if request.url.port == 4040 else 200)
         if request.url.path == "/v1/chat/completions":
             return httpx.Response(
                 200,

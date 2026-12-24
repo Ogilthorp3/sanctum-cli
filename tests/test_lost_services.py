@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import httpx
@@ -16,12 +18,14 @@ from typer.testing import CliRunner
 
 from sanctum_cli import upkeep
 from sanctum_cli.cli import app
-from sanctum_cli.commands import haus_cmd, self_test
+from sanctum_cli.commands import agent, haus_cmd, self_test
+from sanctum_cli.hive import tb5_cluster
 
 runner = CliRunner()
 VALVE = "haus.sanctum.pressure-valve"
 VAULT = "haus.sanctum.memory-vault"
-OTHERS = {"haus.sanctum.mlx", "haus.sanctum.proxyd", "haus.sanctum.r2d2"}
+BRAIN = "haus.sanctum.mlx"
+OTHERS = {BRAIN, "haus.sanctum.proxyd", "haus.sanctum.r2d2"}
 
 
 class Launchd:
@@ -69,7 +73,21 @@ def launchd(monkeypatch: pytest.MonkeyPatch) -> Launchd:
     monkeypatch.setattr(haus_cmd, "JOB_END_WAIT_S", 0)
     monkeypatch.setattr(haus_cmd, "post_r2d2_heartbeat", lambda: True)
     monkeypatch.setattr(haus_cmd, "probe_core_services", dict)
+
+    def for_agent(args: list[str]) -> None:
+        assert state(*args) == 0, args
+
+    monkeypatch.setattr(agent, "_run_launchctl", for_agent)
+    monkeypatch.setattr(agent, "PLIST_LOCATIONS", [state.agents])
     return state
+
+
+@pytest.fixture
+def whole(launchd: Launchd) -> Launchd:
+    """The same Mac after the first heartbeat of this version: every service runs."""
+    assert heartbeat()[0] == 0
+    launchd.started.clear()
+    return launchd
 
 
 @pytest.fixture
@@ -79,9 +97,28 @@ def on_screen(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return said
 
 
-def heartbeat() -> tuple[int, str]:
-    result = runner.invoke(app, ["haus", "heartbeat"])
+def said_by(*args: str) -> tuple[int, str]:
+    result = runner.invoke(app, list(args))
+    assert result.exception is None or isinstance(result.exception, SystemExit)
     return result.exit_code, " ".join(result.output.split())
+
+
+def heartbeat() -> tuple[int, str]:
+    return said_by("haus", "heartbeat")
+
+
+def next_day() -> None:
+    path = Path.home() / ".sanctum" / "state" / "upkeep.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({k: {**v, "day": "2000-01-01"} for k, v in state.items()}))
+
+
+def the_feed_names_this_suite(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = {"release_tag": "rust-v1.0.12", "tar_sha256": "a" * 64}
+    haus_cmd.save_rust_state({**haus_cmd.load_rust_state(), **state})
+    latest = {"rust_tag": "rust-v1.0.12", "rust_sha256": "a" * 64, "rust_url": "", "min_macos": "14"}
+    monkeypatch.setattr(haus_cmd, "fetch_latest_rust_release", lambda **_k: latest)
+    monkeypatch.setattr(haus_cmd, "_ask_suite", lambda *_a, **_k: (True, "the proxy answers"))
 
 
 def test_the_next_heartbeat_repairs_what_the_valve_did(launchd: Launchd, on_screen: list[str]) -> None:
@@ -107,12 +144,146 @@ def test_a_service_that_macos_does_not_take_is_named_until_it_runs(
         assert code == 1
         assert said in output
     assert on_screen == [said]
-    assert said in " ".join(runner.invoke(app, ["haus", "status"]).output.split())
+    assert f"Not running: {VAULT}. `sanctum haus start` starts it." in said_by("haus", "status")[1]
+
+    code, output = said_by("haus", "start")  # it is refused again, so there is a next step
+    assert code == 1
+    assert f"macOS did not start 1 service(s): {VAULT}. Restart the Mac" in output
+    assert "run `sanctum haus install`" in output
 
     launchd.refuses.clear()
-    assert runner.invoke(app, ["haus", "start"]).exit_code == 0
-    assert heartbeat()[0] == 0  # it looks again at once, and the problem is gone
+    assert said_by("haus", "start")[0] == 0
+    assert heartbeat()[0] == 0
     assert VAULT in launchd.has
+
+
+@pytest.mark.parametrize("by", ["the restart of the Mac", "the heartbeat", "agent start"])
+def test_the_problem_ends_when_the_service_runs_again(
+    launchd: Launchd, on_screen: list[str], by: str
+) -> None:
+    launchd.refuses.add(VAULT)
+    assert heartbeat()[0] == 1
+    launchd.refuses.clear()
+    if by == "the restart of the Mac":
+        launchd.has.add(VAULT)
+        assert "did not start" not in said_by("haus", "status")[1]  # before the next heartbeat
+    elif by == "agent start":
+        assert said_by("agent", "start", VAULT)[0] == 0
+    assert heartbeat()[0] == 0  # on the same day
+    assert VAULT in launchd.has
+    assert len(on_screen) == 1
+    info = json.loads(runner.invoke(app, ["haus", "status", "--json"]).output)
+    assert info["lost_services"] == info["upkeep_problems"] == []
+
+
+# ── A service that is away on purpose ────────────────────────────────
+
+
+def test_a_service_that_the_user_stopped_stays_stopped(
+    whole: Launchd, on_screen: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_feed_names_this_suite(monkeypatch)
+    assert said_by("agent", "stop", BRAIN)[0] == 0
+    next_day()
+    assert heartbeat()[0] == 0
+    assert said_by("haus", "update")[0] == 0
+    assert whole.started == [] == on_screen
+    status = said_by("haus", "status")[1]
+    assert f"Stopped on purpose: {BRAIN}." in status
+    assert "Not running" not in status
+    probe = self_test.probe_background_services()
+    assert probe.passed
+    assert probe.detail == f"stopped on purpose: {BRAIN}. macOS has the others"
+
+    assert said_by("haus", "start")[0] == 0
+    assert BRAIN in whole.has
+    whole.has.discard(BRAIN)  # nobody stopped it this time
+    assert haus_cmd.lost_services() == [BRAIN]
+
+
+def test_after_a_restart_of_the_mac_the_stop_is_over(
+    whole: Launchd, on_screen: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert said_by("agent", "stop", BRAIN)[0] == 0
+    monkeypatch.setattr(agent, "_this_start", lambda: "the next start of the Mac")
+    next_day()
+    assert heartbeat()[0] == 0
+    assert whole.started == [BRAIN]
+
+
+def test_1_service_by_hand_after_a_stop_of_all(
+    whole: Launchd, on_screen: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_feed_names_this_suite(monkeypatch)
+    assert said_by("haus", "stop")[0] == 0
+    assert said_by("agent", "start", VAULT)[0] == 0
+    next_day()
+    assert heartbeat()[0] == 0
+    assert said_by("haus", "update")[0] == 0
+    assert whole.has == {VAULT}
+
+
+@pytest.mark.parametrize("cluster_runs", [True, False])
+def test_the_brain_makes_room_for_a_model_on_2_macs(
+    whole: Launchd, on_screen: list[str], cluster_runs: bool
+) -> None:
+    """``sanctum hive tb5 up`` stops it, and 2 models at a time do not fit into the memory."""
+    whole.has.discard(BRAIN)
+    lease = {"active": True, "phase": "running", "parked_services": [BRAIN]}
+    tb5_cluster.save_cluster_state({**lease, "pid": os.getpid() if cluster_runs else 0})
+    next_day()
+    assert heartbeat()[0] == 0
+    assert (BRAIN in whole.has) is not cluster_runs
+    code, output = said_by("haus", "start")
+    assert code == 0
+    assert (f"Not started: {BRAIN}." in output) is cluster_runs
+    assert ("`sanctum hive tb5 down` ends it" in output) is cluster_runs
+    assert (BRAIN in whole.has) is not cluster_runs
+
+
+def test_a_note_that_nobody_can_read_stops_nothing(whole: Launchd, on_screen: list[str]) -> None:
+    note = Path.home() / ".sanctum" / "state" / "stopped-services.json"
+    for text in ("", "[]", "{}", '{"start": 1}', '{"start": "x", "services": null}'):
+        note.write_text(text, encoding="utf-8")
+        assert agent.stopped_by_user() == set()
+
+
+# ── What an update says about it ─────────────────────────────────────
+
+
+@pytest.mark.parametrize("label", [VAULT, BRAIN])
+def test_an_update_names_a_service_that_macos_does_not_take(
+    whole: Launchd, monkeypatch: pytest.MonkeyPatch, label: str
+) -> None:
+    the_feed_names_this_suite(monkeypatch)
+    state = haus_cmd.load_rust_state()
+    haus_cmd.save_rust_state({**state, haus_cmd.NO_ANSWER_YET: True})
+    monkeypatch.setattr(haus_cmd, "_ask_suite", lambda *_a, **_k: pytest.fail("it cannot answer"))
+    whole.has.discard(label)
+    whole.refuses.add(label)
+    code, output = said_by("haus", "update")
+    assert code == 1
+    assert f"macOS did not start {label}. Run `sanctum haus start`." in output
+
+
+def test_a_service_without_its_file_is_named(whole: Launchd, on_screen: list[str]) -> None:
+    """A program that cleans up the Mac took the file. launchd cannot start the service then."""
+    state = haus_cmd.load_rust_state()
+    haus_cmd.save_rust_state({**state, "launchagents": [VALVE, VAULT, *OTHERS]})
+    assert self_test.probe_background_services().passed
+    (whole.agents / f"{VAULT}.plist").unlink()
+    whole.has.discard(VAULT)
+    said = f"The file that starts {VAULT} is gone. `sanctum haus install` writes it again."
+    probe = self_test.probe_background_services()
+    assert not probe.passed
+    assert probe.detail == said
+    assert said in said_by("haus", "status")[1]
+    code, output = said_by("haus", "start")
+    assert code == 1
+    assert said in output
+    next_day()
+    assert heartbeat()[0] == 0
+    assert on_screen == []  # perhaps the user did it, so there is no message each day
 
 
 def test_after_a_stop_the_upkeep_starts_nothing(launchd: Launchd, on_screen: list[str]) -> None:
@@ -157,6 +328,77 @@ def test_where_other_tools_look_after_the_services_nothing_changes(
     assert launchd.has == before
     assert json.loads(runner.invoke(app, ["haus", "status", "--json"]).output)["lost_services"] == []
     assert self_test.probe_background_services().not_applicable
+
+
+@pytest.mark.parametrize("who", ["is_operator_haus", "is_fleet_satellite_or_pinned"])
+def test_a_forced_update_starts_nothing_there(
+    launchd: Launchd, monkeypatch: pytest.MonkeyPatch, who: str
+) -> None:
+    the_feed_names_this_suite(monkeypatch)
+    monkeypatch.setattr(haus_cmd, who, lambda: True)
+    assert said_by("haus", "update", "--force")[0] == 0
+    assert launchd.started == []
+    before = set(launchd.has)
+    for command in ("stop", "start"):
+        said_by("haus", command)
+    assert launchd.has == {*before, VAULT}  # the valve is as it was
+
+
+def test_2_processes_can_remove_the_valve(launchd: Launchd, monkeypatch: pytest.MonkeyPatch) -> None:
+    def another_was_faster(verb: str, *rest: str) -> int:
+        (launchd.agents / f"{VALVE}.plist").unlink(missing_ok=True)
+        return launchd(verb, *rest)
+
+    monkeypatch.setattr(haus_cmd, "_launchctl", another_was_faster)
+    haus_cmd._remove_retired_services()
+    assert not launchd.has_a_job_for(VALVE)
+
+
+def test_a_launchctl_that_hangs_says_nothing_about_a_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    agents = Path.home() / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    (agents / f"{BRAIN}.plist").touch()
+
+    def run(cmd: list[str], *, timeout: float, **_kwargs: object) -> None:
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    monkeypatch.setattr(haus_cmd.subprocess, "run", run)
+    assert haus_cmd.services_in_launchd() == {BRAIN: True}
+    assert haus_cmd.lost_services() == []
+
+
+def test_a_restart_waits_until_the_old_process_has_ended(
+    whole: Launchd, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """launchd refuses the new job until then, and the service stayed away."""
+    ends = iter([5, 5])
+
+    def busy(verb: str, *rest: str) -> int:
+        code = next(ends, 0) if verb == "bootstrap" else 0
+        return code or whole(verb, *rest)
+
+    monkeypatch.setattr(haus_cmd, "_launchctl", lambda *args: 0 if args[0] == "print" else busy(*args))
+    monkeypatch.setattr(haus_cmd, "JOB_END_WAIT_S", 5)
+    monkeypatch.setattr(haus_cmd.time, "sleep", lambda _s: None)
+    assert said_by("agent", "restart", BRAIN) == (0, f"✓ restarted {BRAIN}")
+    assert BRAIN in whole.has
+
+    monkeypatch.setattr(haus_cmd, "load_job", lambda *_a: False)
+    code, output = said_by("agent", "restart", BRAIN)
+    assert code == 4
+    assert f"macOS did not start {BRAIN}" in output
+
+
+def test_the_status_knows_that_1_brain_is_enough(
+    whole: Launchd, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under 60 GB the install makes no second brain. It is no service that failed."""
+    monkeypatch.setattr(haus_cmd, "probe_core_services", lambda: {"mlx-coder (:3301 mTLS)": False})
+    assert "not used" in said_by("haus", "status")[1]
+    whole.install("haus.sanctum.mlx-coder")
+    status = said_by("haus", "status")[1]
+    assert "not used" not in status
+    assert "offline" in status
 
 
 def test_the_status_names_a_lost_service(launchd: Launchd) -> None:

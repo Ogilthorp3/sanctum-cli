@@ -59,6 +59,7 @@ from sanctum_cli import (
     release_trust,
     upkeep,
 )
+from sanctum_cli.commands import agent
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.mesh.metrics import detect_chip, detect_ram_gb
 from sanctum_cli.upkeep import mint_local_pki
@@ -170,6 +171,12 @@ def save_rust_state(data: dict[str, Any]) -> None:
 def is_rust_suite_installed() -> bool:
     st = load_rust_state()
     return bool(st.get("release_tag")) and (sanctum_root() / "bin" / "sanctum-mlx").is_file()
+
+
+def uses_a_coder() -> bool:
+    """False on a Mac with less than 60 GB: there 1 brain does all the work."""
+    plist = Path.home() / "Library" / "LaunchAgents" / "haus.sanctum.mlx-coder.plist"
+    return plist.is_file() or not is_rust_suite_installed()
 
 
 def is_operator_haus() -> bool:
@@ -525,7 +532,8 @@ def _way_back_line() -> str:
 
 
 NOBODY_TO_ASK = (
-    "The services are stopped, so there is nobody to ask. `sanctum haus start` starts them"
+    "A service that must answer is stopped, so there is nobody to ask. "
+    "`sanctum haus start` starts it"
 )
 
 
@@ -537,7 +545,7 @@ def _remove_retired_services() -> None:
         plist_path = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
         if plist_path.is_file():
             _launchctl("bootout", f"gui/{os.getuid()}/{label}")
-            plist_path.unlink()
+            plist_path.unlink(missing_ok=True)  # the heartbeat can do the same at this moment
 
 
 def services_in_launchd() -> dict[str, bool]:
@@ -547,13 +555,55 @@ def services_in_launchd() -> dict[str, bool]:
     return {label: _launchctl("print", f"{domain}/{label}") != 113 for label in installed}
 
 
-def lost_services() -> list[str]:
-    """The installed services that launchd does not have, although it has others of the suite.
+def parked_services() -> set[str]:
+    """The services that make room for a model on 2 Macs, until ``sanctum hive tb5 down``."""
+    from sanctum_cli.hive.tb5_autodock import is_cluster_process_alive
+    from sanctum_cli.hive.tb5_cluster import load_cluster_state
 
-    When launchd has none of them, the user ran ``sanctum haus stop``.
+    lease = load_cluster_state()
+    return set(lease.get("parked_services") or []) if is_cluster_process_alive(lease) else set()
+
+
+def services_away() -> tuple[list[str], list[str]]:
+    """The installed services that launchd does not have: the lost ones, and the ones that rest.
+
+    A service rests when the user stopped it, or when it makes room for a model on 2 Macs. When
+    launchd has none of them at all, the user ran ``sanctum haus stop``, and nothing is lost.
     """
     services = services_in_launchd()
-    return [label for label, there in services.items() if not there] if any(services.values()) else []
+    away = [label for label, there in services.items() if not there]
+    if not away or len(away) == len(services):
+        return [], []
+    on_purpose = agent.stopped_by_user() | parked_services()
+    return (
+        [label for label in away if label not in on_purpose],
+        [label for label in away if label in on_purpose],
+    )
+
+
+def lost_services() -> list[str]:
+    return services_away()[0]
+
+
+def services_without_a_file() -> list[str]:
+    """What ``sanctum haus install`` made, and whose file in LaunchAgents is gone since."""
+    agents_dir = Path.home() / "Library" / "LaunchAgents"
+    made = load_rust_state().get("launchagents") or []
+    return [
+        label
+        for label, _ in CORE_LAUNCHAGENTS
+        if label in made and not (agents_dir / f"{label}.plist").is_file()
+    ]
+
+
+def file_is_gone(labels: list[str]) -> str:
+    return f"The file that starts {', '.join(labels)} is gone. `sanctum haus install` writes it again."
+
+
+def services_problem() -> str:
+    """Which services macOS did not start although nobody wanted that, and the next step. Else ""."""
+    lost = lost_services() if has_daily_upkeep() else []
+    return f"macOS did not start {', '.join(lost)}. Run `sanctum haus start`." if lost else ""
 
 
 def _start_lost_services() -> list[str]:
@@ -562,6 +612,8 @@ def _start_lost_services() -> list[str]:
     Up to 1.0.22 an install or an update could lose the brain: launchd refused the new job, and
     nobody said so. And the pressure valve stopped the memory vault.
     """
+    if not has_daily_upkeep():
+        return []
     _remove_retired_services()
     agents_dir = Path.home() / "Library" / "LaunchAgents"
     return [label for label in lost_services() if load_job(agents_dir / f"{label}.plist", label)]
@@ -570,19 +622,23 @@ def _start_lost_services() -> list[str]:
 def _care_for_services() -> str:
     """The daily upkeep of the services. Returns the problem that is left, or ""."""
     _start_lost_services()
-    lost = lost_services()
-    return f"macOS did not start {', '.join(lost)}. Run `sanctum haus start`." if lost else ""
+    return services_problem()
 
 
 def _nothing_new(state: dict[str, Any], said: str, *, dry_run: bool) -> tuple[bool, str]:
     """There is no newer suite to install. But the one that is here must run."""
-    back = [] if dry_run else _start_lost_services()
+    if dry_run:
+        return True, said
+    back = _start_lost_services()
     if back:
         said = f"{said}. Started again, because macOS had lost it: {', '.join(back)}"
-    elif dry_run or not state.get(NO_ANSWER_YET):
-        return True, said
-    elif not _restart_suite(state):
-        return True, f"{said}. {NOBODY_TO_ASK}"
+    if problem := services_problem():
+        return False, f"{said}. {problem}"
+    if not back:
+        if not state.get(NO_ANSWER_YET):
+            return True, said
+        if not _restart_suite(state):
+            return True, f"{said}. {NOBODY_TO_ASK}"
     works, answer = _ask_suite(state)
     if works:
         return True, f"{said}. {answer[:1].upper()}{answer[1:]}"
@@ -1388,7 +1444,15 @@ def write_and_bootstrap_launchagents(
 
 
 def _launchctl(*args: str) -> int:
-    return subprocess.run(["launchctl", *args], capture_output=True, check=False).returncode
+    """The exit code of launchctl. -1: it does not answer, and that says nothing about the job."""
+    wait_s = 10 if args[0] == "print" else 120
+    try:
+        done = subprocess.run(
+            ["launchctl", *args], capture_output=True, timeout=wait_s, check=False
+        )
+    except subprocess.TimeoutExpired:
+        return -1
+    return done.returncode
 
 
 def start_job(plist_path: Path, label: str) -> bool:
@@ -1501,7 +1565,8 @@ def first_breath_greeting(
         mlx_up = False
         try:
             with httpx.Client(timeout=2.0, verify=verify_proxyd, transport=transport) as c:
-                proxyd_up = c.get("https://127.0.0.1:4040/health").status_code < 400
+                c.get("https://127.0.0.1:4040/health")  # any answer counts, see proxyd_health()
+                proxyd_up = True
         except Exception:
             proxyd_up = False
         if proxyd_up:
@@ -1863,10 +1928,13 @@ def update_rust_suite_if_needed(
     kept_tag = kept_suite().get("release_tag")
     way_back = f". `sanctum haus rollback` puts {kept_tag} back" if kept_tag else ""
     if not _restart_suite(st):
-        return True, f"{done}{way_back}. {NOBODY_TO_ASK}"
+        problem = services_problem()
+        return not problem, f"{done}{way_back}. {problem or NOBODY_TO_ASK}"
     works, said = _ask_suite(st, proxy_counts=proxy_counts)
     if works:
-        return True, f"{done}{', and ' if said else ''}{said}{way_back}"
+        done = f"{done}{', and ' if said else ''}{said}{way_back}"
+        problem = services_problem()
+        return not problem, f"{done}. {problem}" if problem else done
     return False, _go_back(st, done, said, proxy_counts=proxy_counts)
 
 
@@ -2132,6 +2200,8 @@ def haus_install(
         specs, agents_dir=home / "Library" / "LaunchAgents", boot=not skip_boot
     )
     console.print(f"  [green]✓[/] Installed {len(written)} LaunchAgents")
+    if not skip_boot:
+        agent.save_stopped(set())
     if not skip_boot and ca.read_bytes() != old_ca:
         # Step 5 has just started the others. Yoda on Signal has a job of its own.
         started = {path.stem for path in written}
@@ -2259,7 +2329,8 @@ def haus_status(
     ) if bin_dir.is_dir() else []
 
     certificates, problems = upkeep.report(sanctum_root()) if has_daily_upkeep() else (None, [])
-    lost = lost_services() if has_daily_upkeep() else []
+    lost, resting = services_away() if has_daily_upkeep() else ([], [])
+    gone = services_without_a_file() if has_daily_upkeep() else []
     info = {
         "installed": is_rust_suite_installed() or is_operator_haus(),
         "operator_haus": is_operator_haus(),
@@ -2271,6 +2342,8 @@ def haus_status(
         "certificates_end": certificates.ends.isoformat() if certificates else None,
         "upkeep_problems": problems,
         "lost_services": lost,
+        "resting_services": resting,
+        "services_without_a_file": gone,
         "suite_before": kept_suite().get("release_tag"),
         "suite_left_out": refused_suite(st).get("release_tag"),
     }
@@ -2282,7 +2355,8 @@ def haus_status(
     t.add_column("Service")
     t.add_column("State", justify="right")
     for name, ok in probes.items():
-        t.add_row(name, "[green]HEALTHY[/]" if ok else "[dim]offline[/]")
+        unused = name.startswith("mlx-coder") and not uses_a_coder()
+        t.add_row(name, "[green]HEALTHY[/]" if ok else f"[dim]{'not used' if unused else 'offline'}[/]")
     console.print(t)
     console.print(
         f"[dim]Release: {info['release_tag'] or 'not installed'} "
@@ -2296,8 +2370,12 @@ def haus_status(
     if certificates and not certificates.urgent:
         who = "Sanctum does not renew them" if certificates.cannot else "Sanctum renews them itself"
         console.print(f"[dim]Certificates: valid until {certificates.ends:%Y-%m-%d}. {who}.[/]")
+    if resting:
+        console.print(f"[dim]Stopped on purpose: {', '.join(resting)}.[/]")
     if lost:
         console.print(f"[red]✗[/] Not running: {', '.join(lost)}. `sanctum haus start` starts it.")
+    if gone:
+        console.print(f"[red]✗[/] {file_is_gone(gone)}")
     for problem in problems:
         console.print(f"[red]✗[/] {escape(problem)}")
 
@@ -2340,11 +2418,13 @@ def haus_rollback() -> None:
         raise typer.Exit(code=1) from exc
     console.print(f"[green]✓[/] The programs of {tag} are back.")
     state = load_rust_state()
-    works, said = True, NOBODY_TO_ASK
     if _restart_suite(state):
         works, said = _ask_suite(state)
-        said = f"{'[green]✓[/]' if works else '[red]✗[/]'} {escape(said[:1].upper() + said[1:])}"
-    console.print(f"{said}.")
+        said = f"{'[green]✓[/]' if works else '[red]✗[/]'} {escape(said[:1].upper() + said[1:])}."
+    else:
+        problem = services_problem()
+        works, said = not problem, f"[red]✗[/] {problem}" if problem else f"{NOBODY_TO_ASK}."
+    console.print(said)
     if refused_suite(state):
         console.print(_refusal(str(refused_suite(state).get("release_tag"))))
     if not works:
@@ -2354,18 +2434,36 @@ def haus_rollback() -> None:
 
 @app.command("start", help="Start/kickstart all installed Sanctum Rust LaunchAgents.")
 def haus_start() -> None:
-    agents_dir = Path.home() / "Library" / "LaunchAgents"
-    installed = [label for label, _ in CORE_LAUNCHAGENTS if (agents_dir / f"{label}.plist").is_file()]
+    agents_dir, parked, gone = Path.home() / "Library" / "LaunchAgents", parked_services(), []
+    installed = [
+        label
+        for label, _ in CORE_LAUNCHAGENTS
+        if (agents_dir / f"{label}.plist").is_file() and label not in parked
+    ]
     if has_daily_upkeep():
         if not installed:  # after `sanctum uninstall`, for example
             console.print(f"[red]✗[/] {NO_SUITE}.")
             raise typer.Exit(code=1)
         _remove_retired_services()
         upkeep.check_again(sanctum_root())
+        agent.save_stopped(set())
+        gone = services_without_a_file()
     refused = [label for label in installed if not start_job(agents_dir / f"{label}.plist", label)]
     console.print(f"[green]✓[/] Started/reloaded {len(installed) - len(refused)} Sanctum Rust services.")
+    if parked:
+        console.print(
+            f"[dim]Not started: {', '.join(sorted(parked))}. A model on 2 Macs needs the memory. "
+            "`sanctum hive tb5 down` ends it, and starts them.[/]"
+        )
     if refused:
-        console.print(f"[red]✗[/] macOS did not start {len(refused)} service(s): {', '.join(refused)}.")
+        console.print(
+            f"[red]✗[/] macOS did not start {len(refused)} service(s): {', '.join(refused)}. "
+            "Restart the Mac: macOS starts them all again when you log in. If that does not help, "
+            "run `sanctum haus install`. It writes the files again that start them."
+        )
+    if gone:
+        console.print(f"[red]✗[/] {file_is_gone(gone)}")
+    if refused or gone:
         raise typer.Exit(code=1)
 
 
@@ -2504,8 +2602,12 @@ def haus_heartbeat() -> None:
 
 @app.command("stop", help="Stop all installed Sanctum Rust LaunchAgents.")
 def haus_stop() -> None:
-    domain = f"gui/{os.getuid()}"
-    labels = (*dict(CORE_LAUNCHAGENTS), *RETIRED_LAUNCHAGENTS)
-    codes = [_launchctl("bootout", f"{domain}/{label}") for label in labels]
+    domain, labels = f"gui/{os.getuid()}", list(dict(CORE_LAUNCHAGENTS))
+    if has_daily_upkeep():
+        labels += RETIRED_LAUNCHAGENTS
+    codes = {label: _launchctl("bootout", f"{domain}/{label}") for label in labels}
     # 36 means that the job is still ending, so it stops too.
-    console.print(f"[green]✓[/] Stopped {sum(code in (0, 36) for code in codes)} Sanctum Rust services.")
+    stopped = {label for label, code in codes.items() if code in (0, 36)}
+    if has_daily_upkeep():
+        agent.save_stopped(agent.stopped_by_user() | stopped)
+    console.print(f"[green]✓[/] Stopped {len(stopped)} Sanctum Rust services.")

@@ -558,13 +558,15 @@ def run(
         "logs": lambda: _care_for_logs(root, now),
     }
     for name, work in parts.items():
-        if state.get(name, {}).get("day") == today:
+        before = state.get(name, {}) if state.get(name, {}).get("day") == today else {}
+        # macOS can take a lost service back, for example after a restart. So look at it each time.
+        if before and not (name == "services" and before.get("problem")):
             continue
         try:
             problem = work()
         except Exception as exc:  # whatever went wrong, the user must read it
             problem = f"The daily upkeep of the {name} failed: {exc}"
-        if problem is None:
+        if problem is None or (before and problem == before["problem"]):
             continue
         state[name] = {"day": today, "problem": problem}
         speak = True
@@ -588,8 +590,13 @@ def check_again(root: Path) -> None:
 
 
 def report(root: Path, now: dt.datetime | None = None) -> tuple[Certificates | None, list[str]]:
-    """For ``sanctum haus status``: the certificates, and the open problems."""
-    problems = _open_problems(_read_state(root))
+    """For ``sanctum haus status``: the certificates, and the open problems.
+
+    Without the services, because the status asks launchd about them itself.
+    """
+    state = _read_state(root)
+    state.pop("services", None)
+    problems = _open_problems(state)
     try:
         found = check_certificates(root / "certs", now)
     except (OSError, ValueError) as exc:
