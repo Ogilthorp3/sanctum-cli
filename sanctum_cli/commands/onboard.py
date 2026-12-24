@@ -55,7 +55,7 @@ from sanctum_cli.keychain import KeychainEntryMissingError
 from sanctum_cli.mesh.metrics import detect_ram_gb
 from sanctum_cli.net import heal, link, system
 from sanctum_cli.onboard_experience import chapter_banner, green_check, recap_card
-from sanctum_cli.providers.base import HealthSnapshot
+from sanctum_cli.providers.base import HealthSnapshot, is_key_problem
 from sanctum_cli.restic import restic_env_for_repo
 
 if TYPE_CHECKING:
@@ -1175,32 +1175,58 @@ def _run_family_setup(*, yes: bool) -> bool:
 
 # ── AI-provider chapter ("Your AI") ──────────────────────────────────
 # The first chapter that connects the user's models. It reuses the P4 cred-capture
-# pattern (prompt → fail-closed Keychain → best-effort trifecta mirror → health-
-# probe → revoke-on-failure), generalized from device admin secrets to AI-provider
-# API keys. Claude takes an Anthropic API key. Only on a Mac where a local Claude proxy
-# already answers is that proxy offered too (``via=proxy``, no Keychain write): it is not
-# in the download, and Anthropic does not let a product for other people offer a
-# claude.ai login (https://code.claude.com/docs/en/legal-and-compliance). Both keys are
-# captured masked into the Keychain and earn their persisted config ONLY on a
-# green health-probe — a rejected key REVOKES the entry and persists nothing
-# (fail-closed, mirroring _run_network_gear). Interactive by design, so ``--yes``
+# pattern (masked prompt → health-probe → Keychain → best-effort trifecta mirror),
+# generalized from device admin secrets to AI-provider API keys. Claude takes an Anthropic
+# API key. Only on a Mac where a program listens on the port of a local Claude proxy is that
+# proxy offered too (``via=proxy``, no Keychain write): it is not in the download, and
+# Anthropic does not let a product for other people offer a claude.ai login
+# (https://code.claude.com/docs/en/legal-and-compliance). A key is tried BEFORE it goes into
+# the Keychain, so a wrong one never replaces a good one, and only a key that works gets its
+# settings. Interactive by design, so ``--yes``
 # SKIPS the whole chapter (a scripted run against a closed stdin would hang). Every
 # external call — the claude-CLI presence/login probe, the proxy wiring, the
 # provider health() — is a module-level seam the tests monkeypatch, so no live API
 # call, no real ``claude`` shell-out, and no live network occurs in the suite.
-
-#: The Keychain (service, account) the Anthropic-API-key path captures the key
-#: under — the same pair ``cli.providers.claude.keychain`` defaults to, so the
-#: provider re-reads it at use time (registry.make_provider).
-_CLAUDE_KEYCHAIN = ("anthropic-api-key", "sanctum")
-#: The Keychain (service, account) for the Gemini key (matches the gemini default).
-_GEMINI_KEYCHAIN = ("google-ai-api-key", "sanctum")
 
 #: What Google says about a key without billing: https://aistudio.google.com/docs/terms
 GEMINI_FREE_KEY = (
     "With a free key, Google can use your words to improve its products, and people can read "
     "them. With a key that has billing, it does not."
 )
+
+
+@dataclass(frozen=True)
+class Cloud:
+    """A company whose model answers with the user's own API key."""
+
+    name: str
+    company: str
+    about: str
+    #: Service and account in the Keychain: the pair that ``cli.providers`` has as its default.
+    keychain: tuple[str, str]
+    #: What ``cli.providers`` gets. It names no model, so an update can bring a new one.
+    settings: dict[str, Any]
+
+
+CLOUDS = {
+    "claude": Cloud(
+        "Claude",
+        "Anthropic",
+        "Claude takes your own Anthropic API key. Anthropic bills what you use.\n"
+        "  [dim]Make one at https://platform.claude.com/settings/keys[/]",
+        ("anthropic-api-key", "sanctum"),
+        {"via": "direct", "endpoint": "https://api.anthropic.com"},
+    ),
+    "gemini": Cloud(
+        "Gemini",
+        "Google",
+        "Gemini takes your own Google AI key.\n"
+        f"  [dim]Make one at https://aistudio.google.com/apikey[/]\n  {GEMINI_FREE_KEY}",
+        ("google-ai-api-key", "sanctum"),
+        {"via": "direct"},
+    ),
+}
+
 #: The local claude-max-proxy endpoint the subscription path points the provider at
 #: (:3456; the old anthropic-proxy on :2001 was retired — see instance.yaml services).
 _CLAUDE_PROXY_ENDPOINT = "http://127.0.0.1:3456"
@@ -1276,20 +1302,19 @@ def _ensure_claude_proxy() -> None:
         agent.agent_restart(label)
 
 
-def _provider_health(kind: str, cfg: config.Config) -> HealthSnapshot:
+def _provider_health(kind: str, cfg: config.Config, key: str | None = None) -> HealthSnapshot:
     """Build provider ``kind`` from ``cfg`` and return its ``health()`` — a seam.
 
     Mirrors ``doctor._provider``: a provider that cannot even be constructed (a
     Keychain miss surfaces as ``LocalError`` at build time) OR whose ``health()``
     raises is reported as a non-ok snapshot rather than crashing onboarding. The
     tests monkeypatch THIS function so no provider is built and no live API/network
-    call fires; production builds the real provider, which re-reads the just-stored
-    key from the Keychain to authenticate the probe.
+    call fires. With ``key`` the provider takes that one, which is not in the Keychain yet.
     """
     from sanctum_cli.providers import make_provider
 
     try:
-        provider = make_provider(kind, cfg.cli.providers)
+        provider = make_provider(kind, cfg.cli.providers, key)
         return provider.health()
     except Exception as exc:  # build or health failure → fail-closed snapshot
         return HealthSnapshot(
@@ -1338,118 +1363,86 @@ def set_provider_config(
     target.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
 
 
-_CLAUDE_INSTALL_GUIDANCE = (
-    "[bold]Claude subscription not connected[/]\n\n"
-    "Sanctum routes your prompts to your Claude Max/Pro subscription through a "
-    "local proxy — no API charges. It needs the [cyan]claude[/] CLI installed and "
-    "logged in.\n\n"
-    "[bold]One next step:[/] install the Claude CLI, run [cyan]claude login[/], "
-    "then re-run [cyan]sanctum onboard[/].\n\n"
-    "[dim]Prefer an API key instead? Re-run and choose option 2 at the Claude "
-    "prompt.[/]"
-)
+def _run_claude_proxy() -> dict[str, Any] | None:
+    """The settings for the Claude proxy on this Mac, or ``None`` when it does not answer."""
+    why = "the `claude` command is not on this Mac, or nobody is logged in"
+    if _claude_cli_ready():
+        _ensure_claude_proxy()
+        claude_cfg: dict[str, Any] = {"via": "proxy", "endpoint": _CLAUDE_PROXY_ENDPOINT}
+        health = _provider_health("claude", _config_with_provider_overrides(claude=claude_cfg))
+        if health.ok:
+            console.print("  [green]✓[/] Claude connected (the proxy on this Mac)")
+            return claude_cfg
+        why = health.detail or "no response"
+    console.print(f"  [yellow]That proxy does not answer for Claude[/]: {escape(why)}.")
+    return None
 
 
-def _run_claude_subscription() -> dict[str, Any] | None:
-    """Subscription (``via=proxy``) path — returns the claude config or None.
+def key_on_this_mac(kind: str) -> str:
+    """The API key that the Keychain has already, or ""."""
+    service, account = CLOUDS[kind].keychain
+    try:
+        return keychain.read(account=account, service=service)
+    except LocalError:
+        return ""
 
-    Verifies the ``claude`` CLI is ready (installed + logged in); if not, shows the
-    calm install-guidance panel and returns None (persist NOTHING — no false
-    ``via=proxy``). If ready: wires the local proxy, health-probes it, and returns
-    the ``{via: proxy, endpoint}`` config ONLY on a green probe. A failing probe
-    surfaces the reason and returns None (nothing half-working persisted).
+
+def connect(kind: str, key: str) -> str:
+    """Try ``key``, and store it when it works. Returns "" then, else why it does not work.
+
+    The try comes first. A key with a typo, or a Mac without a network, must not cost the user the
+    key that works: Anthropic shows a key only once.
     """
-    if not _claude_cli_ready():
-        console.print(Panel.fit(_CLAUDE_INSTALL_GUIDANCE, border_style="yellow"))
-        return None
-    _ensure_claude_proxy()
-    claude_cfg: dict[str, Any] = {"via": "proxy", "endpoint": _CLAUDE_PROXY_ENDPOINT}
-    cfg = _config_with_provider_overrides(claude=claude_cfg)
-    health = _provider_health("claude", cfg)
+    cloud = CLOUDS[kind]
+    cfg = _config_with_provider_overrides(**{kind: cloud.settings})
+    health = _provider_health(kind, cfg, key)
     if not health.ok:
-        console.print(
-            f"  [yellow]Claude proxy not healthy[/] — {health.detail or 'no response'}. "
-            "Claude not configured; re-run after `claude login` or check "
-            "`sanctum proxy status`."
-        )
-        return None
-    console.print("  [green]✓[/] Claude connected (subscription, via proxy)")
-    return claude_cfg
-
-
-def _run_claude_api_key() -> dict[str, Any] | None:
-    """API-key (``via=direct``) path — masked key → store → probe → revoke-or-config.
-
-    Captures the masked Anthropic key into the Keychain FIRST (the provider re-reads
-    it from the Keychain to authenticate the health-probe — same ordering contract
-    as _run_network_gear), then probes. On a green probe returns the
-    ``{via: direct, endpoint}`` config; on a REJECTED key REVOKES the Keychain entry
-    and returns None (persist nothing — fail-closed). An empty key skips Claude.
-    """
-    console.print(
-        "\n  Claude takes your own Anthropic API key. Anthropic bills what you use.\n"
-        "  [dim]Make one at https://platform.claude.com/settings/keys[/]"
-    )
-    key = Prompt.ask(
-        "  Anthropic API key (enter to skip)", password=True, default="", show_default=False
-    ).strip()
-    if not key:
-        console.print("  [dim]no key entered — Claude skipped (add it later with `sanctum onboard`)[/]")
-        return None
-    service, account = _CLAUDE_KEYCHAIN
+        if is_key_problem(health.detail or ""):
+            return f"{cloud.company} does not accept this key"
+        return f"no good answer from {cloud.company} ({health.detail or 'nothing came back'})"
+    service, account = cloud.keychain
     store_device_secret(service=service, account=account, secret=key)
-    claude_cfg: dict[str, Any] = {"via": "direct", "endpoint": "https://api.anthropic.com"}
-    cfg = _config_with_provider_overrides(claude=claude_cfg)
-    health = _provider_health("claude", cfg)
-    if not health.ok:
-        _revoke_device_secret(service=service, account=account)
-        console.print(
-            f"  [red]✗[/] Claude not configured — the API key was rejected "
-            f"({health.detail or 'auth failed'}). Nothing written; re-run to retry."
-        )
-        return None
-    console.print("  [green]✓[/] Claude connected (API key)")
-    return claude_cfg
+    return ""
 
 
-def _run_gemini() -> dict[str, Any] | None:
-    """Gemini API-key path — masked key → store → probe → revoke-or-config.
+def who_answers_after(*new: str) -> str:
+    """Who answers ``sanctum chat`` after these keys are in.
 
-    Same fail-closed shape as the Claude API-key path: store the masked key FIRST,
-    probe, and persist the ``{model}`` config ONLY on a green probe; a rejected key
-    REVOKES the Keychain entry and returns None. An empty key skips Gemini.
+    A second key does not move the questions to another company, as long as the first one works.
+    The words may be private, and nobody asked for that change.
     """
-    console.print(
-        "\n  Gemini takes your own Google AI key.\n"
-        "  [dim]Make one at https://aistudio.google.com/apikey[/]\n"
-        f"  {GEMINI_FREE_KEY}"
-    )
+    cfg = config.ensure()
+    now = cfg.cli.default_provider if "default_provider" in cfg.cli.model_fields_set else ""
+    if now in new or (now in CLOUDS and _provider_health(now, cfg).ok):
+        return now
+    return new[0]
+
+
+def _run_api_key(kind: str) -> dict[str, Any] | None:
+    """Ask for the API key. The settings to write when it works, or ``None``.
+
+    Enter keeps the key that is on this Mac. That one is tried too, so the settings come back
+    after `sanctum keys restore`.
+    """
+    cloud = CLOUDS[kind]
+    kept = key_on_this_mac(kind)
+    console.print(f"\n  {cloud.about}")
+    enter = "enter keeps the one on this Mac" if kept else "enter to skip"
     key = Prompt.ask(
-        "  Google AI / Gemini API key (enter to skip)",
-        password=True,
-        default="",
-        show_default=False,
+        f"  {cloud.name} API key ({enter})", password=True, default="", show_default=False
     ).strip()
-    if not key:
+    if not key and not kept:
+        console.print(f"  [dim]no key, so {cloud.name} is skipped[/]")
+        return None
+    if problem := connect(kind, key or kept):
+        stays = "The key on this Mac stays as it is" if kept else "Nothing was stored"
         console.print(
-            "  [dim]Gemini skipped — add later with "
-            "`sanctum onboard` or store the key in your Keychain[/]"
+            f"  [red]✗[/] {cloud.name} is not connected: {escape(problem)}. {stays}. "
+            "`sanctum onboard` asks again."
         )
         return None
-    service, account = _GEMINI_KEYCHAIN
-    store_device_secret(service=service, account=account, secret=key)
-    gemini_cfg: dict[str, Any] = {"via": "direct"}
-    cfg = _config_with_provider_overrides(gemini=gemini_cfg)
-    health = _provider_health("gemini", cfg)
-    if not health.ok:
-        _revoke_device_secret(service=service, account=account)
-        console.print(
-            f"  [red]✗[/] Gemini not configured — the API key was rejected "
-            f"({health.detail or 'auth failed'}). Nothing written; re-run to retry."
-        )
-        return None
-    console.print("  [green]✓[/] Gemini connected (API key)")
-    return gemini_cfg
+    console.print(f"  [green]✓[/] {cloud.name} connected (API key)")
+    return dict(cloud.settings)
 
 
 def _config_with_provider_overrides(
@@ -1460,7 +1453,7 @@ def _config_with_provider_overrides(
     The health-probe builds the provider from a Config; before persisting we don't
     yet have the new ``via``/``model`` on disk, so ``make_provider`` gets a config with
     exactly the block that :func:`set_provider_config` will write: the probe then asks
-    for the model that ``sanctum chat`` will use, with the key that was just stored.
+    for the model that ``sanctum chat`` will use.
     Never written — purely the probe's input.
     """
     cfg = config.ensure()
@@ -1502,10 +1495,15 @@ def no_local_brain() -> str:
     return "Local brain: not on this Mac yet. Run `sanctum haus install`."
 
 
-def where_chat_goes(provider: str) -> str:
-    """With a key, the questions leave this Mac. Say so, and name the way that stays here."""
-    here = "" if _brain_needs() else "\n`sanctum chat --provider mlx_local` asks this Mac."
-    return f"`sanctum chat` now sends your questions to {provider.title()}.{here}"
+def where_chat_goes(answers: str, *new: str) -> str:
+    """With a key, the questions leave this Mac. Say who gets them, and how to ask the others."""
+    lines = [f"`sanctum chat` now sends your questions to {answers.title()}."]
+    lines += [
+        f"`sanctum chat --provider {name}` asks {name.title()}." for name in new if name != answers
+    ]
+    if not _brain_needs():
+        lines.append("`sanctum chat --provider mlx_local` asks this Mac.")
+    return "\n".join(lines)
 
 
 def _run_ai_providers(*, yes: bool) -> bool:
@@ -1516,10 +1514,9 @@ def _run_ai_providers(*, yes: bool) -> bool:
     enters no key / a rejected key configures nothing and returns False — never a
     false "connected" (design spec §2/§11). Interactive by design, so ``--yes``
     SKIPS (a scripted run against a closed stdin would hang) and returns False.
-    Claude takes an API key; a local Claude proxy is offered only where one answers. Both
-    the Anthropic and the Gemini path capture a masked key into the Keychain
-    and earn their persisted config ONLY on a green health-probe — a rejected key
-    REVOKES the entry and persists nothing. Each provider is independent: a
+    Claude takes an API key; a local Claude proxy is offered only where one may answer. A key
+    is tried first, and goes into the Keychain and the settings only when it works. Each
+    provider is independent: a
     failed/declined one never blocks the other. On success the verified
     ``cli.providers.{claude,gemini}`` blocks + ``cli.default_provider`` are written
     atomically (siblings preserved). The chapter is fully skippable. Non-blocking: the
@@ -1533,38 +1530,29 @@ def _run_ai_providers(*, yes: bool) -> bool:
         return False
 
     # ── Claude ──
-    choice = "2"
+    claude_cfg = None
     if _listens(_CLAUDE_PROXY_ENDPOINT):
         console.print(
             "\n  How do you want to connect Claude?\n"
-            f"    [bold]1[/] the Claude proxy that runs on this Mac ({_CLAUDE_PROXY_ENDPOINT})\n"
+            f"    [bold]1[/] a Claude proxy, if that is what runs at {_CLAUDE_PROXY_ENDPOINT}\n"
             "    [bold]2[/] Anthropic API key"
         )
-        choice = Prompt.ask("  choose", choices=["1", "2"], default="1")
-    claude_cfg = _run_claude_subscription() if choice == "1" else _run_claude_api_key()
+        if Prompt.ask("  choose", choices=["1", "2"], default="2") == "1":
+            claude_cfg = _run_claude_proxy()
+    claude_cfg = claude_cfg or _run_api_key("claude")
 
     # ── Gemini ──
-    gemini_cfg = _run_gemini()
+    gemini_cfg = _run_api_key("gemini")
 
     # ── Persist what was verified (each independent) ──
-    if claude_cfg is None and gemini_cfg is None:
-        console.print("  [dim]no AI provider connected[/]")
+    new = [name for name, cfg in (("claude", claude_cfg), ("gemini", gemini_cfg)) if cfg]
+    if not new:
+        console.print("  [dim]no AI provider was added[/]")
         return False
-
-    # Default to Claude when it configured, else Gemini — the verified provider the
-    # user most likely wants first.
-    default_provider = "claude" if claude_cfg is not None else "gemini"
-    set_provider_config(claude=claude_cfg, gemini=gemini_cfg, default_provider=default_provider)
-    summary = " · ".join(
-        bit
-        for bit in (
-            "Claude ✓" if claude_cfg is not None else "",
-            "Gemini ✓" if gemini_cfg is not None else "",
-        )
-        if bit
-    )
-    console.print(f"  [green]✓[/] AI configured — {summary}")
-    for line in where_chat_goes(default_provider).splitlines():
+    answers = who_answers_after(*new)
+    set_provider_config(claude=claude_cfg, gemini=gemini_cfg, default_provider=answers)
+    console.print(f"  [green]✓[/] AI configured: {' · '.join(f'{name.title()} ✓' for name in new)}")
+    for line in where_chat_goes(answers, *new).splitlines():
         console.print(f"  {line}")
     return True
 
@@ -1931,9 +1919,9 @@ def _choose_ha_phone(*, token: str | None) -> str:
 
     phones = ha_green.phone_services(token=token)
     known = phone_without_asking(phones)
-    # After a change of phone, Home Assistant still lists the old one.
-    if known and len(phones) > 1 and Confirm.ask(
-        f"  Alerts go to {known}. Choose another phone?", default=False
+    # The way to another phone, and to no phone: Google or Apple can read what an alert says.
+    if known and len(phones) > 0 and Confirm.ask(
+        f"  Alerts go to {known}. Change that?", default=False
     ):
         known = None
     if known is not None:

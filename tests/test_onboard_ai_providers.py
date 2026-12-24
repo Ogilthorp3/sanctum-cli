@@ -1,19 +1,12 @@
 """sanctum onboard — AI-provider chapter (``_run_ai_providers``, Task 1).
 
-The chapter reuses the P4 cred-capture pattern (prompt → fail-closed Keychain →
-best-effort trifecta mirror → health-probe → revoke-on-failure), generalized from
-device admin secrets to AI-provider API keys:
-
   * Claude — an Anthropic API key (``via=direct``, Keychain
-    ``anthropic-api-key``/``sanctum``). Only where a local Claude proxy already answers is
-    that proxy offered too (``via=proxy``, no Keychain write).
+    ``anthropic-api-key``/``sanctum``). Only where a program listens on the port of a local
+    Claude proxy is that proxy offered too (``via=proxy``, no Keychain write).
   * Gemini — Google AI / Gemini API key (Keychain ``google-ai-api-key``/``sanctum``).
 
-Military-grade fail-closed contract (mirrors ``_run_network_gear``): a provider is
-declared "configured" ONLY when its health-probe genuinely succeeds. A REJECTED
-API key REVOKES the just-written Keychain entry and persists NO ``via=direct``
-config; a MISSING/not-logged-in ``claude`` CLI persists NOTHING and shows the
-install-guidance panel. Nothing half-working is ever left behind.
+A key is tried first. It goes into the Keychain, and its settings into instance.yaml, only
+when it works. A key that does not work changes nothing.
 
 Every test mocks the Keychain-write seam, the provider ``health()`` seam, and the
 ``claude``-CLI presence/login probe — NO live API call, NO real ``claude``
@@ -34,7 +27,8 @@ from typer.testing import CliRunner
 
 from sanctum_cli import config, recipes
 from sanctum_cli.cli import app
-from sanctum_cli.commands import onboard, setup_page
+from sanctum_cli.commands import onboard, setup, setup_page
+from sanctum_cli.keychain import KeychainEntryMissingError
 from sanctum_cli.providers.base import HealthSnapshot
 
 if TYPE_CHECKING:
@@ -74,9 +68,8 @@ def _no_real_keychain_write(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_proxy_wiring(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A local Claude proxy answers by default, and wiring it never touches launchctl."""
+    """Wiring a local Claude proxy never touches launchctl."""
     monkeypatch.setattr("sanctum_cli.commands.onboard._ensure_claude_proxy", lambda: None)
-    monkeypatch.setattr("sanctum_cli.commands.onboard._listens", lambda url: True)
 
 
 # ── Persistence helper (atomic YAML write, mirrors set_device_reference) ──
@@ -240,7 +233,7 @@ def test_ai_providers_yes_skips_without_prompting_or_writing(
     health_called = {"n": 0}
     monkeypatch.setattr(
         "sanctum_cli.commands.onboard._provider_health",
-        lambda kind, cfg: health_called.__setitem__("n", health_called["n"] + 1) or _ok(),
+        lambda *_: health_called.__setitem__("n", health_called["n"] + 1) or _ok(),
     )
     store_called = {"n": 0}
     monkeypatch.setattr(
@@ -300,152 +293,244 @@ def _invoke_family_onboard_interactive(input_text: str) -> tuple[int, str]:
     return result.exit_code, " ".join(result.stdout.split())
 
 
-# ── Claude subscription path (via=proxy, no Keychain) ────────────────
+# ── What the setup does with a key ───────────────────────────────────
+
+PROXY = {"via": "proxy", "endpoint": "http://127.0.0.1:3456"}
+CLAUDE = {"via": "direct", "endpoint": "https://api.anthropic.com"}
+GEMINI = {"via": "direct"}
+CLAUDE_KEY, GEMINI_KEY = "anthropic-api-key", "google-ai-api-key"
 
 
-def test_claude_subscription_ready_persists_via_proxy_no_keychain(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+class Companies:
+    """The Keychain, and what the 2 companies and the local proxy say to a key."""
+
+    def __init__(self, settings: Path) -> None:
+        self.settings = settings
+        self.kept: dict[str, str] = {}
+        self.good = {"sk-ant-good", "sk-ant-new", "AIza-good"}
+        self.refusal = "AuthenticationError: Error code: 401 - invalid x-api-key"
+        self.proxy_answers = False
+
+    def health(self, kind: str, cfg: config.Config, key: str | None = None) -> HealthSnapshot:
+        if kind == "claude" and cfg.cli.providers.claude.via == "proxy":
+            return _ok() if self.proxy_answers else _bad("ConnectError: refused")
+        service = CLAUDE_KEY if kind == "claude" else GEMINI_KEY
+        return _ok() if (key or self.kept.get(service)) in self.good else _bad(self.refusal)
+
+    def cli(self) -> dict[str, Any]:
+        """The ``cli`` part of the settings file."""
+        text = self.settings.read_text(encoding="utf-8") if self.settings.exists() else ""
+        return (yaml.safe_load(text) or {}).get("cli", {})
+
+
+@pytest.fixture
+def companies(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Companies:
+    state = Companies(tmp_path / "instance.yaml")
+
+    def read(account: str, service: str) -> str:
+        assert account == "sanctum"
+        if service not in state.kept:
+            raise KeychainEntryMissingError(f"Keychain entry missing: {service}")
+        return state.kept[service]
+
+    def store(*, service: str, account: str, secret: str) -> None:
+        assert account == "sanctum"
+        state.kept[service] = secret
+
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(state.settings))
+    monkeypatch.setattr(onboard.keychain, "read", read)
+    monkeypatch.setattr(onboard, "store_device_secret", store)
+    monkeypatch.setattr(onboard, "_provider_health", state.health)
+    monkeypatch.setattr(onboard, "_listens", lambda url: False)
+    monkeypatch.setattr(onboard, "_brain_needs", lambda: "")
+    return state
+
+
+def _in_the_terminal(monkeypatch: pytest.MonkeyPatch, *answers: str) -> str:
+    """The user gives 1 answer to each question. Returns all that is on the screen."""
+    left = list(answers)
+
+    def ask(question: str, **options: Any) -> str:
+        onboard.console.print(question)
+        return left.pop(0) or options["default"]
+
+    monkeypatch.setattr(onboard.Prompt, "ask", staticmethod(ask))
+    with onboard.console.capture() as said:
+        onboard._run_ai_providers(yes=False)
+    assert left == [], "nobody asked for these answers"
+    return " ".join(said.get().split())
+
+
+def _in_the_browser(claude: str, gemini: str) -> str:
+    """The same 2 keys on the page of ``sanctum setup``. Nobody presses the button for ""."""
+    said = [
+        setup.do_action("provider", "save", {"kind": kind, "key": key})
+        for kind, key in (("claude", claude), ("gemini", gemini))
+        if key
+    ]
+    return " ".join(str(result["detail"]) for result in said)
+
+
+@pytest.mark.parametrize("browser", [False, True])
+@pytest.mark.parametrize(
+    ("keys", "service", "settings"),
+    [
+        (("sk-ant-good", ""), CLAUDE_KEY, {"claude": CLAUDE}),
+        # No name of a model: an update can bring a new one when Google retires the old one.
+        (("", "AIza-good"), GEMINI_KEY, {"gemini": GEMINI}),
+    ],
+)
+def test_a_key_that_works_is_stored_with_its_settings(
+    monkeypatch: pytest.MonkeyPatch,
+    companies: Companies,
+    keys: tuple[str, str],
+    service: str,
+    settings: dict[str, Any],
+    browser: bool,
 ) -> None:
-    """Subscription default + claude CLI ready + passing proxy health → via=proxy.
+    said = _in_the_browser(*keys) if browser else _in_the_terminal(monkeypatch, *keys)
+    assert companies.kept == {service: "".join(keys)}
+    assert companies.cli() == {"providers": settings, "default_provider": next(iter(settings))}
+    assert "connected" in said
 
-    No Keychain write on the subscription path (the Max subscription bills through
-    the local proxy, no API key); the proxy is wired; a green proxy health-probe
-    earns the persisted ``cli.providers.claude.via=proxy`` + endpoint.
-    """
-    inst = tmp_path / "instance.yaml"
-    inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")
-    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
 
-    monkeypatch.setattr("sanctum_cli.commands.onboard._claude_cli_ready", lambda: True)
-    wired = {"n": 0}
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard._ensure_claude_proxy",
-        lambda: wired.__setitem__("n", wired["n"] + 1),
-    )
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard._provider_health",
-        lambda kind, cfg: _ok() if kind == "claude" else _bad(),
-    )
-    store_called = {"n": 0}
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard.store_device_secret",
-        lambda **k: store_called.__setitem__("n", store_called["n"] + 1),
-    )
+@pytest.mark.parametrize("browser", [False, True])
+@pytest.mark.parametrize("before", ["", "sk-ant-good"])
+@pytest.mark.parametrize(
+    ("refusal", "words"),
+    [
+        ("AuthenticationError: Error code: 401 - invalid x-api-key", "does not accept this key"),
+        ("APIConnectionError: Connection error.", "no good answer from Anthropic"),
+    ],
+)
+def test_a_key_that_does_not_work_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    companies: Companies,
+    before: str,
+    refusal: str,
+    words: str,
+    browser: bool,
+) -> None:
+    """Anthropic shows a key only once. A typo in a second setup deleted the key that worked."""
+    companies.refusal = refusal
+    config.ensure()
+    if before:
+        companies.kept[CLAUDE_KEY] = before
+        onboard.set_provider_config(claude=CLAUDE, default_provider="claude")
+    kept, settings = dict(companies.kept), companies.cli()
+    keys = ("sk-ant-typo", "")
+    said = _in_the_browser(*keys) if browser else _in_the_terminal(monkeypatch, *keys)
+    assert (companies.kept, companies.cli()) == (kept, settings)
+    assert words in said
+    if browser:
+        assert "Nothing was changed" in said
+    else:
+        assert ("The key on this Mac stays as it is" in said) is bool(before)
+        assert ("Nothing was stored" in said) is not bool(before)
 
-    code, out = _invoke_family_onboard_interactive(
-        "\n\n"  # proceed? / run real backup? (defaults)
-        "1\n"  # Claude: subscription (the default, made explicit)
-        "\n"  # Gemini: skip (empty key)
-    )
+
+@pytest.mark.parametrize("browser", [False, True])
+def test_the_settings_come_back_for_a_key_that_is_on_this_mac(
+    monkeypatch: pytest.MonkeyPatch, companies: Companies, browser: bool
+) -> None:
+    """After ``sanctum keys restore`` on a new Mac, the key is there and the settings are not."""
+    companies.kept[CLAUDE_KEY] = "sk-ant-good"
+    if browser:
+        said = str(setup.do_action("provider", "save", {"kind": "claude", "key": " "})["detail"])
+    else:
+        said = _in_the_terminal(monkeypatch, "", "")
+        assert "Claude API key (enter keeps the one on this Mac)" in said
+        assert "Gemini API key (enter to skip)" in said
+    assert "Claude connected" in said
+    assert companies.kept == {CLAUDE_KEY: "sk-ant-good"}
+    assert companies.cli() == {"providers": {"claude": CLAUDE}, "default_provider": "claude"}
+
+
+@pytest.mark.parametrize("browser", [False, True])
+@pytest.mark.parametrize(
+    ("before", "keys", "answers"),
+    [
+        ("claude", ("", "AIza-good"), "claude"),
+        ("gemini", ("sk-ant-new", ""), "gemini"),
+        ("claude does not work", ("", "AIza-good"), "gemini"),
+        ("mlx_local", ("sk-ant-new", ""), "claude"),
+        ("", ("sk-ant-new", "AIza-good"), "claude"),
+    ],
+)
+def test_a_second_key_moves_nobodys_questions(
+    monkeypatch: pytest.MonkeyPatch,
+    companies: Companies,
+    before: str,
+    keys: tuple[str, str],
+    answers: str,
+    browser: bool,
+) -> None:
+    """The words may be private. A new key for Google took them away from Anthropic."""
+    config.ensure()
+    provider = before.split(" ", 1)[0]
+    if provider == "claude":
+        companies.kept[CLAUDE_KEY] = "sk-ant-good" if before == provider else "sk-ant-gone"
+        onboard.set_provider_config(claude=CLAUDE)
+    elif provider == "gemini":
+        companies.kept[GEMINI_KEY] = "AIza-good"
+        onboard.set_provider_config(gemini=GEMINI)
+    if provider:
+        onboard.set_provider_config(default_provider=provider)
+    said = _in_the_browser(*keys) if browser else _in_the_terminal(monkeypatch, *keys)
+    assert companies.cli()["default_provider"] == answers
+    assert f"`sanctum chat` now sends your questions to {answers.title()}." in said
+    for other in ("claude", "gemini"):
+        new = bool(keys[("claude", "gemini").index(other)])
+        assert (f"`sanctum chat --provider {other}` asks" in said) is (new and other != answers)
+
+
+@pytest.mark.parametrize("needs", ["", "It needs 16 GB of memory, and this Mac has 8 GB."])
+def test_nobody_gets_the_way_to_a_brain_that_this_mac_can_never_have(
+    monkeypatch: pytest.MonkeyPatch, companies: Companies, needs: str
+) -> None:
+    monkeypatch.setattr(onboard, "_brain_needs", lambda: needs)
+    said = _in_the_terminal(monkeypatch, "sk-ant-good", "")
+    assert ("`sanctum chat --provider mlx_local` asks this Mac." in said) is (needs == "")
+    assert companies.kept
+
+
+def test_without_a_key_nothing_is_tried_or_stored(
+    monkeypatch: pytest.MonkeyPatch, companies: Companies
+) -> None:
+    monkeypatch.setattr(onboard, "_provider_health", lambda *_: pytest.fail("no key, no probe"))
+    said = _in_the_terminal(monkeypatch, "", "")
+    assert "no key, so Claude is skipped" in said
+    assert "no key, so Gemini is skipped" in said
+    assert (companies.kept, companies.cli()) == ({}, {})
+
+
+def test_the_key_is_not_on_the_screen(companies: Companies) -> None:
+    """The real question, on the way through the whole onboarding."""
+    code, out = _invoke_family_onboard_interactive("\n\nsk-ant-good\nAIza-good\n")
     assert code == 0, out
-    assert wired["n"] == 1  # the proxy was wired
-    assert store_called["n"] == 0  # NO keychain write on the subscription path
-    data = yaml.safe_load(inst.read_text(encoding="utf-8"))
-    claude = data["cli"]["providers"]["claude"]
-    assert claude["via"] == "proxy"
-    assert claude["endpoint"] == "http://127.0.0.1:3456"
-    assert "Claude" in out
+    assert "sk-ant-good" not in out
+    assert "AIza-good" not in out
+    assert "https://platform.claude.com/settings/keys" in out
+    assert "AI configured: Claude ✓ · Gemini ✓" in out
+    assert companies.kept == {CLAUDE_KEY: "sk-ant-good", GEMINI_KEY: "AIza-good"}
 
 
-def test_claude_subscription_default_no_explicit_choice(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("kind", ["claude", "gemini"])
+def test_a_new_key_is_tried_before_it_is_in_the_keychain(
+    monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    """Pressing enter on the Claude choice takes the subscription default (option 1)."""
-    inst = tmp_path / "instance.yaml"
-    inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")
-    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
-    monkeypatch.setattr("sanctum_cli.commands.onboard._claude_cli_ready", lambda: True)
-    monkeypatch.setattr("sanctum_cli.commands.onboard._provider_health", lambda kind, cfg: _ok())
+    monkeypatch.setattr("sanctum_cli.keychain.read", lambda **_: pytest.fail("the old key"))
+    cfg = onboard._config_with_provider_overrides(**{kind: onboard.CLOUDS[kind].settings})
+    asked: list[str] = []
 
-    code, out = _invoke_family_onboard_interactive(
-        "\n\n"
-        "\n"  # Claude: ENTER → default subscription
-        "\n"  # Gemini: skip
-    )
-    assert code == 0, out
-    data = yaml.safe_load(inst.read_text(encoding="utf-8"))
-    assert data["cli"]["providers"]["claude"]["via"] == "proxy"
+    def ask(provider: Any) -> HealthSnapshot:
+        asked.append(provider._api_key)
+        return _ok()
 
-
-def test_claude_subscription_cli_not_ready_persists_nothing_shows_guidance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Subscription chosen but the claude CLI is missing/not-logged-in.
-
-    Fail-closed: persist NOTHING for Claude (no false via=proxy), do NOT wire the
-    proxy, and show the calm install-guidance panel with the one next action.
-    """
-    inst = tmp_path / "instance.yaml"
-    inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")
-    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
-
-    monkeypatch.setattr("sanctum_cli.commands.onboard._claude_cli_ready", lambda: False)
-    wired = {"n": 0}
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard._ensure_claude_proxy",
-        lambda: wired.__setitem__("n", wired["n"] + 1),
-    )
-    # If a health-probe is reached for claude, that is itself a bug (nothing to probe).
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard._provider_health",
-        lambda kind, cfg: _bad("should not probe claude") if kind == "claude" else _ok(),
-    )
-
-    code, out = _invoke_family_onboard_interactive(
-        "\n\n"
-        "1\n"  # subscription
-        "\n"  # Gemini: skip
-    )
-    assert code == 0, out  # non-blocking
-    assert wired["n"] == 0  # proxy NOT wired on a not-ready CLI
-    assert "claude login" in out  # the install guidance's one next action
-    data = yaml.safe_load(inst.read_text(encoding="utf-8")) or {}
-    # No claude provider block persisted (persist-nothing on the not-ready path).
-    claude = data.get("cli", {}).get("providers", {}).get("claude")
-    assert claude is None or "via" not in claude
-
-
-# ── Claude API-key path (via=direct, Keychain anthropic-api-key) ─────
-
-
-def test_claude_api_key_accepted_stores_and_persists_via_direct(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """API-key choice → masked key → store_device_secret → green health → via=direct."""
-    inst = tmp_path / "instance.yaml"
-    inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")
-    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
-
-    stored: dict[str, Any] = {}
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard.store_device_secret",
-        lambda *, service, account, secret: stored.update(
-            service=service, account=account, secret=secret
-        ),
-    )
-    monkeypatch.setattr("sanctum_cli.commands.onboard._provider_health", lambda kind, cfg: _ok())
-    revoked = {"n": 0}
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard._revoke_device_secret",
-        lambda **k: revoked.__setitem__("n", revoked["n"] + 1),
-    )
-
-    code, out = _invoke_family_onboard_interactive(
-        "\n\n"
-        "2\n"  # Claude: API key
-        "sk-ant-secret\n"  # masked key
-        "\n"  # Gemini: skip
-    )
-    assert code == 0, out
-    assert "sk-ant-secret" not in out  # masked
-    assert stored == {
-        "service": "anthropic-api-key",
-        "account": "sanctum",
-        "secret": "sk-ant-secret",
-    }
-    assert revoked["n"] == 0  # accepted key → no revoke
-    data = yaml.safe_load(inst.read_text(encoding="utf-8"))
-    assert data["cli"]["providers"]["claude"]["via"] == "direct"
+    provider = {"claude": "claude.ClaudeProvider", "gemini": "gemini.GeminiProvider"}[kind]
+    monkeypatch.setattr(f"sanctum_cli.providers.{provider}.health", ask)
+    assert onboard._provider_health(kind, cfg, "new-key").ok
+    assert asked == ["new-key"]
 
 
 def test_the_key_is_tried_with_the_model_that_chat_will_use(
@@ -460,166 +545,10 @@ def test_the_key_is_tried_with_the_model_that_chat_will_use(
         encoding="utf-8",
     )
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
-    new = {"via": "direct", "endpoint": "https://api.anthropic.com"}
-    tried = onboard._config_with_provider_overrides(claude=new).cli.providers.claude
+    tried = onboard._config_with_provider_overrides(claude=CLAUDE).cli.providers.claude
     assert tried.model == "claude-opus-5-6"
-    onboard.set_provider_config(claude=new, default_provider="claude")
+    onboard.set_provider_config(claude=CLAUDE, default_provider="claude")
     assert config.load(inst).cli.providers.claude == tried
-
-
-def test_claude_api_key_rejected_revokes_and_persists_no_direct(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A REJECTED Anthropic key → revoke the Keychain entry; persist NO via=direct.
-
-    Fail-closed (mirrors the network-gear rejected-probe path): the secret is
-    written FIRST (the provider re-reads it from the Keychain to authenticate the
-    health-probe), then probed; a failing probe REVOKES the write and persists
-    nothing, so a bad key leaves nothing usable behind.
-    """
-    inst = tmp_path / "instance.yaml"
-    inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")
-    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
-
-    order: list[str] = []
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard.store_device_secret",
-        lambda **k: order.append("store"),
-    )
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard._provider_health",
-        lambda kind, cfg: order.append("probe") or _bad("401 unauthorized"),
-    )
-    revoked: dict[str, Any] = {}
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard._revoke_device_secret",
-        lambda *, service, account: revoked.update(service=service, account=account),
-    )
-
-    code, out = _invoke_family_onboard_interactive(
-        "\n\n"
-        "2\n"  # API key
-        "sk-bad\n"  # rejected by the health-probe
-        "\n"  # Gemini: skip
-    )
-    assert code == 0, out  # non-blocking
-    # Write precedes probe (the load-bearing contract: health re-reads the key).
-    assert order == ["store", "probe"]
-    assert revoked == {"service": "anthropic-api-key", "account": "sanctum"}
-    data = yaml.safe_load(inst.read_text(encoding="utf-8")) or {}
-    claude = data.get("cli", {}).get("providers", {}).get("claude")
-    assert claude is None or claude.get("via") != "direct"
-    assert "not configured" in out or "rejected" in out
-
-
-# ── No local Claude proxy: the normal Mac ────────────────────────────
-
-
-def test_without_a_local_proxy_claude_only_takes_an_api_key(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """No question about a login: the first answer after the 2 defaults is already the key."""
-    inst = tmp_path / "instance.yaml"
-    inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")
-    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
-    asked: list[str] = []
-    monkeypatch.setattr(onboard, "_listens", lambda url: bool(asked.append(url)))
-    monkeypatch.setattr(onboard, "_provider_health", lambda kind, cfg: _ok())
-
-    code, out = _invoke_family_onboard_interactive("\n\nsk-ant-secret\n\n")
-    assert code == 0, out
-    assert asked == ["http://127.0.0.1:3456"]
-    assert "How do you want to connect Claude" not in out
-    assert "subscription" not in out
-    assert "https://platform.claude.com/settings/keys" in out
-    assert "sk-ant-secret" not in out
-    data = yaml.safe_load(inst.read_text(encoding="utf-8"))
-    assert data["cli"]["providers"]["claude"]["via"] == "direct"
-
-
-def test_without_a_local_proxy_enter_skips_claude(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    inst = tmp_path / "instance.yaml"
-    inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")
-    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
-    monkeypatch.setattr(onboard, "_listens", lambda url: False)
-    monkeypatch.setattr(onboard, "_provider_health", lambda kind, cfg: pytest.fail("no key, no probe"))
-
-    code, out = _invoke_family_onboard_interactive("\n\n\n\n")
-    assert code == 0, out
-    assert "Claude skipped" in out
-    assert "cli" not in (yaml.safe_load(inst.read_text(encoding="utf-8")) or {})
-
-
-@pytest.mark.parametrize(
-    ("keys", "provider"), [("sk-ant-secret\n\n", "Claude"), ("\nAIza-secret\n", "Gemini")]
-)
-@pytest.mark.parametrize("needs", ["", "It needs 16 GB of memory, and this Mac has 8 GB."])
-def test_after_a_key_the_user_knows_where_the_questions_go(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keys: str, provider: str, needs: str
-) -> None:
-    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(tmp_path / "instance.yaml"))
-    monkeypatch.setattr(onboard, "_listens", lambda url: False)
-    monkeypatch.setattr(onboard, "_provider_health", lambda kind, cfg: _ok())
-    monkeypatch.setattr(onboard, "_brain_needs", lambda: needs)
-
-    code, out = _invoke_family_onboard_interactive(f"\n\n{keys}")
-    assert code == 0, out
-    assert f"`sanctum chat` now sends your questions to {provider}." in out
-    # Nobody gets the way to a brain that this Mac can never have.
-    assert ("`sanctum chat --provider mlx_local` asks this Mac." in out) == (needs == "")
-
-
-def test_listens_tells_an_open_door_from_a_closed_one() -> None:
-    import socket
-
-    with socket.socket() as door:
-        door.bind(("127.0.0.1", 0))
-        door.listen(1)
-        url = f"http://127.0.0.1:{door.getsockname()[1]}/v1"
-        assert REAL_LISTENS(url) is True
-    assert REAL_LISTENS(url) is False
-    assert REAL_LISTENS("http://127.0.0.1:port") is False
-
-
-# ── Gemini API-key path ──────────────────────────────────────────────
-
-
-def test_gemini_key_accepted_stores_and_persists(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Gemini key → store_device_secret(google-ai-api-key) → green health → persisted."""
-    inst = tmp_path / "instance.yaml"
-    inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")
-    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
-
-    # Skip Claude cleanly (subscription, not ready → persist nothing for claude).
-    monkeypatch.setattr("sanctum_cli.commands.onboard._claude_cli_ready", lambda: False)
-    stored: dict[str, Any] = {}
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard.store_device_secret",
-        lambda *, service, account, secret: stored.update(
-            service=service, account=account, secret=secret
-        ),
-    )
-    monkeypatch.setattr("sanctum_cli.commands.onboard._provider_health", lambda kind, cfg: _ok())
-
-    code, out = _invoke_family_onboard_interactive(
-        "\n\n"
-        "1\n"  # Claude subscription (CLI not ready → skipped)
-        "gm-secret-key\n"  # Gemini key
-    )
-    assert code == 0, out
-    assert "gm-secret-key" not in out  # masked
-    assert stored == {
-        "service": "google-ai-api-key",
-        "account": "sanctum",
-        "secret": "gm-secret-key",
-    }
-    data = yaml.safe_load(inst.read_text(encoding="utf-8"))
-    # No name of a model: an update can bring a new one when Google retires the old one.
-    assert data["cli"]["providers"]["gemini"] == {"via": "direct"}
 
 
 def test_the_setup_says_what_google_does_with_the_words_of_a_free_key(
@@ -633,70 +562,63 @@ def test_the_setup_says_what_google_does_with_the_words_of_a_free_key(
         return ""
 
     monkeypatch.setattr(onboard.Prompt, "ask", ask)
-    assert onboard._run_gemini() is None
+    assert onboard._run_api_key("gemini") is None
     assert "Google can use your words" in said[0]
     assert "https://aistudio.google.com/apikey" in said[0]
     assert onboard.GEMINI_FREE_KEY in setup_page.PAGE
 
 
-def test_gemini_key_rejected_revokes_and_persists_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+# ── A Claude proxy that runs on this Mac ─────────────────────────────
+
+
+@pytest.fixture
+def proxy(monkeypatch: pytest.MonkeyPatch, companies: Companies) -> Companies:
+    """A program listens on the port of the proxy, and somebody is logged in."""
+    companies.proxy_answers = True
+    monkeypatch.setattr(onboard, "_listens", lambda url: url == "http://127.0.0.1:3456")
+    monkeypatch.setattr(onboard, "_claude_cli_ready", lambda: True)
+    return companies
+
+
+def test_a_proxy_that_answers_needs_no_key(
+    monkeypatch: pytest.MonkeyPatch, proxy: Companies
 ) -> None:
-    """A REJECTED Gemini key → revoke the Keychain entry; persist no gemini block."""
-    inst = tmp_path / "instance.yaml"
-    inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")
-    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
-
-    monkeypatch.setattr("sanctum_cli.commands.onboard._claude_cli_ready", lambda: False)
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard.store_device_secret", lambda **k: None
-    )
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard._provider_health", lambda kind, cfg: _bad("403")
-    )
-    revoked: dict[str, Any] = {}
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard._revoke_device_secret",
-        lambda *, service, account: revoked.update(service=service, account=account),
-    )
-
-    code, out = _invoke_family_onboard_interactive(
-        "\n\n"
-        "1\n"  # Claude subscription (not ready → skipped)
-        "gm-bad\n"  # Gemini rejected
-    )
-    assert code == 0, out
-    assert revoked == {"service": "google-ai-api-key", "account": "sanctum"}
-    data = yaml.safe_load(inst.read_text(encoding="utf-8")) or {}
-    gemini = data.get("cli", {}).get("providers", {}).get("gemini")
-    assert gemini is None  # nothing persisted for a rejected key
+    said = _in_the_terminal(monkeypatch, "1", "")
+    assert proxy.cli() == {"providers": {"claude": PROXY}, "default_provider": "claude"}
+    assert proxy.kept == {}
+    assert "Claude connected (the proxy on this Mac)" in said
 
 
-def test_gemini_skipped_with_empty_key(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("logged_in", [True, False])
+def test_after_a_proxy_that_does_not_answer_the_key_is_asked(
+    monkeypatch: pytest.MonkeyPatch, proxy: Companies, logged_in: bool
 ) -> None:
-    """An empty Gemini key skips Gemini (add later) without a store or probe."""
-    inst = tmp_path / "instance.yaml"
-    inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")
-    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
+    """Something else can listen on that port. That was the end of the way for Claude."""
+    proxy.proxy_answers = False
+    monkeypatch.setattr(onboard, "_claude_cli_ready", lambda: logged_in)
+    said = _in_the_terminal(monkeypatch, "1", "sk-ant-good", "")
+    assert "That proxy does not answer for Claude" in said
+    assert ("the `claude` command is not on this Mac, or nobody is logged in" in said) != logged_in
+    assert proxy.cli()["providers"] == {"claude": CLAUDE}
 
-    monkeypatch.setattr("sanctum_cli.commands.onboard._claude_cli_ready", lambda: False)
-    store_called = {"n": 0}
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard.store_device_secret",
-        lambda **k: store_called.__setitem__("n", store_called["n"] + 1),
-    )
-    monkeypatch.setattr("sanctum_cli.commands.onboard._provider_health", lambda kind, cfg: _ok())
 
-    code, out = _invoke_family_onboard_interactive(
-        "\n\n"
-        "1\n"  # Claude subscription (not ready → skipped)
-        "\n"  # Gemini: empty → skip
-    )
-    assert code == 0, out
-    assert store_called["n"] == 0
-    data = yaml.safe_load(inst.read_text(encoding="utf-8")) or {}
-    assert "gemini" not in data.get("cli", {}).get("providers", {})
+def test_enter_at_the_question_about_the_proxy_means_the_key(
+    monkeypatch: pytest.MonkeyPatch, proxy: Companies
+) -> None:
+    _in_the_terminal(monkeypatch, "", "sk-ant-good", "")
+    assert proxy.cli()["providers"] == {"claude": CLAUDE}
+
+
+def test_listens_tells_an_open_door_from_a_closed_one() -> None:
+    import socket
+
+    with socket.socket() as door:
+        door.bind(("127.0.0.1", 0))
+        door.listen(1)
+        url = f"http://127.0.0.1:{door.getsockname()[1]}/v1"
+        assert REAL_LISTENS(url) is True
+    assert REAL_LISTENS(url) is False
+    assert REAL_LISTENS("http://127.0.0.1:port") is False
 
 
 # ── _claude_cli_ready seam (shutil.which + login probe) ──────────────

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from sanctum_cli import recipes
+from sanctum_cli import config, recipes
 from sanctum_cli.commands import backup_schedule, haus_cmd, setup, tailnet
 from sanctum_cli.commands.setup_page import PAGE
 
@@ -319,29 +319,23 @@ def test_apply_maps_returncode(monkeypatch: pytest.MonkeyPatch) -> None:
 def _patch_provider(monkeypatch: pytest.MonkeyPatch, *, healthy: bool) -> dict[str, object]:
     from sanctum_cli.commands import onboard
 
-    log: dict[str, object] = {"stored": None, "revoked": None, "config": None}
-    monkeypatch.setattr(onboard, "_CLAUDE_KEYCHAIN", ("anthropic-api-key", "sanctum"))
-    monkeypatch.setattr(onboard, "_GEMINI_KEYCHAIN", ("google-ai-api-key", "sanctum"))
+    log: dict[str, object] = {"stored": None, "config": None}
     monkeypatch.setattr(
         onboard, "store_device_secret", lambda **k: log.__setitem__("stored", k["service"])
     )
     monkeypatch.setattr(onboard, "_config_with_provider_overrides", lambda **k: object())
     monkeypatch.setattr(
-        onboard, "_provider_health", lambda name, cfg: types.SimpleNamespace(ok=healthy, detail="x")
-    )
-    monkeypatch.setattr(
-        onboard, "_revoke_device_secret", lambda **k: log.__setitem__("revoked", k["service"])
+        onboard, "_provider_health", lambda *_: types.SimpleNamespace(ok=healthy, detail="x")
     )
     monkeypatch.setattr(onboard, "set_provider_config", lambda **k: log.__setitem__("config", k))
     return log
 
 
-def test_provider_rejected_key_is_revoked(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_provider_rejected_key_is_not_stored(monkeypatch: pytest.MonkeyPatch) -> None:
     log = _patch_provider(monkeypatch, healthy=False)
     res = setup.do_action("provider", "save", {"kind": "claude", "key": "sk-bad"})
     assert res["ok"] is False
-    assert log["revoked"] == "anthropic-api-key"  # fail-closed
-    assert log["config"] is None  # nothing persisted
+    assert log == {"stored": None, "config": None}
 
 
 def test_provider_good_key_persists(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -350,8 +344,28 @@ def test_provider_good_key_persists(monkeypatch: pytest.MonkeyPatch) -> None:
     assert res["ok"] is True
     assert "`sanctum chat` now sends your questions to Gemini." in str(res["detail"])
     assert log["stored"] == "google-ai-api-key"
-    assert log["revoked"] is None
     assert log["config"] is not None
+
+
+@pytest.mark.parametrize("command", [True, False])
+def test_the_tailscale_app_alone_brings_no_command(
+    monkeypatch: pytest.MonkeyPatch, _stub_probes: None, command: bool
+) -> None:
+    """The page told a user of the app to type ``sudo tailscale up``, which is not there."""
+    monkeypatch.setattr(setup.shutil, "which", lambda _name: "/x/tailscale" if command else None)
+    step = setup.gather_state()["steps"]["tailscale_installed"]
+    assert (step["status"], step["command"]) == ("ok", command)
+    pane = PAGE[PAGE.index("    const appOnly = ") : PAGE.index("(STATE.policy ? `")]
+    assert "appOnly?'<p class=\"sub\">Open the Tailscale app and sign in" in pane
+
+
+def test_the_ai_pane_knows_the_key_that_is_there(
+    monkeypatch: pytest.MonkeyPatch, _stub_probes: None
+) -> None:
+    from sanctum_cli.commands import onboard
+
+    monkeypatch.setattr(onboard, "key_on_this_mac", lambda kind: "k" if kind == "gemini" else "")
+    assert setup.gather_state()["steps"]["ai"]["keys"] == ["gemini"]
 
 
 def test_the_ai_pane_says_when_there_is_no_local_brain(
@@ -492,6 +506,18 @@ def test_backup_save_writes_policy_preserving_blocks(
     assert data["cli"]["default_provider"] == "mlx_local"
     assert data["services"]["ha_green"]["enabled"] is True
     assert (inst.parent / "instance.yaml.bak").exists()
+
+
+def test_the_backup_step_can_come_before_the_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """It wrote a file without a name, and then no command could read the settings."""
+    inst = tmp_path / "instance.yaml"
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
+    assert setup.do_action("backup", "save", {"default_recipe": "code"})["ok"] is True
+    cfg = config.load(inst)
+    assert cfg.instance.name
+    assert cfg.cli.default_recipe == "code"
 
 
 def test_backup_save_names_a_daily_backup_with_another_recipe(

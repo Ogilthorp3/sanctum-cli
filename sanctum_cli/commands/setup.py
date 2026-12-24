@@ -292,7 +292,11 @@ def gather_state() -> dict[str, Any]:
             else {"status": "todo", "detail": "not named yet", "name": None}
         ),
         "tailscale_installed": (
-            {"status": "ok", "detail": "Tailscale is installed"}
+            {
+                "status": "ok",
+                "detail": "Tailscale is installed",
+                "command": bool(shutil.which("tailscale")),  # the app does not bring it
+            }
             if _tailscale_installed()
             else {"status": "todo", "detail": "Tailscale not found — install it below"}
         ),
@@ -315,7 +319,11 @@ def gather_state() -> dict[str, Any]:
         bstep = {"status": "todo", "detail": "no backups yet — install restic below"}
     steps["backup"] = {**backup, **bstep, "restic": restic}
 
-    steps["ai"] = {"status": "unknown", "detail": onboard.no_local_brain()}
+    steps["ai"] = {
+        "status": "unknown",
+        "detail": onboard.no_local_brain(),
+        "keys": [kind for kind in onboard.CLOUDS if onboard.key_on_this_mac(kind)],
+    }
 
     # Topology is a real (seconds-long) scan — always on-demand via /probe/network.
     steps["network"] = {
@@ -664,50 +672,37 @@ def _act_apply() -> dict[str, Any]:
 
 
 def _act_provider(kind: str, key: str) -> dict[str, Any]:
-    """Store an API key, health-probe it, and persist routing on success — or revoke
-    on rejection. Reuses onboard's fail-closed provider seams verbatim. An
-    instance.yaml that does not load stops it before the key is stored."""
+    """Try an API key, and store it with its settings when it works. An empty field means the
+    key that is on this Mac already. An instance.yaml that does not load stops it first."""
     from sanctum_cli.commands import onboard
 
     kind = kind.strip().lower()
-    key = key.strip()
-    if kind not in ("claude", "gemini"):
+    if kind not in onboard.CLOUDS:
         return {"ok": False, "detail": "unknown provider"}
+    cloud = onboard.CLOUDS[kind]
+    key = key.strip() or onboard.key_on_this_mac(kind)
     if not key:
         return {"ok": False, "detail": "enter an API key, or skip this step"}
-    service, account = onboard._CLAUDE_KEYCHAIN if kind == "claude" else onboard._GEMINI_KEYCHAIN
-    try:  # loads instance.yaml, so it runs before anything is stored
-        if kind == "claude":
-            cfg = onboard._config_with_provider_overrides(
-                claude={"via": "direct", "endpoint": "https://api.anthropic.com"}
-            )
-        else:
-            cfg = onboard._config_with_provider_overrides(gemini={"via": "direct"})
+    try:
+        problem = onboard.connect(kind, key)
     except ConfigError as exc:
         return {"ok": False, "detail": f"nothing stored: {_config_error_detail(exc)}"}
-    onboard.store_device_secret(service=service, account=account, secret=key)
-    health = onboard._provider_health(kind, cfg)
-    if not health.ok:
-        onboard._revoke_device_secret(service=service, account=account)
-        return {
-            "ok": False,
-            "detail": f"the key was rejected ({health.detail or 'auth failed'}) — nothing stored.",
-        }
+    if problem:
+        return {"ok": False, "detail": f"not connected: {problem}. Nothing was changed."}
     try:
-        if kind == "claude":
-            onboard.set_provider_config(
-                claude={"via": "direct", "endpoint": "https://api.anthropic.com"},
-                default_provider="claude",
-            )
-        else:
-            onboard.set_provider_config(gemini={"via": "direct"}, default_provider="gemini")
+        answers = onboard.who_answers_after(kind)
+        onboard.set_provider_config(
+            claude=dict(cloud.settings) if kind == "claude" else None,
+            gemini=dict(cloud.settings) if kind == "gemini" else None,
+            default_provider=answers,
+        )
     except ConfigError as exc:
         detail = _config_error_detail(exc)
         return {
             "ok": False,
             "detail": f"the key works and is stored, but routing was not saved: {detail}",
         }
-    return {"ok": True, "detail": f"{kind.title()} connected. {onboard.where_chat_goes(kind)}"}
+    return {"ok": True, "detail": f"{cloud.name} connected. {onboard.where_chat_goes(answers, kind)}"}
 
 
 def _act_backup(payload: dict[str, Any]) -> dict[str, Any]:
@@ -745,7 +740,10 @@ def _act_backup(payload: dict[str, Any]) -> dict[str, Any]:
 
     target = config.instance_path()
     try:
-        # A file that does not load is reported, never replaced by just this policy.
+        # A file that does not load is reported, never replaced by just this policy. A new file
+        # gets its name first, because no command can read one without it.
+        if not target.exists():
+            config.scaffold_instance(target)
         data = config.load_raw_if_present(target)
     except ConfigError as exc:
         return {"ok": False, "detail": f"nothing saved: {_config_error_detail(exc)}"}
@@ -765,8 +763,7 @@ def _act_backup(payload: dict[str, Any]) -> dict[str, Any]:
             )
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
-    # Only a *named* box can fully validate (Config requires the instance block);
-    # before naming, the write above is still well-formed YAML the loader will pick up.
+    # An older file without the ``instance`` block did not load before this step either.
     if isinstance(data.get("instance"), dict):
         try:
             config.load(target)
@@ -990,6 +987,8 @@ def _act_ha(payload: dict[str, Any]) -> dict[str, Any]:
     detail = f"verified ✓ — Home Assistant{suffix} is running"
     if phone is None:
         detail += ". To choose the phone that gets alerts, run `sanctum onboard` in the terminal"
+    elif phone:
+        detail += f". Alerts go to {phone}. `sanctum onboard` in the terminal changes that"
     return {"ok": True, "detail": detail}
 
 

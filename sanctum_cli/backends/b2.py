@@ -65,9 +65,9 @@ KEYCHAIN_ACCOUNT_RESTIC = "sanctum-backup"
 B2_AUTH_URL = "https://api.backblazeb2.com/b2api/v3/b2_authorize_account"
 B2_HTTP_TIMEOUT_S = 10
 RESTIC_TIMEOUT_S = 30
-# No store at this address, and a wrong key:
 # https://restic.readthedocs.io/en/stable/075_scripting.html#exit-codes
-RESTIC_CANNOT_OPEN = (10, 12)
+RESTIC_NO_STORE = 10
+RESTIC_WRONG_KEY = 12
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,8 +291,11 @@ def _round_trip(repo: str, env: dict[str, str]) -> None:
 # ─── A store from before ────────────────────────────────────────────
 
 
-def _opens(repo: str, env: dict[str, str]) -> bool:
-    """Does this key open the store? It only reads, so the newest backup stays the newest."""
+def _opens(repo: str, env: dict[str, str]) -> bool | None:
+    """Does this key open the store? ``None``: there is no store, only an empty bucket.
+
+    It only reads, so the newest backup stays the newest.
+    """
     try:
         proc = subprocess.run(
             ["restic", "-r", repo, "cat", "config", "--no-lock"],
@@ -305,11 +308,14 @@ def _opens(repo: str, env: dict[str, str]) -> bool:
     except subprocess.TimeoutExpired:
         said = f"no answer within {RESTIC_TIMEOUT_S} seconds"
     else:
-        if proc.returncode in (0, *RESTIC_CANNOT_OPEN):
+        if proc.returncode == RESTIC_NO_STORE:
+            return None
+        if proc.returncode in (0, RESTIC_WRONG_KEY):
             return proc.returncode == 0
         said = (proc.stderr.strip().splitlines() or ["restic gave no reason"])[-1]
     msg = f"could not look into your store {repo}: {said}"
-    raise UserError(msg, fix="check your internet connection, then try again")
+    fix = "check your internet connection, and run `brew upgrade restic`. Then try again"
+    raise UserError(msg, fix=fix)
 
 
 def _store_to_use_again(
@@ -328,11 +334,16 @@ def _store_to_use_again(
     }
     if not old:
         return None
-    ours: list[str] = []
-    if keychain.exists(KEYCHAIN_ACCOUNT_RESTIC, KEYCHAIN_SERVICE_RESTIC):
-        key = keychain.read(account=KEYCHAIN_ACCOUNT_RESTIC, service=KEYCHAIN_SERVICE_RESTIC)
-        env = {**env, "RESTIC_PASSWORD": key}
-        ours = [name for name, repo in old.items() if _opens(repo, env)]
+    has_key = keychain.exists(KEYCHAIN_ACCOUNT_RESTIC, KEYCHAIN_SERVICE_RESTIC)
+    key = (
+        keychain.read(account=KEYCHAIN_ACCOUNT_RESTIC, service=KEYCHAIN_SERVICE_RESTIC)
+        if has_key
+        else "there is no key"  # it opens nothing, but restic says if there is a store
+    )
+    opens = {name: _opens(repo, {**env, "RESTIC_PASSWORD": key}) for name, repo in old.items()}
+    ours = [name for name, it_does in opens.items() if it_does]
+    # A setup that broke before `restic init` leaves an empty bucket. Nothing is lost in it.
+    old = {name: repo for name, repo in old.items() if opens[name] is not None}
     for name in ours:
         if Confirm.ask(
             f"\n  Your account has a store from Sanctum: [cyan]{name}[/]. Use it again?", default=True
@@ -342,7 +353,7 @@ def _store_to_use_again(
                 "  [cyan]sanctum backup restore ID ~/Restored[/] brings the files of one back."
             )
             return name
-    if ours:
+    if ours or not old:
         return None
     console.print(
         f"\n  Your account has a store from Sanctum: [cyan]{', '.join(old)}[/].\n"

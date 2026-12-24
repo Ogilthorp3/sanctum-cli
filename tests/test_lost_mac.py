@@ -330,6 +330,21 @@ def test_without_its_key_the_old_store_cannot_be_used(cloud: Cloud, key: str | N
     assert (cloud.made, cloud.store_in_the_settings()) == ([], None)
 
 
+@pytest.mark.parametrize("key", [None, "the key of the empty one"])
+@pytest.mark.parametrize("another", [False, True])
+def test_an_empty_bucket_is_no_lost_store(cloud: Cloud, another: bool, key: str | None) -> None:
+    """The first setup ended after it made the bucket, and before the store was in it."""
+    cloud.buckets.append("sanctum-restic-empty-cd34")
+    if key:
+        cloud.mac.keychain[BACKUP_KEY] = key
+    if another:
+        cloud.has_the_store_of(OLD_KEY)
+    said = cloud.setup("\n\n")
+    assert "empty" not in said
+    assert ("Its key is not on this Mac" in said) is another
+    assert cloud.store_in_the_settings() == f"{cloud.address}{cloud.made[0]}"
+
+
 def test_without_the_key_file_there_is_a_new_store(cloud: Cloud) -> None:
     cloud.has_the_store_of(OLD_KEY)
     said = cloud.setup("\n\n")

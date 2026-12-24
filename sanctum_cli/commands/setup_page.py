@@ -214,6 +214,7 @@ $('#next').onclick = async ()=>{
 };
 
 // ── panes ──────────────────────────────────────────────────────────────────
+const keyHint = (kind, form)=> STATE.steps.ai.keys.includes(kind) ? 'A key is on this Mac. Empty means that one.' : form;
 const daily = (b)=> b.daily
   ? `<div class="card"><h3>Every day</h3><p class="sub">Your Mac makes a backup every day at ${esc(b.daily)}.</p></div>`
   : b.daily_command
@@ -262,6 +263,7 @@ const HTML = {
     const s=STATE.steps;
     const installed = s.tailscale_installed.status==='ok';
     const credOK = s.oauth.status==='ok';
+    const appOnly = installed && !s.tailscale_installed.command;
     return `<h1>Connect your private network</h1>
       <p class="lede">Sanctum reaches your devices over Tailscale — an encrypted private network only you can see.</p>
 
@@ -273,8 +275,8 @@ const HTML = {
 
       <div class="card">
         <h3>2 · Connect this Mac</h3>
-        <p class="sub">Run this once and sign in with your Tailscale account (it opens your browser).</p>
-        ${cmd('sudo tailscale up')}
+        ${appOnly?'<p class="sub">Open the Tailscale app and sign in with your Tailscale account.</p>'
+          :'<p class="sub">Run this once and sign in with your Tailscale account (it opens your browser).</p>'+cmd('sudo tailscale up')}
       </div>`+(STATE.policy ? `
 
       <div class="card">
@@ -344,13 +346,13 @@ const HTML = {
     <p class="lede">Optional. With a key, <b>sanctum chat</b> sends your questions to Claude or Gemini.</p>
     <div class="card">
       <h3>Claude</h3><p class="sub">Paste an Anthropic API key. It's verified, then stored in your keychain.</p>
-      <input type="password" id="claudekey" placeholder="sk-ant-..." />
+      <input type="password" id="claudekey" placeholder="${keyHint('claude','sk-ant-...')}" />
       <div class="row" style="margin-top:12px"><button class="btn" id="claudesave">Connect Claude</button></div>
       <div class="result" id="clauderes"></div>
     </div>
     <div class="card">
       <h3>Gemini</h3><p class="sub">Paste a Google AI key (optional). With a free key, Google can use your words to improve its products, and people can read them. With a key that has billing, it does not.</p>
-      <input type="password" id="geminikey" placeholder="AIza..." />
+      <input type="password" id="geminikey" placeholder="${keyHint('gemini','AIza...')}" />
       <div class="row" style="margin-top:12px"><button class="btn" id="geminisave">Connect Gemini</button></div>
       <div class="result" id="geminires"></div>
     </div>

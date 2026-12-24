@@ -185,15 +185,15 @@ def _choose(
     *,
     before: str = "",
     answer: str | None = None,
-    another: bool | None = None,
+    change: bool | None = None,
 ) -> tuple[str, list[dict[str, Any]], str]:
-    """``another`` is the answer to "Choose another phone?". None: nobody may ask that."""
+    """``change`` is the answer to "Change that?". ``None``: nobody may ask that."""
     asked: list[dict[str, Any]] = []
 
     def confirm(text: str, *, default: bool) -> bool:
-        assert (text, default) == (f"  Alerts go to {before}. Choose another phone?", False)
-        assert another is not None, "there is no other phone"
-        return another
+        assert (text, default) == (f"  Alerts go to {before}. Change that?", False)
+        assert change is not None, "there is no list to choose from"
+        return change
 
     def ask(text: str, **k: Any) -> str:
         asked.append(k)
@@ -225,20 +225,23 @@ def test_a_new_phone_can_take_over_while_the_old_one_is_still_listed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     phones = ["mobile_app_old", "mobile_app_new"]
-    kept = _choose(monkeypatch, phones, before="mobile_app_old", another=False)
+    kept = _choose(monkeypatch, phones, before="mobile_app_old", change=False)
     assert kept[:2] == ("mobile_app_old", [])
     phone, asked, said = _choose(
-        monkeypatch, phones, before="mobile_app_old", another=True, answer="2"
+        monkeypatch, phones, before="mobile_app_old", change=True, answer="2"
     )
     assert (phone, asked) == ("mobile_app_new", [{"choices": ["0", "1", "2"]}])
     assert "1 mobile_app_old 2 mobile_app_new" in said
 
 
-def test_the_phone_of_the_last_pairing_stays_without_a_question(
+def test_the_phone_of_the_last_pairing_stays_until_the_user_changes_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     only = ["mobile_app_ben"]
-    assert _choose(monkeypatch, only, before="mobile_app_ben")[:2] == ("mobile_app_ben", [])
+    kept = _choose(monkeypatch, only, before="mobile_app_ben", change=False)
+    assert kept[:2] == ("mobile_app_ben", [])
+    # The way to no phone at all, also with only 1 phone.
+    assert _choose(monkeypatch, only, before="mobile_app_ben", change=True, answer="0")[0] == ""
     # Home Assistant gives no list: that is no reason to forget the phone.
     assert _choose(monkeypatch, [], before="mobile_app_ben")[:2] == ("mobile_app_ben", [])
     # The phone is gone from Home Assistant: ask again.
