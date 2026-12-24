@@ -362,6 +362,8 @@ def _ask_for_the_token(*, auto_open: bool, account_id: str = "") -> _R2Creds:
         f"\n[bold]Step 1.[/] Open the R2 API Tokens page and click "
         f"[cyan]Create API Token[/]. Choose the permission [bold]{TOKEN_PERMISSION}[/]: "
         f"Sanctum lists and makes buckets, and the other permissions cannot do that.\n"
+        f"Is R2 new for your account? Then Cloudflare first shows a checkout, also for the free "
+        f"10 GB, and it can ask for a payment card.\n"
         f"[dim]{R2_DASHBOARD_URL}[/]"
     )
     if auto_open:

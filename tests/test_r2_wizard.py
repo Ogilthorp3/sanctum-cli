@@ -249,6 +249,9 @@ def test_full_wizard_happy_path(
     assert result.exit_code == 0, result.stdout + (result.stderr or "")
     assert "done" in result.stdout.lower() or "cloud_backup" in result.stdout.lower()
     assert "r2.cloudflarestorage.com" in result.stdout
+    said = " ".join(result.stdout.split())
+    assert "Cloudflare first shows a checkout, also for the free 10 GB" in said
+    assert "it can ask for a payment card" in said
 
 
 def test_wizard_reports_a_file_that_broke_before_the_persist_step(

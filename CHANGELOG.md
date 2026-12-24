@@ -97,6 +97,8 @@ The chat:
 - **A question with your own API key gets an answer.** Before, the setup said that Claude is connected,
   but the chat asked for a model that Anthropic does not have. Now it asks `claude-opus-5-6`, and for
   Google `gemini-3.8-flash`. The setup tries your key with the same model.
+- **The setup of R2 names the checkout.** Cloudflare asks a new user to add R2 at a checkout, also for
+  the free 10 GB, and it can ask for a payment card. Now you know that before you open the page.
 - **A question and a text go together:** `cat notes.txt | sanctum chat "Sum this up"`, or
   `sanctum chat -f notes.txt "Sum this up"`. Before, the text from the pipe was left out, and nothing
   said so. With `-f` the program refused the question.
