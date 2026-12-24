@@ -672,37 +672,31 @@ def _act_apply() -> dict[str, Any]:
 
 
 def _act_provider(kind: str, key: str) -> dict[str, Any]:
-    """Try an API key, and store it with its settings when it works. An empty field means the
-    key that is on this Mac already. An instance.yaml that does not load stops it first."""
+    """Try an API key, and store it with its settings when it works. An empty field means what
+    is on this Mac already. An instance.yaml that does not load stops it first."""
     from sanctum_cli.commands import onboard
 
     kind = kind.strip().lower()
     if kind not in onboard.CLOUDS:
         return {"ok": False, "detail": "unknown provider"}
-    cloud = onboard.CLOUDS[kind]
-    key = key.strip() or onboard.key_on_this_mac(kind)
-    if not key:
+    key = key.strip()
+    if not key and not onboard.key_on_this_mac(kind):
         return {"ok": False, "detail": "enter an API key, or skip this step"}
     try:
-        problem = onboard.connect(kind, key)
+        found = onboard.connect(kind, key)
     except ConfigError as exc:
         return {"ok": False, "detail": f"nothing stored: {_config_error_detail(exc)}"}
-    if problem:
-        return {"ok": False, "detail": f"not connected: {problem}. Nothing was changed."}
+    if found.problem:
+        return {"ok": False, "detail": f"not connected: {found.problem}. Nothing was changed."}
     try:
-        answers = onboard.who_answers_after(kind)
-        onboard.set_provider_config(
-            claude=dict(cloud.settings) if kind == "claude" else None,
-            gemini=dict(cloud.settings) if kind == "gemini" else None,
-            default_provider=answers,
-        )
+        where = onboard.save_connections({kind: found})
     except ConfigError as exc:
         detail = _config_error_detail(exc)
         return {
             "ok": False,
             "detail": f"the key works and is stored, but routing was not saved: {detail}",
         }
-    return {"ok": True, "detail": f"{cloud.name} connected. {onboard.where_chat_goes(answers, kind)}"}
+    return {"ok": True, "detail": f"{onboard.CLOUDS[kind].name} connected. {where}"}
 
 
 def _act_backup(payload: dict[str, Any]) -> dict[str, Any]:

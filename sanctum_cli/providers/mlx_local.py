@@ -65,6 +65,12 @@ def _resolve_bearer_token(endpoint: str) -> str | None:
     return None
 
 
+def _why_it_broke_off(problem: Any) -> str:
+    """The engine stops in the middle after 15 minutes, or after a fault of the GPU."""
+    said = problem.get("type") if isinstance(problem, dict) else None
+    return "timeout" if said == "timeout" else "broke off"
+
+
 class MlxLocalProvider(Provider):
     name = "mlx_local"
     capabilities = Capability.CHAT | Capability.STREAMING
@@ -114,7 +120,7 @@ class MlxLocalProvider(Provider):
             return
         if self._is_proxy:
             # The proxy waits 300 seconds for an answer in 1 piece, and a small Mac needs more time
-            # for a long one. Word by word there is no such limit.
+            # for a long one. Word by word, only the 15 minutes of the engine count.
             if answer := "".join(self._words({**body, "stream": True})):
                 yield answer
             return
@@ -130,6 +136,8 @@ class MlxLocalProvider(Provider):
                 yield content
 
     def _words(self, body: dict[str, Any]) -> Iterator[str]:
+        """The answer word by word. Our own engine always says how it ended."""
+        ended = None
         with self._client.stream("POST", "/v1/chat/completions", json=body) as response:
             response.raise_for_status()
             for line in lines_of(response):
@@ -142,15 +150,22 @@ class MlxLocalProvider(Provider):
                     obj = json.loads(payload)
                 except json.JSONDecodeError:
                     continue
+                if problem := obj.get("error"):
+                    ended = _why_it_broke_off(problem)
+                    self.stop_reason = ended
+                    continue
                 choices = obj.get("choices") or []
                 if not choices:
                     continue
-                if ended := choices[0].get("finish_reason"):
-                    self.stop_reason = ENDED_EARLY.get(ended)
+                if reason := choices[0].get("finish_reason"):
+                    ended = reason
+                    self.stop_reason = ENDED_EARLY.get(reason)
                 delta = choices[0].get("delta") or {}
                 text = delta.get("content")
                 if text:
                     yield text
+        if self._is_proxy and not ended:
+            self.stop_reason = "broke off"
 
     def health(self) -> HealthSnapshot:
         if self._is_proxy:

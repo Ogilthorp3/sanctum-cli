@@ -33,6 +33,8 @@ CONTENT_PATTERNS: list[tuple[str, re.Pattern[bytes]]] = [
     ("github-token", re.compile(rb"gh[pousr]_[A-Za-z0-9_]{36,}")),
     ("google-oauth-client-secret", re.compile(rb"GOCSPX-[A-Za-z0-9_\-]{20,}")),
     ("google-api-key", re.compile(rb"AIza[0-9A-Za-z_\-]{35}")),
+    # The keys that Google makes since May 2026.
+    ("google-api-key", re.compile(rb"(?<![A-Za-z0-9_\-])AQ\.[A-Za-z0-9_\-]{35,}")),
     ("slack-token", re.compile(rb"xox[baprs]-[A-Za-z0-9-]{10,}")),
     (
         "private-key-block",
@@ -46,7 +48,8 @@ CONTENT_PATTERNS: list[tuple[str, re.Pattern[bytes]]] = [
         "ssh-private-key",
         re.compile(rb"-----BEGIN (?:RSA |OPENSSH |EC |DSA |PGP )?PRIVATE KEY-----"),
     ),
-    ("pgp-private-key", re.compile(rb"-----BEGIN PGP PRIVATE KEY BLOCK-----")),
+    # "[ ]" is a space. Written so, this file does not find itself.
+    ("pgp-private-key", re.compile(rb"-----BEGIN PGP PRIVATE[ ]KEY BLOCK-----")),
     (
         "jwt-with-likely-secret",
         re.compile(rb"eyJ[A-Za-z0-9_\-]{20,}\.eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}"),

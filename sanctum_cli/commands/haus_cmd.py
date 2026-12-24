@@ -65,7 +65,7 @@ from sanctum_cli.mesh.metrics import detect_chip, detect_ram_gb
 from sanctum_cli.upkeep import mint_local_pki
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
 console = Console()
 app = typer.Typer(
@@ -87,6 +87,7 @@ _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 # How long an old process may take to end before launchd takes its successor.
 JOB_END_WAIT_S = 60.0
 STILL_ENDING = 36  # launchctl: the job goes, but its process needs some more seconds
+NO_REPLY = -1  # launchctl did not answer in time, and that says nothing about the job
 
 
 def _is_valid_sha256(digest: str | None) -> bool:
@@ -457,6 +458,21 @@ def _keep_suite(new_sha256: str) -> None:
     new.replace(kept)
 
 
+def _remove_programs_that_left(before: list[str], now: list[str]) -> None:
+    """Remove the programs that the new suite no longer has. ``suite-before`` still has them.
+
+    Without this they stay for good: the state names only the programs of the new suite, and an
+    uninstall removes only what the state names.
+    """
+    if not has_daily_upkeep():
+        return
+    for name in set(before) - set(now):
+        path = sanctum_root() / "bin" / name
+        if not path.is_symlink():
+            with contextlib.suppress(OSError):  # a program too many stops nothing
+                path.unlink(missing_ok=True)
+
+
 def _put_suite_back() -> None:
     """Make the kept suite the installed one again, and remember to leave out the one that goes.
 
@@ -532,10 +548,10 @@ def _way_back_line() -> str:
     return f"\n[cyan]sanctum haus rollback[/] puts the suite from before back: {tag}." if tag else ""
 
 
-NOBODY_TO_ASK = (
-    "A service that must answer is stopped, so there is nobody to ask. "
-    "`sanctum haus start` starts it"
-)
+def nobody_to_ask(needed: Iterable[str]) -> str:
+    """What to say when a service that must answer rests."""
+    wakes = "sanctum hive tb5 down" if parked_services() & set(needed) else "sanctum haus start"
+    return f"A service that must answer is stopped, so there is nobody to ask. `{wakes}` starts it"
 
 
 def _remove_retired_services() -> None:
@@ -584,6 +600,21 @@ def services_away() -> tuple[list[str], list[str]]:
 
 def lost_services() -> list[str]:
     return services_away()[0]
+
+
+def why_they_rest(resting: list[str]) -> str:
+    """The services that the user stopped, and the ones that make room, each with the way back."""
+    parked = parked_services()
+    stopped = ", ".join(label for label in resting if label not in parked)
+    makes_room = ", ".join(label for label in resting if label in parked)
+    lines = []
+    if stopped:
+        lines.append(f"Stopped on purpose: {stopped}. `sanctum haus start` starts it.")
+    if makes_room:
+        lines.append(
+            f"Makes room for a model on 2 Macs: {makes_room}. `sanctum hive tb5 down` starts it."
+        )
+    return " ".join(lines)
 
 
 def services_without_a_file() -> list[str]:
@@ -649,15 +680,24 @@ def _nothing_new(state: dict[str, Any], said: str, *, dry_run: bool) -> tuple[bo
         said = f"{said}. Started again, because macOS had lost it: {', '.join(back)}"
     if problem := services_problem():
         return False, f"{said}. {problem}"
-    if not back:
-        if not state.get(NO_ANSWER_YET):
-            return True, said
-        if not _restart_suite(state):
-            return True, f"{said}. {NOBODY_TO_ASK}"
+    if not back and not state.get(NO_ANSWER_YET):
+        return True, said
+    if not (are_awake(_needed(state)) if back else _restart_suite(state)):
+        return True, f"{said}. {nobody_to_ask(_needed(state))}"
     works, answer = _ask_suite(state)
     if works:
         return True, f"{said}. {answer[:1].upper()}{answer[1:]}"
     return False, f"{said}. But {answer}.\n{brain.NEXT_STEPS}"
+
+
+def _needed(state: dict[str, Any]) -> tuple[str, ...]:
+    """The services that must run so that :func:`_ask_suite` can get an answer."""
+    return (upkeep.PROXY, upkeep.BRAIN) if has_local_model(state) else (upkeep.PROXY,)
+
+
+def are_awake(needed: Iterable[str]) -> bool:
+    there = services_in_launchd()
+    return all(there.get(label) for label in needed)
 
 
 def _restart_suite(state: dict[str, Any]) -> bool:
@@ -670,8 +710,7 @@ def _restart_suite(state: dict[str, Any]) -> bool:
         upkeep.renew_at_install(sanctum_root() / "certs")
     _start_lost_services()
     outcome = upkeep.restart({**dict(CORE_LAUNCHAGENTS), **dict.fromkeys(upkeep.CA_READERS)})
-    needed = (upkeep.PROXY, upkeep.BRAIN) if has_local_model(state) else (upkeep.PROXY,)
-    return all(outcome[label] != upkeep.STOPPED for label in needed)
+    return all(outcome[label] != upkeep.STOPPED for label in _needed(state))
 
 
 def _ask_suite(state: dict[str, Any], *, proxy_counts: bool = True) -> tuple[bool, str]:
@@ -1459,14 +1498,14 @@ def write_and_bootstrap_launchagents(
 
 
 def _launchctl(*args: str) -> int:
-    """The exit code of launchctl. -1: it does not answer, and that says nothing about the job."""
+    """The exit code of launchctl, or :data:`NO_REPLY`."""
     wait_s = 10 if args[0] == "print" else 120
     try:
         done = subprocess.run(
             ["launchctl", *args], capture_output=True, timeout=wait_s, check=False
         )
     except subprocess.TimeoutExpired:
-        return -1
+        return NO_REPLY
     return done.returncode
 
 
@@ -1926,6 +1965,7 @@ def update_rust_suite_if_needed(
 
     # Without a model the proxy decides. It counts only when it works now.
     proxy_counts = not has_local_model(st) and proxyd_health()
+    before = suite_files(st)
     try:
         actual_sha, binaries = download_and_install_rust_suite(
             latest["rust_url"],
@@ -1946,6 +1986,7 @@ def update_rust_suite_if_needed(
             }
         )
         save_rust_state(st)
+        _remove_programs_that_left(before, binaries)
     except Exception as exc:
         return False, f"failed: {exc}{_undo_half_an_update()}"
 
@@ -1954,7 +1995,7 @@ def update_rust_suite_if_needed(
     way_back = f". `sanctum haus rollback` puts {kept_tag} back" if kept_tag else ""
     if not _restart_suite(st):
         problem = services_problem()
-        return not problem, f"{done}{way_back}. {problem or NOBODY_TO_ASK}"
+        return not problem, f"{done}{way_back}. {problem or nobody_to_ask(_needed(st))}"
     works, said = _ask_suite(st, proxy_counts=proxy_counts)
     if works:
         done = f"{done}{', and ' if said else ''}{said}{way_back}"
@@ -2067,7 +2108,7 @@ def haus_install(
     console.print(
         Panel.fit(
             f"[bold]Sanctum Full Rust Engine Installer (Full Hub)[/]\n"
-            f"Rust Suite:  [cyan]{rust_rel['rust_tag']}[/] (31 signed sanctum-rs binaries + metallib + ablation)\n"
+            f"Rust Suite:  [cyan]{rust_rel['rust_tag']}[/] (the signed sanctum-rs programs + metallib + ablation)\n"
             f"Cathedral:   [bold]{chosen_tier}[/] → {hf_repo} (:1337 mTLS + :6669 ablation)\n"
             f"{coder_line}"
             f"Champion:    {dragon_rel['dragon_tag']} ({dragon_rel['dragon_adapter']})\n"
@@ -2261,6 +2302,7 @@ def haus_install(
             NO_ANSWER_YET: not skip_model,
         }
     )
+    _remove_programs_that_left(suite_files(suite), binaries)
 
     if not skip_boot:
         time.sleep(2)
@@ -2354,6 +2396,7 @@ def haus_status(
     ) if bin_dir.is_dir() else []
 
     certificates, problems = upkeep.report(sanctum_root()) if has_daily_upkeep() else (None, [])
+    there = services_in_launchd() if has_daily_upkeep() else {}
     lost, resting = services_away() if has_daily_upkeep() else ([], [])
     gone = services_without_a_file() if has_daily_upkeep() else []
     info = {
@@ -2396,7 +2439,16 @@ def haus_status(
         who = "Sanctum does not renew them" if certificates.cannot else "Sanctum renews them itself"
         console.print(f"[dim]Certificates: valid until {certificates.ends:%Y-%m-%d}. {who}.[/]")
     if resting:
-        console.print(f"[dim]Stopped on purpose: {', '.join(resting)}.[/]")
+        console.print(f"[dim]{why_they_rest(resting)}[/]")
+    names = {name.split(" ")[0]: ok for name, ok in probes.items()}
+    silent = [name for name, ok in names.items() if not ok and there.get(agent.full_label(name))]
+    if silent:
+        console.print(
+            f"[dim]No answer: {', '.join(silent)}. After a start that can take some minutes. "
+            "`sanctum self-test` looks closer.[/]"
+        )
+    if there and not any(there.values()):
+        console.print("Nothing runs. `sanctum haus start` starts the services.")
     if lost:
         console.print(f"[red]✗[/] Not running: {', '.join(lost)}. `sanctum haus start` starts it.")
     if gone:
@@ -2452,7 +2504,7 @@ def haus_rollback() -> None:
     if problem:
         console.print(f"[red]✗[/] {problem}")
     elif not can_answer:
-        console.print(f"{NOBODY_TO_ASK}.")
+        console.print(f"{nobody_to_ask(_needed(state))}.")
     if refused_suite(state):
         console.print(_refusal(str(refused_suite(state).get("release_tag"))))
     if not works:
@@ -2634,9 +2686,10 @@ def haus_heartbeat() -> None:
 def haus_stop() -> None:
     domain, labels = f"gui/{os.getuid()}", list(dict(CORE_LAUNCHAGENTS))
     if has_daily_upkeep():
-        labels += RETIRED_LAUNCHAGENTS
-    codes = {label: _launchctl("bootout", f"{domain}/{label}") for label in labels}
-    if has_daily_upkeep():  # all of them, also one that was away already
+        # The heartbeat goes first, and the note comes before it. A heartbeat in the middle of the
+        # stop would start again what is away. The note has also a service that was away already.
+        labels = [*reversed(labels), *RETIRED_LAUNCHAGENTS]
         agent.save_stopped(agent.stopped_by_user() | set(labels))
+    codes = {label: _launchctl("bootout", f"{domain}/{label}") for label in labels}
     stopped = sum(code in (0, STILL_ENDING) for code in codes.values())
     console.print(f"[green]✓[/] Stopped {stopped} Sanctum Rust services.")

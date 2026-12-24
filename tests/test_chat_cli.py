@@ -6,6 +6,7 @@ import json
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
+import pytest
 from typer.testing import CliRunner
 
 from sanctum_cli.cli import app
@@ -13,8 +14,6 @@ from sanctum_cli.providers.base import HealthSnapshot, Provider
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 runner = CliRunner()
 
@@ -141,5 +140,28 @@ def test_a_file_that_is_no_text_gets_a_clear_answer(
     result = runner.invoke(app, ["chat", "-p", "mlx_local", "-f", str(f)])
     assert result.exit_code == 1, result.output
     text = " ".join(result.output.split())
-    assert "is not a text file" in text
-    assert "Save the file as text first" in text
+    assert "is not plain text in UTF-8" in text
+    assert "encoding Unicode (UTF-8)" in text
+
+
+@pytest.mark.parametrize("encoding", ["cp1252", "utf-16", "mac-roman"])
+@pytest.mark.parametrize("through_a_pipe", [True, False])
+def test_a_text_with_another_encoding_gets_the_step_that_helps(
+    full_instance_yaml: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    encoding: str,
+    through_a_pipe: bool,
+) -> None:
+    """Through a pipe it ended in a traceback. As a file it was "not a text file"."""
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
+    note = tmp_path / "note.txt"
+    note.write_bytes("Résumé de l'été: ça va".encode(encoding))
+    if through_a_pipe:
+        result = runner.invoke(app, ["chat", "-p", "mlx_local"], input=note.read_bytes())
+    else:
+        result = runner.invoke(app, ["chat", "-p", "mlx_local", "-f", str(note)])
+    assert result.exit_code == 1, result.output
+    text = " ".join(result.output.split())
+    assert "is not plain text in UTF-8" in text
+    assert "encoding Unicode (UTF-8)" in text

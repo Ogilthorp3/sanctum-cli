@@ -134,13 +134,24 @@ def _color(status: str) -> str:
     }.get(status, status)
 
 
+def full_label(name: str) -> str:
+    """``mlx``, or ``sanctum-mlx`` as in ``sanctum haus status``, for ``haus.sanctum.mlx``."""
+    if "." in name:
+        return name
+    exact = f"{SANCTUM_PREFIX}{name}"
+    if any((base / f"{exact}.plist").exists() for base in PLIST_LOCATIONS):
+        return exact
+    short = name.removeprefix("sanctum-")
+    return f"{SANCTUM_PREFIX}{'memory-vault' if short == 'memory' else short}"
+
+
 def _resolve_plist(label: str) -> Path:
     for base in PLIST_LOCATIONS:
         candidate = base / f"{label}.plist"
         if candidate.exists():
             return candidate
     msg = f"plist not found for {label} in {[str(p) for p in PLIST_LOCATIONS]}"
-    raise UserError(msg, fix="install the plist or pass a custom path")
+    raise UserError(msg, fix="`sanctum agent list` names the services of this Mac")
 
 
 def _read_plist(plist: Path) -> dict[str, object]:
@@ -194,6 +205,7 @@ def agent_list(json_output: bool = False) -> None:
 
 
 def agent_status(label: str) -> None:
+    label = full_label(label)
     rows = _launchctl_list()
     row = next((r for r in rows if r.label == label), None)
     if row is None:
@@ -215,7 +227,7 @@ def agent_status(label: str) -> None:
         console.print(f"  stderr →   {err_path}")
 
 
-def _run_launchctl(args: list[str], *also_fine: int) -> int:
+def _run_launchctl(args: list[str]) -> None:
     proc = subprocess.run(
         [LAUNCHCTL_BIN, *args],
         capture_output=True,
@@ -223,13 +235,13 @@ def _run_launchctl(args: list[str], *also_fine: int) -> int:
         timeout=LAUNCHCTL_TIMEOUT_S,
         check=False,
     )
-    if proc.returncode not in (0, *also_fine):
+    if proc.returncode != 0:
         msg = f"launchctl {' '.join(args)} failed (rc={proc.returncode}): {proc.stderr.strip()[:160]}"
         raise LocalError(msg)
-    return proc.returncode
 
 
 def agent_start(label: str) -> None:
+    label = full_label(label)
     plist = _resolve_plist(label)
     save_stopped(stopped_by_user() - {label})
     _run_launchctl(["bootstrap", _gui_target(), str(plist)])
@@ -237,19 +249,29 @@ def agent_start(label: str) -> None:
 
 
 def agent_stop(label: str) -> None:
-    from sanctum_cli.commands.haus_cmd import STILL_ENDING, has_ended
+    from sanctum_cli.commands import haus_cmd
 
-    code = _run_launchctl(["bootout", f"{_gui_target()}/{label}"], STILL_ENDING)
+    label = full_label(label)
+    code = haus_cmd._launchctl("bootout", f"{_gui_target()}/{label}")
+    was_away = code in (3, 113)
+    if was_away:
+        _resolve_plist(label)  # a name that is no service is an error
+    elif code not in (0, haus_cmd.STILL_ENDING, haus_cmd.NO_REPLY):
+        raise LocalError(f"launchctl bootout {_gui_target()}/{label} failed (rc={code})")
+    # The note also keeps a service away that was away already, or that ends slowly.
     save_stopped(stopped_by_user() | {label})
-    if code == STILL_ENDING and not has_ended(label):
+    if was_away:
+        console.print(f"[green]✓[/] {label} was stopped already")
+    elif code and not haus_cmd.has_ended(label):
         console.print(f"[yellow]{label} is still ending[/]")
-        return
-    console.print(f"[green]✓[/] booted out {label}")
+    else:
+        console.print(f"[green]✓[/] booted out {label}")
 
 
 def agent_restart(label: str) -> None:
     from sanctum_cli.commands.haus_cmd import load_job
 
+    label = full_label(label)
     plist = _resolve_plist(label)
     save_stopped(stopped_by_user() - {label})
     if not load_job(plist, label):
@@ -264,6 +286,7 @@ def agent_logs(
     follow: bool = False,
     lines: int = 50,
 ) -> None:
+    label = full_label(label)
     plist = _resolve_plist(label)
     info = _read_plist(plist)
     out_path = info.get("StandardOutPath")

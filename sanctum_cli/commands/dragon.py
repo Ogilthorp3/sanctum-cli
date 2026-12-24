@@ -34,7 +34,15 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from sanctum_cli import brain, hive_pulse, model_pins, preflight, release_feed, release_trust
+from sanctum_cli import (
+    brain,
+    hive_pulse,
+    model_pins,
+    preflight,
+    release_feed,
+    release_trust,
+    upkeep,
+)
 from sanctum_cli.mesh.metrics import detect_ram_gb
 
 if TYPE_CHECKING:
@@ -397,13 +405,16 @@ def update_dragon_if_needed(
         )
         save_manifest(mf)
         if is_rust_runtime:
-            uid = os.getuid()
-            subprocess.run(
-                ["launchctl", "kickstart", "-k", f"gui/{uid}/haus.sanctum.mlx"],
-                capture_output=True,
-                check=False,
-            )
-            done = f"upgraded {cur_tag} -> {new_tag} (Rust sanctum-mlx restarted)"
+            from sanctum_cli.commands import haus_cmd
+
+            done, needed = f"upgraded {cur_tag} -> {new_tag}", (upkeep.PROXY, upkeep.BRAIN)
+            refused = upkeep.restart([upkeep.BRAIN])[upkeep.BRAIN]
+            if refused not in ("", upkeep.STOPPED):
+                return False, f"{done}, but macOS did not restart the brain: {refused}"
+            if refused or (haus_cmd.has_daily_upkeep() and not haus_cmd.are_awake(needed)):
+                problem = haus_cmd.services_problem()
+                return not problem, f"{done}. {problem or haus_cmd.nobody_to_ask(needed)}"
+            done = f"{done} (Rust sanctum-mlx restarted)"
             console.print(f"  [dim]{brain.WAITING}[/]")
             try:
                 answer = brain.wait_for_answer(timeout_s=brain.START_TIMEOUT_S)
@@ -562,6 +573,32 @@ def _point_to_the_service() -> None:
     raise typer.Exit(code=0 if haus_cmd.mlx_health() else 1)
 
 
+def local_model(model: str = brain.MODEL) -> tuple[MlxLocalProvider, str] | None:
+    """The model behind our proxy, or else the Python Dragon. ``None`` when neither runs."""
+    from sanctum_cli.commands import haus_cmd
+    from sanctum_cli.config import MlxLocalProvider as LocalConfig
+    from sanctum_cli.providers.mlx_local import MlxLocalProvider
+
+    if haus_cmd.proxyd_health() and (haus_cmd.sanctum_root() / "certs" / "ca.crt").is_file():
+        return MlxLocalProvider(LocalConfig(model=model)), f"proxyd :4040 ({model})"
+    if _dragon_health() is not None:
+        url = f"http://127.0.0.1:{DEFAULT_DRAGON_PORT}"
+        python = LocalConfig(endpoint=url, model="sanctum-dragon")
+        return MlxLocalProvider(python), f"dragon :{DEFAULT_DRAGON_PORT}"
+    return None
+
+
+def whole_answer(p: MlxLocalProvider, system: str, question: str) -> str:
+    """The answer in 1 piece. Its last line says so when it is not complete."""
+    from sanctum_cli.providers.base import UNFINISHED, ChatOpts, Message
+
+    said = [Message(role="system", content=system), Message(role="user", content=question)]
+    answer = "".join(brain.patiently(lambda: p.chat(said, ChatOpts(stream=False)))).strip()
+    if why := UNFINISHED.get(p.stop_reason or ""):
+        return f"{answer}\n\n{why} Ask for 1 part at a time."
+    return answer
+
+
 def _answer_of_the_rust_brain(dragon: MlxLocalProvider, said: list[Message]) -> Iterator[str]:
     """The answer to the last question. The model takes about 24,000 words at a time, so the oldest
     question and answer go when the talk gets longer than that."""
@@ -581,7 +618,7 @@ def _answer_of_the_rust_brain(dragon: MlxLocalProvider, said: list[Message]) -> 
 def _chat_with_the_rust_brain() -> None:
     """Questions from the terminal, or from a pipe, 1 per line. The proxy sends the words back."""
     from sanctum_cli.config import MlxLocalProvider as LocalConfig
-    from sanctum_cli.providers.base import Message
+    from sanctum_cli.providers.base import UNFINISHED, Message
     from sanctum_cli.providers.mlx_local import MlxLocalProvider
 
     dragon = MlxLocalProvider(LocalConfig())
@@ -617,8 +654,8 @@ def _chat_with_the_rust_brain() -> None:
             console.print(f"[red]The local brain gave an empty answer.[/]\n{brain.NEXT_STEPS}")
             raise typer.Exit(code=1)
         console.print()
-        if dragon.stop_reason == "max_tokens":
-            console.print("[dim]It stops there because the answer reached its limit. Say: go on.[/]")
+        if why := UNFINISHED.get(dragon.stop_reason or ""):
+            console.print(f"[dim]{why} Say: go on.[/]")
         said.append(Message(role="assistant", content=answer))
 
 

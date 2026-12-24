@@ -46,7 +46,7 @@ from rich.text import Text
 from sanctum_cli import config, keychain, preflight, recipes, release_feed
 from sanctum_cli.backends import b2, gdrive, r2
 from sanctum_cli.commands import backup as backup_cmd
-from sanctum_cli.commands import backup_schedule, haus_cmd, keys_backup
+from sanctum_cli.commands import backup_schedule, chat, haus_cmd, keys_backup
 from sanctum_cli.commands import net as net_cmd
 from sanctum_cli.devices.base import NetContext as _NetContext
 from sanctum_cli.errors import ConfigError, LocalError, SanctumError, UserError
@@ -59,6 +59,8 @@ from sanctum_cli.providers.base import HealthSnapshot, is_key_problem
 from sanctum_cli.restic import restic_env_for_repo
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from sanctum_cli.devices.base import DeviceProvider, NetContext
     from sanctum_cli.gear.types import HausInventory
 
@@ -274,7 +276,7 @@ def _run_service_user_install(*, yes: bool) -> bool:
     if not report.applicable:
         reason = report.reason or "service principal not expected here"
         console.print(Text.assemble("  ", ("n/a", "dim"), f"  {reason}"))
-        if config.instance_role() is None:
+        if config.instance_role() is None and not su.missing_programs():
             console.print(
                 "  [dim]a new hub? declare it first: sanctum init --role hub, "
                 "then sanctum service-user install[/]"
@@ -1206,6 +1208,8 @@ class Cloud:
     keychain: tuple[str, str]
     #: What ``cli.providers`` gets. It names no model, so an update can bring a new one.
     settings: dict[str, Any]
+    #: What settings without ``via`` mean.
+    default_via: str
 
 
 CLOUDS = {
@@ -1216,6 +1220,7 @@ CLOUDS = {
         "  [dim]Make one at https://platform.claude.com/settings/keys[/]",
         ("anthropic-api-key", "sanctum"),
         {"via": "direct", "endpoint": "https://api.anthropic.com"},
+        config.ClaudeProvider.model_fields["via"].default,
     ),
     "gemini": Cloud(
         "Gemini",
@@ -1224,8 +1229,24 @@ CLOUDS = {
         f"  [dim]Make one at https://aistudio.google.com/apikey[/]\n  {GEMINI_FREE_KEY}",
         ("google-ai-api-key", "sanctum"),
         {"via": "direct"},
+        config.GeminiProvider.model_fields["via"].default,
     ),
 }
+
+#: The setup wrote this name into the settings until 1.0.22. It was never a choice of the user.
+_OUR_OLD_MODEL = "gemini-2.5-pro"
+
+
+@dataclass(frozen=True)
+class Connection:
+    """How the try with 1 company went."""
+
+    problem: str = ""
+    #: What to write into the settings. ``None``: they are right as they are.
+    settings: dict[str, Any] | None = None
+    #: The user gave this key, or chose this proxy, just now.
+    is_new: bool = False
+
 
 #: The local claude-max-proxy endpoint the subscription path points the provider at
 #: (:3456; the old anthropic-proxy on :2001 was retired — see instance.yaml services).
@@ -1363,16 +1384,26 @@ def set_provider_config(
     target.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
 
 
-def _run_claude_proxy() -> dict[str, Any] | None:
-    """The settings for the Claude proxy on this Mac, or ``None`` when it does not answer."""
+def _uses_a_proxy(cfg: config.Config) -> bool:
+    """The settings send the questions for Claude through a proxy."""
+    providers = cfg.cli.providers
+    return "claude" in providers.model_fields_set and providers.claude.via == "proxy"
+
+
+def _run_claude_proxy() -> Connection | None:
+    """Connect the Claude proxy on this Mac. ``None`` when it does not answer."""
     why = "the `claude` command is not on this Mac, or nobody is logged in"
     if _claude_cli_ready():
         _ensure_claude_proxy()
-        claude_cfg: dict[str, Any] = {"via": "proxy", "endpoint": _CLAUDE_PROXY_ENDPOINT}
-        health = _provider_health("claude", _config_with_provider_overrides(claude=claude_cfg))
+        cfg, found = config.ensure(), Connection()
+        if not _uses_a_proxy(cfg):
+            settings = {"via": "proxy", "endpoint": _CLAUDE_PROXY_ENDPOINT}
+            cfg = _config_with_provider_overrides(claude=settings)
+            found = Connection(settings=settings, is_new=True)
+        health = _provider_health("claude", cfg)
         if health.ok:
             console.print("  [green]✓[/] Claude connected (the proxy on this Mac)")
-            return claude_cfg
+            return found
         why = health.detail or "no response"
     console.print(f"  [yellow]That proxy does not answer for Claude[/]: {escape(why)}.")
     return None
@@ -1387,42 +1418,77 @@ def key_on_this_mac(kind: str) -> str:
         return ""
 
 
-def connect(kind: str, key: str) -> str:
-    """Try ``key``, and store it when it works. Returns "" then, else why it does not work.
+def _settings_for_a_key(kind: str) -> dict[str, Any]:
+    """The settings for a key: ours, and what the user chose, such as another model."""
+    chosen = config.instance_value(f"cli.providers.{kind}")
+    if not isinstance(chosen, dict) or chosen.get("via", CLOUDS[kind].default_via) != "direct":
+        return dict(CLOUDS[kind].settings)
+    not_ours = {name: value for name, value in chosen.items() if name != "keychain"}
+    if not_ours.get("model") == _OUR_OLD_MODEL:
+        del not_ours["model"]
+    return CLOUDS[kind].settings | not_ours
+
+
+def _why_not(cloud: Cloud, problem: str, settings: dict[str, Any]) -> str:
+    if is_key_problem(problem):
+        wait = " (a new one can need 1 minute)" if cloud.company == "Google" else ""
+        return f"{cloud.company} does not accept this key{wait}"
+    model = f". Your settings name the model {settings['model']}" if "model" in settings else ""
+    return f"no good answer from {cloud.company} ({problem or 'nothing came back'}){model}"
+
+
+def connect(kind: str, key: str, *, only_the_key: bool = False) -> Connection:
+    """Try ``key``, and store it when it works. "" means what is on this Mac already.
 
     The try comes first. A key with a typo, or a Mac without a network, must not cost the user the
     key that works: Anthropic shows a key only once.
+
+    Without a new key, settings that work stay as they are, with their proxy, if they have one
+    (not with ``only_the_key``). Settings that do not work, or that are not there after
+    `sanctum keys restore`, come back for the key that is on this Mac.
     """
-    cloud = CLOUDS[kind]
-    cfg = _config_with_provider_overrides(**{kind: cloud.settings})
-    health = _provider_health(kind, cfg, key)
+    cloud, cfg = CLOUDS[kind], config.ensure()
+    as_it_is = not key and not only_the_key and kind in cfg.cli.providers.model_fields_set
+    if as_it_is and _provider_health(kind, cfg).ok:
+        return Connection()
+    settings = _settings_for_a_key(kind)
+    cfg = _config_with_provider_overrides(**{kind: settings})
+    health = _provider_health(kind, cfg, key or key_on_this_mac(kind))
     if not health.ok:
-        if is_key_problem(health.detail or ""):
-            return f"{cloud.company} does not accept this key"
-        return f"no good answer from {cloud.company} ({health.detail or 'nothing came back'})"
-    service, account = cloud.keychain
-    store_device_secret(service=service, account=account, secret=key)
-    return ""
+        return Connection(problem=_why_not(cloud, health.detail or "", settings))
+    if key:
+        service, account = cloud.keychain
+        store_device_secret(service=service, account=account, secret=key)
+    return Connection(settings=settings, is_new=bool(key))
 
 
-def who_answers_after(*new: str) -> str:
-    """Who answers ``sanctum chat`` after these keys are in.
+def save_connections(found: dict[str, Connection]) -> str:
+    """Write what changed. Returns who gets the questions of ``sanctum chat`` now, in words.
 
-    A second key does not move the questions to another company, as long as the first one works.
-    The words may be private, and nobody asked for that change.
+    A second key does not move them to another company, as long as the first one works. The words
+    may be private, and nobody asked for that change. A key that was here before moves nothing.
     """
     cfg = config.ensure()
+    before = chat.who_answers(cfg.cli)
     now = cfg.cli.default_provider if "default_provider" in cfg.cli.model_fields_set else ""
-    if now in new or (now in CLOUDS and _provider_health(now, cfg).ok):
-        return now
-    return new[0]
+    new = [kind for kind, connection in found.items() if connection.is_new]
+    first = next(iter(found))
+    answers: str = before or first
+    if new and now not in found and not (now in CLOUDS and _provider_health(now, cfg).ok):
+        answers = new[0]
+    settings = {kind: connection.settings for kind, connection in found.items()}
+    choice = answers if new or not before else None
+    if choice or any(settings.values()):
+        set_provider_config(
+            claude=settings.get("claude"), gemini=settings.get("gemini"), default_provider=choice
+        )
+    return where_chat_goes(answers, found, moved=answers != before or answers in new)
 
 
-def _run_api_key(kind: str) -> dict[str, Any] | None:
-    """Ask for the API key. The settings to write when it works, or ``None``.
+def _run_api_key(kind: str, *, only_the_key: bool = False) -> Connection | None:
+    """Ask for the API key. ``None`` when there is none, or when it does not work.
 
-    Enter keeps the key that is on this Mac. That one is tried too, so the settings come back
-    after `sanctum keys restore`.
+    Enter keeps what is on this Mac.
     """
     cloud = CLOUDS[kind]
     kept = key_on_this_mac(kind)
@@ -1434,15 +1500,17 @@ def _run_api_key(kind: str) -> dict[str, Any] | None:
     if not key and not kept:
         console.print(f"  [dim]no key, so {cloud.name} is skipped[/]")
         return None
-    if problem := connect(kind, key or kept):
+    found = connect(kind, key, only_the_key=only_the_key)
+    if found.problem:
         stays = "The key on this Mac stays as it is" if kept else "Nothing was stored"
         console.print(
-            f"  [red]✗[/] {cloud.name} is not connected: {escape(problem)}. {stays}. "
+            f"  [red]✗[/] {cloud.name} is not connected: {escape(found.problem)}. {stays}. "
             "`sanctum onboard` asks again."
         )
         return None
-    console.print(f"  [green]✓[/] {cloud.name} connected (API key)")
-    return dict(cloud.settings)
+    how = "API key" if found.settings else "as before"
+    console.print(f"  [green]✓[/] {cloud.name} connected ({how})")
+    return found
 
 
 def _config_with_provider_overrides(
@@ -1495,13 +1563,17 @@ def no_local_brain() -> str:
     return "Local brain: not on this Mac yet. Run `sanctum haus install`."
 
 
-def where_chat_goes(answers: str, *new: str) -> str:
+def where_chat_goes(answers: str, connected: Iterable[str], *, moved: bool) -> str:
     """With a key, the questions leave this Mac. Say who gets them, and how to ask the others."""
-    lines = [f"`sanctum chat` now sends your questions to {answers.title()}."]
+    how, here = "now" if moved else "still", answers == "mlx_local"
+    does = "asks your local model" if here else f"sends your questions to {answers.title()}"
+    lines = [f"`sanctum chat` {how} {does}."]
     lines += [
-        f"`sanctum chat --provider {name}` asks {name.title()}." for name in new if name != answers
+        f"`sanctum chat --provider {name}` asks {name.title()}."
+        for name in connected
+        if name != answers
     ]
-    if not _brain_needs():
+    if not here and not _brain_needs():
         first = "After `sanctum haus install`, " if no_local_brain() else ""
         lines.append(f"{first}`sanctum chat --provider mlx_local` asks this Mac.")
     return "\n".join(lines)
@@ -1531,29 +1603,34 @@ def _run_ai_providers(*, yes: bool) -> bool:
         return False
 
     # ── Claude ──
-    claude_cfg = None
+    claude = None
+    uses_a_proxy = _uses_a_proxy(config.ensure())
+    not_the_proxy = False
     if _listens(_CLAUDE_PROXY_ENDPOINT):
         console.print(
             "\n  How do you want to connect Claude?\n"
             f"    [bold]1[/] a Claude proxy, if that is what runs at {_CLAUDE_PROXY_ENDPOINT}\n"
             "    [bold]2[/] Anthropic API key"
         )
-        if Prompt.ask("  choose", choices=["1", "2"], default="2") == "1":
-            claude_cfg = _run_claude_proxy()
-    claude_cfg = claude_cfg or _run_api_key("claude")
+        usual = "1" if uses_a_proxy else "2"
+        if Prompt.ask("  choose", choices=["1", "2"], default=usual) == "1":
+            claude = _run_claude_proxy()
+        else:
+            not_the_proxy = uses_a_proxy
+    claude = claude or _run_api_key("claude", only_the_key=not_the_proxy)
 
     # ── Gemini ──
-    gemini_cfg = _run_api_key("gemini")
+    gemini = _run_api_key("gemini")
 
     # ── Persist what was verified (each independent) ──
-    new = [name for name, cfg in (("claude", claude_cfg), ("gemini", gemini_cfg)) if cfg]
-    if not new:
+    found = {name: how for name, how in (("claude", claude), ("gemini", gemini)) if how}
+    if not found:
         console.print("  [dim]no AI provider was added[/]")
         return False
-    answers = who_answers_after(*new)
-    set_provider_config(claude=claude_cfg, gemini=gemini_cfg, default_provider=answers)
-    console.print(f"  [green]✓[/] AI configured: {' · '.join(f'{name.title()} ✓' for name in new)}")
-    for line in where_chat_goes(answers, *new).splitlines():
+    where = save_connections(found)
+    names = " · ".join(f"{name.title()} ✓" for name in found)
+    console.print(f"  [green]✓[/] AI configured: {names}")
+    for line in where.splitlines():
         console.print(f"  {line}")
     return True
 

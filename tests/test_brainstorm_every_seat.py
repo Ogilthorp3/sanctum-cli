@@ -1294,3 +1294,14 @@ def test_413_is_never_retried(
     assert res.exit_code == 2
     assert proxy.models_called() == ["council-finance", "council-mlx"]
     assert "HTTP 413" in seat(json.loads(res.stdout), "Mundi")["error"]
+
+
+def test_an_answer_keeps_its_line_separators() -> None:
+    """httpx also ends a line at U+2028, and a model can write it. That piece was lost."""
+    chunk = {"choices": [{"delta": {"content": "1\u20282"}, "finish_reason": "stop"}]}
+    sse = f"data: {json.dumps(chunk, ensure_ascii=False)}\n\ndata: [DONE]\n\n".encode()
+    headers = {"content-type": "text/event-stream"}
+    transport = httpx.MockTransport(lambda _r: httpx.Response(200, headers=headers, content=sse))
+    with httpx.Client(base_url="http://127.0.0.1:4040", transport=transport) as client:
+        reply = bs._post_stream(client, {"model": "m"}, 5.0, time.monotonic() + 60)
+    assert reply.content == "1\u20282"

@@ -52,6 +52,9 @@ def _print_report(report: su.Wave1Report) -> None:
         console.print("[green]wave-1 healthy — control plane runs as sanctum[/]")
     else:
         console.print("[red]wave-1 incomplete[/]")
+        if step := su.way_back():
+            console.print(f"[dim]fix:[/] {step}", soft_wrap=True)
+            return
         console.print(
             "[dim]fix:[/] sudo sanctum service-user install  "
             f"(or {su.install_script_path()})"

@@ -496,6 +496,7 @@ def test_service_user_check_on_a_declared_hub_still_fails_and_points_at_install(
 ) -> None:
     _instance(tmp_path, monkeypatch, HUB)
     monkeypatch.setattr(su, "DAEMON_DIR", tmp_path / "no-daemons")
+    monkeypatch.setattr(su, "missing_programs", list)
     monkeypatch.setattr(su, "service_user_exists", lambda name="sanctum": False)
     monkeypatch.setattr(su, "_process_owner", lambda _pattern: None)
     monkeypatch.setattr(su, "_http_status", lambda *_a, **_k: 0)
@@ -662,6 +663,7 @@ def test_onboard_service_user_gate_is_na_without_a_role_or_hub_artifacts(
     tmp_path, monkeypatch
 ) -> None:
     monkeypatch.setattr(su, "DAEMON_DIR", tmp_path / "no-daemons")
+    monkeypatch.setattr(su, "missing_programs", list)
     _instance(tmp_path, monkeypatch, NO_ROLE)
     monkeypatch.setattr(su, "materialize_assets", _must_not_run("materializing the plists"))
     buf = _onboard_console(monkeypatch)

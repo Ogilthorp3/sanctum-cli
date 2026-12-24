@@ -96,12 +96,21 @@ class ChatOpts:
 #: Why an answer ended early: in the words of the OpenAI API, and in the words that we use.
 ENDED_EARLY = {"length": "max_tokens", "content_filter": "refusal"}
 
+#: What to say about an answer of the local brain that is not complete.
+UNFINISHED = {
+    "max_tokens": "The answer stops there because it reached its limit.",
+    "timeout": "The answer is not complete: the brain works at most 15 minutes on 1 answer.",
+    "broke off": "The answer is not complete: the brain broke it off.",
+}
+
 _WRONG_KEY = (
     "AuthenticationError",
     "authentication_error",
     "API key not valid",
+    "API Key not found",
     "API key expired",
     "reported as leaked",
+    "401 UNAUTHENTICATED",  # Google, for a key that begins with "AQ."
 )
 
 
@@ -133,7 +142,8 @@ class Provider(ABC):
 
     name: str
     capabilities: Capability
-    #: Why the last answer ended early: ``max_tokens``, ``refusal``, or another word of the server.
+    #: Why the last answer ended early: ``max_tokens``, ``refusal``, ``timeout``, ``broke off``, or
+    #: another word of the server.
     stop_reason: str | None = None
 
     @abstractmethod

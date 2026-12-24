@@ -163,9 +163,10 @@ def _say_that_it_takes_a_while(line: str) -> Iterator[None]:
         notice.cancel()
 
 
-def with_a_notice(words: Iterator[str], line: str) -> Iterator[str]:
-    """``words``, and ``line`` on the screen when the first one takes some seconds."""
+def with_a_notice(ask: Callable[[], Iterator[str]], line: str) -> Iterator[str]:
+    """The words that ``ask`` brings, and ``line`` on the screen when the first takes some seconds."""
     with _say_that_it_takes_a_while(line):
+        words = iter(ask())
         first = next(words, None)
     if first is not None:
         yield first

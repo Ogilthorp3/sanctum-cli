@@ -41,6 +41,9 @@ def test_wave1_fail_when_user_missing(monkeypatch):
     monkeypatch.setattr(su, "_process_owner", lambda p: None)
     monkeypatch.setattr(su, "_http_status", lambda *a, **k: 0)
     monkeypatch.setattr(su, "DAEMON_DIR", Path("/nonexistent/LaunchDaemons"))
+    normal = su.check_wave1()
+    assert (normal.applicable, normal.reason) == (False, "a normal install does not need it")
+    monkeypatch.setattr(su, "missing_programs", list)
     report = su.check_wave1()
     assert report.applicable is True
     assert report.ok is False
@@ -75,9 +78,12 @@ def test_check_exits_zero_when_ok(runner, monkeypatch):
 
 
 @pytest.mark.parametrize("dry_run", [(), ("--dry-run",)])
-def test_the_install_refuses_when_its_services_could_not_start(runner, monkeypatch, dry_run):
+def test_the_install_refuses_when_its_services_could_not_start(
+    runner, monkeypatch, tmp_path, dry_run
+):
     """The download of `sanctum haus install` has other programs. The install stopped the proxy,
     Force Flow and the memory vault there, and put 3 services in their place that cannot start."""
+    monkeypatch.setattr(su, "DAEMON_DIR", tmp_path / "LaunchDaemons")
     monkeypatch.setattr(su.subprocess, "call", lambda _cmd: pytest.fail("it asked for the password"))
     result = runner.invoke(app, ["service-user", "install", *dry_run])
     said = " ".join(result.output.split())
@@ -89,6 +95,69 @@ def test_the_install_refuses_when_its_services_could_not_start(runner, monkeypat
     monkeypatch.setattr(su, "materialize_assets", lambda *_a: pytest.fail("it began"))
     with pytest.raises(ConfigError):
         su.install_wave1_as_root()
+
+
+@pytest.fixture
+def after_the_old_install(monkeypatch, tmp_path):
+    """A normal Mac where somebody did what the doctor of 1.0.22 said."""
+    daemons = tmp_path / "LaunchDaemons"
+    daemons.mkdir()
+    for label in su.WAVE1_LABELS:
+        (daemons / f"{label}.plist").touch()
+    monkeypatch.setattr(su, "DAEMON_DIR", daemons)
+    monkeypatch.setattr(su, "haus_tier_present", lambda: True)
+    files = " ".join(str(daemons / f"{label}.plist") for label in su.WAVE1_LABELS)
+    return f"`sudo rm {files}`, then `sanctum haus install`"
+
+
+@pytest.mark.parametrize(
+    "command", [("check",), ("status",), ("install",), ("install", "--dry-run")]
+)
+def test_the_way_back_from_the_old_install_is_named(
+    runner, monkeypatch, after_the_old_install, command
+):
+    """The self-test named an install that refuses, so nothing on the screen helped."""
+    result = runner.invoke(app, ["service-user", *command])
+    assert after_the_old_install in " ".join(result.output.split())
+    assert "sudo sanctum service-user install" not in result.output
+
+
+def test_the_checks_name_the_way_back_too(monkeypatch, capsys, after_the_old_install):
+    from sanctum_cli.commands import doctor, self_test
+
+    probe = self_test.probe_service_user_wave1()
+    assert not probe.passed
+    assert probe.detail.endswith(f"Remove them: {after_the_old_install}")
+    monkeypatch.setattr(doctor, "haus_tier_present", lambda: True)
+    monkeypatch.setattr(doctor.console, "width", 1000)
+    doctor._print_service_user_wave1()
+    said = capsys.readouterr().out
+    assert after_the_old_install in said
+    assert "service-user install" not in said
+
+
+@pytest.mark.usefixtures("programs", "after_the_old_install")
+def test_services_that_can_start_stay():
+    assert su.way_back() == ""
+
+
+@pytest.mark.parametrize("has_the_programs", [True, False])
+def test_only_a_mac_with_the_programs_hears_how_to_declare_a_hub(request, capsys, has_the_programs):
+    from sanctum_cli.commands import onboard
+
+    if has_the_programs:
+        request.getfixturevalue("programs")
+    assert onboard._run_service_user_install(yes=False) is False
+    assert ("declare it first" in capsys.readouterr().out) is has_the_programs
+
+
+def test_an_operator_hub_keeps_its_services(monkeypatch, after_the_old_install):
+    """There they belong to the system, also in the minute without 1 of their programs."""
+    from sanctum_cli.commands import haus_cmd
+
+    assert su.way_back() == after_the_old_install
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
+    assert su.way_back() == ""
 
 
 def test_the_setup_does_not_offer_it_then(monkeypatch, capsys):

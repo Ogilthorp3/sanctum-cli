@@ -20,7 +20,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from sanctum_cli import config
+from sanctum_cli import config, service_user
 from sanctum_cli.errors import LocalError
 from sanctum_cli.providers import Provider, make_provider
 from sanctum_cli.providers.base import HealthSnapshot
@@ -125,8 +125,18 @@ class Report:
 # ─── Probes ─────────────────────────────────────────────────────────
 
 
+def _expected_services() -> list[str]:
+    """What must run in a haus. A service that the user stopped is no fault."""
+    from sanctum_cli.commands import haus_cmd
+
+    if not haus_tier_present():
+        return []
+    resting = haus_cmd.services_away()[1] if haus_cmd.has_daily_upkeep() else []
+    return [label for label in ("haus.sanctum.force-flow",) if label not in resting]
+
+
 def _agents() -> list[AgentRow]:
-    expected_labels = ["haus.sanctum.force-flow"] if haus_tier_present() else []
+    expected_labels = _expected_services()
     if not shutil.which("launchctl"):
         return []
     try:
@@ -493,7 +503,7 @@ def _print_service_user_wave1() -> None:
     detail = (
         "proxyd/force-flow/memory-vault as sanctum"
         if result.passed
-        else "run: sanctum service-user install"
+        else service_user.way_back() or "run: sanctum service-user install"
     )
     console.print(f"[bold]Service principal (wave-1)[/]  {_color(status)}  {detail}")
     console.print()

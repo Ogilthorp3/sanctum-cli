@@ -115,6 +115,7 @@ from sanctum_cli import config, telemetry
 from sanctum_cli.commands.council import COUNCIL_SEAT_MODELS
 from sanctum_cli.errors import LocalError, NetworkError, ProviderError, SanctumError, UserError
 from sanctum_cli.haus import haus_required
+from sanctum_cli.providers.base import lines_of
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -760,7 +761,7 @@ def _post_stream(client: Any, body: dict[str, Any], read_s: float, deadline: flo
         served: str | None = None
         usage: dict[str, Any] = {}
         done = False
-        for raw in resp.iter_lines():
+        for raw in lines_of(resp):
             if time.monotonic() > deadline:
                 raise _BudgetExpiredError("".join(parts))
             line = raw.strip()

@@ -63,7 +63,8 @@ sanctum update
 - **Claude takes your own Anthropic API key.** That is the way that Anthropic gives for programs like
   this one. The setup does not talk about a Claude subscription any more.
 - **The setup keeps a key or a router password only when it works.** Enter keeps the one that is on this
-  Mac. Before, a typo, or only Enter at the password of the router, deleted the old one.
+  Mac, with the model that you chose for it. Before, a typo, or only Enter at the password of the
+  router, deleted the old one.
 - **A second key does not move your questions.** Claude answers, and you add a Gemini key? Claude goes
   on, as long as it works. The setup says who answers, and how to ask the other one.
 - **The setup says what Google does with the words of a free key,** before it asks for the key. Google
@@ -82,7 +83,8 @@ sanctum update
 - **`sanctum bench`, `sanctum hands` and most of `sanctum gtm` say that they need a program** which is
   not in the download yet.
 - **`sanctum service-user install` refuses on a normal install.** It needs 3 programs that are not in the
-  download. Before, it stopped 3 services that work, for 3 that could not start.
+  download. Before, it stopped 3 services that work, for 3 that could not start. Did that happen on
+  your Mac? `sanctum self-test` names the 2 steps back.
 - **`sanctum uninstall` removes more, and names everything that stays.** The programs in `~/.sanctum`,
   the app `Sanctum Setup` and 3 more keys in your Keychain go now too. For your data, the models (6 or
   16 GB) and the chats with Yoda you see the size and the command that removes them. The key of your
@@ -98,11 +100,12 @@ The chat:
 - **`sanctum chat` waits for the brain.** After a start or an update the brain reads its model first.
   Before, the chat stopped with "connection refused". Now it tells you that it waits.
 - **Long answers are complete.** The brain on your Mac stopped after about 1,500 words, and nothing said
-  so. Now an answer can have about 6,000 words, and the chat says when it reached the limit.
+  so. Now an answer can have about 6,000 words. When an answer stops early, `sanctum chat`,
+  `sanctum vision` and the chats with your Dragon and with Yoda tell you so.
 - **`sanctum dragon chat` goes on when the talk gets long.** It leaves out the oldest questions. Before,
   the talk ended with an error.
 - **An error names the step that helps:** for a text that is too long, an account without credit, a key
-  that Google blocked, a brain that still loads, or a file that is not text.
+  that Google blocked or does not know yet, a brain that still loads, or a file that is not text.
 - **`sanctum status` names the model that `sanctum chat` asks.** Before, it said `claude` also on a Mac
   without any model.
 
@@ -120,6 +123,9 @@ The setup and the checks:
   found no engine.
 - **`sanctum haus status` says "not used" about the model for code** on a Mac with less than 64 GB of
   memory. Before, it said "offline".
+- **The status says what to do about a service that does not run.** It names the command that starts it.
+- **The self-test passes on a Mac that has only the command line.** Before, it called the missing
+  settings a fault, so each `sanctum update` ended in red.
 
 The backup:
 
@@ -155,8 +161,11 @@ Updates and services:
   one still ends, and the brain needs a few seconds for that. `sanctum update` and `sanctum haus start`
   now wait.
 - **A service that is lost comes back.** Your Mac looks for it once a day and starts it. When macOS
-  refuses, you see a message. `sanctum haus status` and `sanctum self-test` name the service too. A
-  service that you stop yourself stays off until you start it or log in again.
+  refuses, you see a message. `sanctum haus status` and `sanctum self-test` name the service too.
+- **A service that you stop stays off** until you start it or log in again. It is no fault for the
+  self-test, and an update does not wait for it. `sanctum agent stop` takes short names too, for example
+  `proxyd`.
+- **An update removes the programs that the new suite no longer has.**
 - **The pressure valve is gone.** This service stopped other programs when the memory of the Mac got
   low, but it counted wrong. It switched the memory vault off while the brain started, and nothing
   switched it on again. It could also stop a virtual machine of yours. This version removes it from
@@ -187,6 +196,9 @@ Updates and services:
 - **`sanctum update` and `sanctum haus install` check who made the Rust suite.** Every program must
   carry the signature of our Apple Developer team before it is installed. Release addresses must
   point to a release file of our own GitHub repositories.
+- **`sanctum yoda chat` and the chat of `sanctum ui` ask only the model that you chose.** When the brain
+  on your Mac is away, the proxy may not ask a company in its place. The chat page now also says which
+  seats answer on this Mac.
 - **7 Python packages are newer:** `certifi`, `anyio`, `urllib3`, `pyasn1`, `cryptography`, `cffi` and
   `idna`. A daily check now compares our packages with the GitHub Advisory Database.
 - **A release waits for its tests.** They run on macOS 15 and macOS 26, with the same packages that

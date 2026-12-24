@@ -45,6 +45,7 @@ from sanctum_cli import config, proxyd
 from sanctum_cli.commands import banner, council_tools
 from sanctum_cli.endocrine import bloodstream, receptor
 from sanctum_cli.haus import haus_required
+from sanctum_cli.providers.base import lines_of
 
 console = Console()
 
@@ -549,7 +550,7 @@ def _stream(seat: Seat, messages: list[dict[str, str]], *, system: str) -> Itera
         if resp.status_code != 200:
             resp.read()
             raise RuntimeError(f"{seat.label} seat HTTP {resp.status_code}: {resp.text[:160]}")
-        for line in resp.iter_lines():
+        for line in lines_of(resp):
             delta = sse_text_delta(line)
             if delta:
                 yield delta

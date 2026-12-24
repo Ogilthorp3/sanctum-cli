@@ -316,6 +316,35 @@ def test_local_park_labels_keep_tts_laya_and_runners_alive_by_default(tmp_path: 
     assert "actions.runner.example-org-repo.hub-runner" in batch_discovered
 
 
+def test_a_brain_that_ends_slowly_is_parked_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """launchctl says 36 when the process needs more seconds. The list missed the brain then, so
+    the daily upkeep started it again next to the model on 2 Macs."""
+    import subprocess
+    from pathlib import Path
+
+    from sanctum_cli.hive import tb5_cluster
+
+    slow, quick, away = (f"haus.sanctum.{name}" for name in ("mlx", "mlx-coder", "quigon-seat"))
+    agents = Path.home() / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True, exist_ok=True)
+    for label in (slow, quick, away):
+        (agents / f"{label}.plist").touch()
+    looks = iter([0, 113, 36, 113])  # the slow one, the quick one, and the slow one 2 times more
+    asked: list[str] = []
+
+    def launchctl(command: list[str], **_kw: object) -> sp.CompletedProcess[str]:
+        label = command[-1].rsplit("/", 1)[-1]
+        if command[1] == "bootout":
+            return subprocess.CompletedProcess(command, {slow: 36, quick: 0, away: 3}[label], "", "")
+        asked.append(label)
+        return subprocess.CompletedProcess(command, next(looks), "", "")
+
+    monkeypatch.setattr(tb5_cluster.subprocess, "run", launchctl)
+    monkeypatch.setattr(tb5_cluster.time, "sleep", lambda _s: None)
+    assert tb5_cluster.park_local_mlx_services([slow, quick, away]) == [slow, quick]
+    assert asked == [slow, quick, slow, slow]  # its memory is free only when launchd forgot it
+
+
 def test_save_cluster_state_enforces_0600_for_castellan_lease(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -4,23 +4,27 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import ssl
 import sys
 import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+import typer
 import yaml
 from typer.testing import CliRunner
 
 from sanctum_cli import brain, config, haus, proxyd
 from sanctum_cli.cli import app
-from sanctum_cli.commands import doctor, haus_cmd
+from sanctum_cli.commands import chat, doctor, haus_cmd, ui_cmd
 from sanctum_cli.commands import dragon as dragon_cmd
+from sanctum_cli.errors import ProviderError
 from sanctum_cli.keychain import KeychainEntryMissingError
+from sanctum_cli.providers.mlx_local import MAX_TOKENS
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -33,7 +37,8 @@ class Proxy:
     def __init__(self) -> None:
         self.status = 200
         self.words = ["Hello ", "from this Mac."]
-        self.ends = "stop"
+        self.ends: str | None = "stop"
+        self.last: list[dict[str, Any]] = []  # after the words, in place of an end
         self.takes = 10**6  # characters of 1 question. The real one counts tokens.
         self.asked: list[dict[str, Any]] = []
 
@@ -49,7 +54,7 @@ def proxy(monkeypatch: pytest.MonkeyPatch) -> Iterator[Proxy]:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             state.asked.append({k.lower(): v for k, v in self.headers.items()} | {"body": body})
             chunks = [{"choices": [{"delta": {"content": word}}]} for word in state.words]
-            chunks.append({"choices": [{"delta": {}, "finish_reason": state.ends}]})
+            chunks += state.last or [{"choices": [{"delta": {}, "finish_reason": state.ends}]}]
             data = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
             answer = f"{data}data: [DONE]\n\n".encode()
             fits = sum(len(m["content"]) for m in body["messages"]) <= state.takes
@@ -150,6 +155,147 @@ def test_a_long_answer_of_the_local_brain_is_not_cut_without_a_word(
         assert asked["max_tokens"] == 8192
     runner.invoke(app, ["chat", *option, "--max-tokens", "20000", "hello"])
     assert proxy.asked[-1]["body"]["max_tokens"] == 20000
+
+
+OVER_TIME = {"error": {"type": "timeout", "message": "request exceeded timeout_secs"}}
+GPU_FAULT = {"error": {"type": "inference_error", "message": "backend error during generation"}}
+SILENCE: dict[str, Any] = {"choices": []}
+
+
+@pytest.mark.usefixtures("installed")
+@pytest.mark.parametrize("flags", [[], ["--no-stream"]])
+@pytest.mark.parametrize(
+    ("last", "why"),
+    [
+        (OVER_TIME, "works at most 15 minutes on 1 answer fix: ask for 1 part at a time"),
+        (GPU_FAULT, "the local brain broke it off fix: ask again"),
+        (SILENCE, "the local brain broke it off fix: ask again"),
+    ],
+)
+def test_an_answer_that_the_brain_breaks_off_does_not_look_complete(
+    proxy: Proxy, flags: list[str], last: dict[str, Any], why: str
+) -> None:
+    """The engine ends such a stream like a good one. It was exit code 0, without a word."""
+    proxy.last = [last]
+    res = runner.invoke(app, ["chat", *flags, "write a long guide"])
+    assert res.exit_code == 2, res.output
+    assert res.stdout == "Hello from this Mac.\n"
+    text = " ".join(res.stderr.split())
+    assert "the answer is not complete" in text
+    assert why in text
+
+
+@pytest.mark.usefixtures("installed")
+def test_the_reader_of_the_answer_can_go_away(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``sanctum chat ... | head -1`` ended with an error about the brain."""
+    reads, writes = os.pipe()
+    os.close(reads)
+    answer = iter(["1\n", "2\n"])
+    with os.fdopen(writes, "w") as gone:  # the end of it writes the rest, as the end of Python does
+        monkeypatch.setattr(sys, "stdout", gone)
+        with pytest.raises(typer.Exit) as end:
+            chat.say("mlx_local", MagicMock(), answer, MagicMock())
+    assert end.value.exit_code == 0
+    assert list(answer) == ["2\n"]
+
+
+def test_an_error_in_the_middle_of_an_answer_gets_its_own_line(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def half() -> Iterator[str]:
+        yield "Hello"
+        raise RuntimeError("the line is gone")
+
+    with pytest.raises(ProviderError):
+        chat.say("claude", MagicMock(), half(), config.CliConfig())
+    assert capsys.readouterr().out == "Hello\n"
+
+
+@pytest.mark.parametrize("over", [None, "length"])
+@pytest.mark.parametrize("command", ["yoda", "ui"])
+def test_the_other_chats_get_the_same_whole_answer(
+    proxy: Proxy, monkeypatch: pytest.MonkeyPatch, command: str, over: str | None
+) -> None:
+    """They cut a long answer without a word, and the proxy could ask a cloud model for them."""
+    monkeypatch.setattr(haus_cmd, "proxyd_health", lambda **_: True)
+    proxy.ends = over or "stop"
+    if command == "yoda":
+        res = runner.invoke(app, ["yoda", "chat", "write", "a", "guide"])
+        assert res.exit_code == 0, res.output
+        said = " ".join(res.output.split())
+    else:
+        works, said, via = ui_cmd.dispatch_local_chat(model="", prompt="write a guide")
+        assert (works, via) == (True, "proxyd :4040 (council-mlx)")
+    assert "Hello from this Mac." in said
+    assert ("reached its limit. Ask for 1 part at a time." in said) is (over is not None)
+    [asked] = proxy.asked
+    assert asked["body"]["max_tokens"] == MAX_TOKENS
+    assert asked["body"]["messages"][1] == {"role": "user", "content": "write a guide"}
+    assert asked["x-sanctum-no-fallback"] == "1"
+
+
+@pytest.mark.parametrize("words", [["Hello"], []])
+def test_the_other_chats_without_an_answer(
+    proxy: Proxy, monkeypatch: pytest.MonkeyPatch, words: list[str]
+) -> None:
+    monkeypatch.setattr(haus_cmd, "proxyd_health", lambda **_: True)
+    proxy.words, proxy.status = words, 500 if words else 200
+    res = runner.invoke(app, ["yoda", "chat", "hello"])
+    assert res.exit_code == 1, res.output
+    assert "sanctum haus start" in res.output
+    works, said, _ = ui_cmd.dispatch_local_chat(model="", prompt="hello")
+    assert not works
+    assert said
+
+
+def test_the_other_chats_wait_for_a_brain_that_loads(
+    proxy: Proxy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def model_is_there(**_: object) -> None:
+        proxy.status = 200
+
+    proxy.status = 503
+    monkeypatch.setattr(haus_cmd, "proxyd_health", lambda **_: True)
+    monkeypatch.setattr(brain, "_is_on", lambda: True)
+    monkeypatch.setattr(brain, "wait_for_answer", model_is_there)
+    res = runner.invoke(app, ["yoda", "chat", "hello"])
+    assert res.exit_code == 0, res.output
+    assert "Hello from this Mac." in res.output
+
+
+def test_yoda_prints_brackets_as_they_are(proxy: Proxy, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(haus_cmd, "proxyd_health", lambda **_: True)
+    proxy.words = ["Look in [/etc] for [bold]."]
+    res = runner.invoke(app, ["yoda", "chat", "hello"])
+    assert res.exit_code == 0, res.output
+    assert "Look in [/etc] for [bold]." in res.output
+
+
+def test_the_page_asks_the_seat_that_the_user_chose(
+    proxy: Proxy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(haus_cmd, "proxyd_health", lambda **_: True)
+    works, _, via = ui_cmd.dispatch_local_chat(model="council-code", prompt="hello")
+    assert (works, via) == (True, "proxyd :4040 (council-code)")
+    assert proxy.asked[0]["body"]["model"] == "council-code"
+
+
+@pytest.mark.parametrize("python_dragon", [True, False])
+@pytest.mark.parametrize("proxy_runs", [True, False])
+def test_without_the_proxy_the_python_dragon_answers(
+    monkeypatch: pytest.MonkeyPatch, python_dragon: bool, proxy_runs: bool
+) -> None:
+    """A proxy that runs, on a Mac without its certificates, is the proxy of somebody else."""
+    monkeypatch.setattr(haus_cmd, "proxyd_health", lambda **_: proxy_runs)
+    monkeypatch.setattr(dragon_cmd, "_dragon_health", lambda: {} if python_dragon else None)
+    found = dragon_cmd.local_model()
+    if not python_dragon:
+        assert found is None
+        return
+    assert found is not None
+    provider, via = found
+    assert via == "dragon :8787"
+    assert (provider._cfg.endpoint, provider._cfg.model) == ("http://127.0.0.1:8787", "sanctum-dragon")
 
 
 @pytest.mark.usefixtures("installed")
@@ -407,6 +553,16 @@ def test_a_key_that_is_gone_from_the_keychain_names_the_setup(
     assert "sanctum onboard" in res.output
 
 
+@pytest.mark.usefixtures("installed")
+def test_claude_that_nobody_set_up_names_the_setup() -> None:
+    """Without settings it means a proxy on this Mac, and a normal install has none."""
+    with patch("sanctum_cli.commands.chat.make_provider") as make:
+        make.return_value.chat.side_effect = RuntimeError("All connection attempts failed")
+        res = runner.invoke(app, ["chat", "-p", "claude", "hello"])
+    assert res.exit_code == 2, res.output
+    assert "`sanctum onboard` asks for your Anthropic API key" in " ".join(res.output.split())
+
+
 OWN_KEY = {"default_provider": "claude", "providers": {"claude": {"via": "direct"}}}
 
 
@@ -418,6 +574,8 @@ OWN_KEY = {"default_provider": "claude", "providers": {"claude": {"via": "direct
         ("Your credit balance is too low", "add credit to your account: https://platform.claude"),
         ("402 {'type': 'billing_error'}", "add credit to your account: https://platform.claude"),
         ("NotFoundError", "this model does not exist any more: run `sanctum update`"),
+        ("400 prompt is too long: 1200000 tokens", "Give it a shorter one"),
+        ("413 {'type': 'request_too_large'}", "Give it a shorter one"),
         ("temperature is not supported", "leave `--temperature` out"),
         ("Overloaded", "sanctum doctor"),
     ],
@@ -437,6 +595,7 @@ def test_what_a_cloud_model_refuses_gets_a_fix_that_helps(problem: str, step: st
     [
         ("refusal", "claude declined to answer this question", 2),
         ("max_tokens", "`--max-tokens` with a higher number allows more", 0),
+        ("model_context_window_exceeded", "your text and the answer together are too long", 0),
         ("end_turn", "", 0),
     ],
 )
@@ -471,7 +630,9 @@ def test_a_limit_that_is_too_low_for_the_first_word() -> None:
     ("problem", "asks_for_a_key"),
     [
         ("400 INVALID_ARGUMENT. API key not valid. Please pass a valid API key.", True),
+        ("400 INVALID_ARGUMENT. API Key not found. Please pass a valid API key.", True),
         ("403 PERMISSION_DENIED. Your API key was reported as leaked.", True),
+        ("401 UNAUTHENTICATED. Request had invalid authentication credentials.", True),
         ("403 PERMISSION_DENIED. The API is disabled in your project.", False),
     ],
 )
@@ -487,7 +648,28 @@ def test_what_google_says_about_a_key(problem: str, asks_for_a_key: bool) -> Non
 
 
 @pytest.mark.usefixtures("no_engine")
-def test_a_server_of_the_user_that_does_not_answer_is_named() -> None:
+@pytest.mark.parametrize(
+    ("problem", "step"),
+    [
+        ("429 Your prepayment credits are depleted.", "add credit to your account: https://ai.studio"),
+        ("ClientError: 402 PAYMENT_REQUIRED.", "add credit to your account: https://ai.studio"),
+        ("400 The input token count exceeds the maximum number of tokens", "Give it a shorter one"),
+    ],
+)
+def test_what_google_says_about_the_account_and_the_text(problem: str, step: str) -> None:
+    _write_settings({"default_provider": "gemini", "providers": {"gemini": {"via": "direct"}}})
+    with patch("sanctum_cli.commands.chat.make_provider") as make:
+        make.return_value.chat.side_effect = RuntimeError(problem)
+        res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    assert step in " ".join(res.output.split())
+
+
+@pytest.mark.parametrize("engine", ["no_engine", "installed"])
+def test_a_server_of_the_user_that_does_not_answer_is_named(
+    request: pytest.FixtureRequest, engine: str
+) -> None:
+    request.getfixturevalue(engine)
     server = "http://127.0.0.1:9"
     _write_settings(
         {
@@ -532,7 +714,7 @@ def test_a_long_talk_is_shortened_and_begins_with_the_user(proxy: Proxy) -> None
 def test_dragon_chat_says_when_an_answer_reached_its_limit(
     proxy: Proxy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    limit = "It stops there because the answer reached its limit."
+    limit = "The answer stops there because it reached its limit. Say: go on."
     ends = iter(["length", "stop"])
     patiently = brain.patiently
 

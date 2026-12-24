@@ -376,7 +376,9 @@ def test_the_suite_that_worked_is_kept_until_a_newer_one_has_worked(mac: Mac) ->
     assert "`sanctum haus rollback` puts rust-v1.0.0 back" in mac.update(bad)[1]
     assert mac.keeps(good)
     ok, said = mac.update(bad)
-    assert (ok, said) == (True, f"already up-to-date (rust-v3.0.0). {haus_cmd.NOBODY_TO_ASK}")
+    nobody = haus_cmd.nobody_to_ask([])
+    assert "`sanctum haus start` starts it" in nobody
+    assert (ok, said) == (True, f"already up-to-date (rust-v3.0.0). {nobody}")
     mac.stopped = ()
     assert "Sanctum put rust-v1.0.0 back" in mac.update(bad)[1]
     assert mac.has(good)
@@ -406,7 +408,7 @@ def test_another_service_that_is_away_is_named(
     assert res.exit_code == 1, output
     assert problem in output
     assert ("The local brain answered" in output) is has_brain
-    assert haus_cmd.NOBODY_TO_ASK not in said + output
+    assert "nobody to ask" not in said + output
     assert mac.has(old)
 
 
@@ -496,6 +498,46 @@ def test_when_the_old_programs_cannot_come_back_the_next_step_is_named(
     monkeypatch.setattr(haus_cmd, "_put_suite_back", real)
     assert runner.invoke(app, ["haus", "rollback"]).exit_code == 0
     assert mac.has(old)
+
+
+def test_a_program_that_left_the_suite_goes_away_and_the_way_back_brings_it(mac: Mac) -> None:
+    old, new = Suite(1, "only-in-1", "a-link"), Suite(2)
+    mac.install(old)
+    (mac.bin / "mine").write_text("a program of the user")
+    (mac.bin / "a-link").unlink()
+    (mac.bin / "a-link").symlink_to(mac.bin / "mine")
+    assert mac.update(new)[0]
+    assert sorted(path.name for path in mac.bin.iterdir()) == sorted([*new.files, "a-link", "mine"])
+    kept = mac.root / "state" / "suite-before" / "only-in-1"
+    assert kept.read_bytes() == old.files["only-in-1"]
+    assert runner.invoke(app, ["haus", "rollback"]).exit_code == 0
+    assert (mac.bin / "only-in-1").read_bytes() == old.files["only-in-1"]
+
+
+@pytest.mark.parametrize("other", ["is_operator_haus", "is_fleet_satellite_or_pinned"])
+def test_on_a_mac_that_others_look_after_no_program_goes_away(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch, other: str
+) -> None:
+    mac.install(Suite(1, "only-in-1"))
+    monkeypatch.setattr(haus_cmd, other, lambda: True)
+    assert mac.update(Suite(2), force=True)[0]
+    assert (mac.bin / "only-in-1").is_file()
+
+
+def test_a_program_that_cannot_go_away_does_not_stop_the_update(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mac.install(Suite(1, "only-in-1"))
+    real = Path.unlink
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == mac.bin / "only-in-1":
+            raise PermissionError(1, "Operation not permitted")
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert mac.update(Suite(2))[0]
+    assert haus_cmd.load_rust_state()["release_tag"] == "rust-v2.0.0"
 
 
 def test_only_plain_names_from_the_state_are_touched(mac: Mac) -> None:
@@ -745,6 +787,16 @@ def test_an_install_keeps_the_suite_from_before_and_a_repeated_one_does_not_push
         install(new)
         assert haus_cmd.load_rust_state()["release_tag"] == new.tag
         assert mac.keeps(old)
+
+
+def test_an_install_removes_the_programs_that_left_the_suite(
+    mac: Mac, install: Callable[..., str]
+) -> None:
+    old, new = Suite(1, "only-in-1"), Suite(2)
+    mac.install(old)
+    install(new)
+    assert sorted(path.name for path in mac.bin.iterdir()) == sorted(new.files)
+    assert mac.keeps(old)
 
 
 def test_an_install_does_not_bring_back_the_suite_that_was_left(

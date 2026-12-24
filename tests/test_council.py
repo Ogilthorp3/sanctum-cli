@@ -14,10 +14,12 @@ is exercised against a stub — never a live proxyd.
 
 from __future__ import annotations
 
+import json
 import subprocess
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+import httpx
 import pytest
 
 from sanctum_cli.commands import council as cc
@@ -25,6 +27,19 @@ from sanctum_cli.commands import haus_cmd
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def test_an_answer_keeps_its_line_separators(monkeypatch: pytest.MonkeyPatch) -> None:
+    """httpx also ends a line at U+2028, and a model can write it. That piece was lost."""
+    event = {"type": "content_block_delta", "delta": {"text": "1\u20282"}}
+    sse = f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode()
+    client = httpx.Client
+    transport = httpx.MockTransport(lambda _r: httpx.Response(200, content=sse))
+    monkeypatch.setattr(cc.httpx, "Client", lambda **_kw: client(transport=transport))
+    monkeypatch.setattr(cc.proxyd, "verify", lambda: True)
+    monkeypatch.setattr(cc, "_proxy_key", lambda: "test")
+    said = [{"role": "user", "content": "count"}]
+    assert list(cc._stream(cc.SEATS["yoda"], said, system="")) == ["1\u20282"]
 
 
 class TestSeats:

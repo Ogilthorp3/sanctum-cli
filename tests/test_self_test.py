@@ -137,6 +137,22 @@ def test_json_with_no_matching_probe_keeps_the_full_shape(runner, all_pass_probe
     }
 
 
+@pytest.mark.parametrize("only", ["config valid", "backup snapshot"])
+def test_a_mac_with_only_the_command_line_has_no_fault(runner, monkeypatch, only: str) -> None:
+    """``sanctum update`` ended with "self-test failed" when nothing was set up yet."""
+    monkeypatch.setattr(st, "_haus_tier_installed", lambda: False)
+    result = runner.invoke(app, ["self-test", "--only", only])
+    assert result.exit_code == 0, result.output
+    assert "sanctum onboard" in " ".join(result.output.split())
+
+
+def test_a_haus_without_its_settings_is_a_fault(runner, monkeypatch) -> None:
+    monkeypatch.setattr(st, "_haus_tier_installed", lambda: True)
+    result = runner.invoke(app, ["self-test", "--only", "config valid"])
+    assert result.exit_code == 1, result.output
+    assert "instance config not found" in " ".join(result.output.split())
+
+
 def test_haus_only_probe_returns_na_on_cli_only_install(runner, monkeypatch, tmp_path):
     """Verify that the _haus_only wrapper short-circuits to n/a when no
     haus-tier artifacts exist on disk. Simulates the friend's fresh

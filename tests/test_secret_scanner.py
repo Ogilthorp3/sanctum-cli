@@ -49,6 +49,15 @@ def test_google_oauth_secret_caught(tmp_path: Path) -> None:
     assert any(f.pattern == "google-oauth-client-secret" for f in findings)
 
 
+def test_both_kinds_of_a_google_key_are_caught(tmp_path: Path) -> None:
+    """Since May 2026 a new key begins with "AQ."."""
+    for start in ("AIza", "AQ."):
+        f = _write(tmp_path / "config.txt", f"GEMINI_API_KEY={start}" + "k" * 35 + "\n")
+        assert [f.pattern for f in secret_scanner.scan_path(f)] == ["google-api-key"], start
+    f = _write(tmp_path / "token.txt", "part-one-AQ." + "k" * 35 + "\n")  # not the start of a key
+    assert secret_scanner.scan_path(f) == []
+
+
 def test_aws_access_key_caught(tmp_path: Path) -> None:
     body = "AWS_ACCESS_KEY_ID=AKIA" + "B" * 16 + "\n"
     f = _write(tmp_path / "env", body)
@@ -56,9 +65,14 @@ def test_aws_access_key_caught(tmp_path: Path) -> None:
     assert any(f.pattern == "aws-access-key-id" for f in findings)
 
 
+def test_pgp_private_key_caught(tmp_path: Path) -> None:
+    f = _write(tmp_path / "key.txt", "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\n")
+    assert "pgp-private-key" in [f.pattern for f in secret_scanner.scan_path(f)]
+
+
 def test_ssh_private_key_caught(tmp_path: Path) -> None:
     body = (
-        "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+        "-----BEGIN OPENSSH " + "PRIVATE KEY-----\n"
         "junk\n"
         "-----END OPENSSH PRIVATE KEY-----\n"
     )

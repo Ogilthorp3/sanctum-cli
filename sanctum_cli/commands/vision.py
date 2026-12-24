@@ -8,20 +8,19 @@ dispatch to a provider without ``Capability.VISION``.
 from __future__ import annotations
 
 import mimetypes
-import sys
 from pathlib import Path  # noqa: TC003 - Typer evaluates the annotation at decoration time
 from typing import Annotated
 
 import typer
 
-from sanctum_cli import config, telemetry
-from sanctum_cli.errors import ProviderError, UserError
+from sanctum_cli import brain, config, telemetry
+from sanctum_cli.commands.chat import open_provider, say
+from sanctum_cli.errors import UserError
 from sanctum_cli.providers import (
     Attachment,
     Capability,
     ChatOpts,
     Message,
-    make_provider,
 )
 
 DEFAULT_MIME = "application/octet-stream"
@@ -65,7 +64,7 @@ def vision_command(
     attachment = Attachment(kind=kind, path=file, mime_type=mime)  # type: ignore[arg-type]
 
     cfg = config.load()
-    p = make_provider("gemini", cfg.cli.providers)
+    p = open_provider("gemini", cfg.cli)
     if Capability.VISION not in p.capabilities:
         msg = "selected provider lacks VISION capability"
         raise UserError(msg, fix="ensure cli.routing.fallback or -p targets a vision-capable provider")
@@ -81,13 +80,5 @@ def vision_command(
             prompt=text,
             extra={"file": str(file), "mime": mime, "kind": kind},
         )
-        try:
-            for chunk in p.chat(messages, opts):
-                sys.stdout.write(chunk)
-                sys.stdout.flush()
-        except Exception as exc:
-            msg = f"gemini call failed: {type(exc).__name__}: {exc}"
-            raise ProviderError(msg, fix="run `sanctum doctor` to probe provider health") from exc
-
-    sys.stdout.write("\n")
-    sys.stdout.flush()
+        answer = brain.with_a_notice(lambda: p.chat(messages, opts), "gemini is looking at it.")
+        say("gemini", p, answer, cfg.cli)

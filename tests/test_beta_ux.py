@@ -57,6 +57,11 @@ def test_bug_report_redact_text_scrubs_all_secrets_and_pii() -> None:
     assert "127.0.0.1:4040" in cleaned
 
 
+def test_bug_report_hides_the_new_kind_of_a_google_key() -> None:
+    key = "AQ." + "Ab8_-" * 10
+    assert key[:12] not in bug_report_cmd.redact_text(f"401 for {key}, says Google")
+
+
 def test_bug_report_cli_json_and_markdown(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         haus_cmd,
@@ -465,6 +470,9 @@ def test_ui_beta_feedback_url_chips_and_expand_card(monkeypatch: pytest.MonkeyPa
     assert "sanctum yoda setup" in html
     assert "sanctum onboard --recipe family" in html
     assert "sanctum haus seats" in html
+    # It offers seats of companies too, so it may not promise that all answers stay here.
+    assert "A seat with a company in its name sends your question to that company." in html
+    assert "answers stay" not in html
 
     monkeypatch.setattr(haus_cmd, "probe_core_services", lambda: {})
     monkeypatch.setattr(haus_cmd, "probe_subscription_seats", lambda: {})

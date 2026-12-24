@@ -198,6 +198,11 @@ def check_wave1(*, require_user: bool = True) -> Wave1Report:
             else "CLI-only install — service principal not expected"
         )
         return Wave1Report(applicable=False, reason=reason)
+    if step := way_back():
+        why = f"their programs are not on this Mac. Remove them: {step}"
+        return Wave1Report(applicable=True, items=[CheckItem("services of the system", False, why)])
+    if missing_programs():
+        return Wave1Report(applicable=False, reason="a normal install does not need it")
 
     items: list[CheckItem] = []
 
@@ -679,6 +684,22 @@ def missing_programs() -> list[str]:
     return [program.name for program in programs if not program.is_file()]
 
 
+def way_back() -> str:
+    """The steps for a Mac with system services that cannot start. Else "".
+
+    The doctor of 1.0.22 named ``sanctum service-user install`` on every normal Mac, and that
+    command put them there, in place of 3 services that work. On an operator hub they belong
+    there, also when 1 of their programs is missing.
+    """
+    from sanctum_cli.commands import haus_cmd
+
+    files = [DAEMON_DIR / f"{label}.plist" for label in WAVE1_LABELS]
+    left = " ".join(str(file) for file in files if file.is_file())
+    if not left or not missing_programs() or not haus_cmd.has_daily_upkeep():
+        return ""
+    return f"`sudo rm {left}`, then `sanctum haus install`"
+
+
 def refuse_without_the_programs() -> None:
     """Raise ``ConfigError`` when a system service could not start."""
     if missing := missing_programs():
@@ -686,7 +707,8 @@ def refuse_without_the_programs() -> None:
             f"the service user needs programs that are not on this Mac: {', '.join(missing)}. "
             "The download of `sanctum haus install` does not have them. Nothing was changed"
         )
-        raise ConfigError(msg, fix="nothing to do: a normal install does not need the service user")
+        nothing = "nothing to do: a normal install does not need the service user"
+        raise ConfigError(msg, fix=way_back() or nothing)
 
 
 def install_wave1_as_root() -> int:

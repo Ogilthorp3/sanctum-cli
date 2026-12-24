@@ -14,8 +14,8 @@ from typer.testing import CliRunner
 
 from sanctum_cli import brain, config, upkeep
 from sanctum_cli.cli import app
+from sanctum_cli.commands import agent, haus_cmd
 from sanctum_cli.commands import dragon as dragon_cmd
-from sanctum_cli.commands import haus_cmd
 from sanctum_cli.commands import self_test as st
 from sanctum_cli.providers import make_provider
 
@@ -423,20 +423,74 @@ def test_an_update_leaves_a_stopped_sanctum_stopped(
     assert (launchd, proxy.asked) == (set(), [])
 
 
-def test_a_dragon_update_asks_the_brain(
-    proxy: Proxy, feed: httpx.MockTransport, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def old_dragon(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(dragon_cmd, "_download_and_verify_bundle", lambda *_a, **_k: "b" * 64)
     old = {"release_tag": "dragon-3", "zip_sha256": "old", "runtime": "sanctum-mlx-rust"}
     dragon_cmd.save_manifest(old)
+
+
+@pytest.mark.usefixtures("old_dragon", "launchd")
+def test_a_dragon_update_asks_the_brain(proxy: Proxy, feed: httpx.MockTransport) -> None:
     ok, message = dragon_cmd.update_dragon_if_needed(transport=feed)
     assert not ok, message
     assert "does not answer" in message
-    dragon_cmd.save_manifest(old)
+    dragon_cmd.save_manifest({**dragon_cmd.load_manifest(), "release_tag": "dragon-3"})
+    dragon_cmd.save_manifest({**dragon_cmd.load_manifest(), "zip_sha256": "old"})
     proxy.replies = [(200, WORDS)]
-    assert dragon_cmd.update_dragon_if_needed(transport=feed)[0]
+    ok, message = dragon_cmd.update_dragon_if_needed(transport=feed)
+    assert ok, message
+    assert "upgraded dragon-3 -> dragon-99 (Rust sanctum-mlx restarted)" in message
 
 
+@pytest.mark.usefixtures("old_dragon")
+@pytest.mark.parametrize("who", ["user", "macos"])
+def test_a_dragon_update_does_not_wait_for_a_brain_that_is_away(
+    who: str,
+    proxy: Proxy,
+    feed: httpx.MockTransport,
+    launchd: set[str],
+    clock: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It waited 5 minutes for a brain that the user had stopped, and then named a fault."""
+    launchd.discard("haus.sanctum.mlx")
+    if who == "user":
+        agent.save_stopped({"haus.sanctum.mlx"})
+    monkeypatch.setattr(upkeep, "restart", lambda names: dict.fromkeys(names, upkeep.STOPPED))
+    ok, message = dragon_cmd.update_dragon_if_needed(transport=feed)
+    assert message.startswith("upgraded dragon-3 -> dragon-99. ")
+    assert "`sanctum haus start`" in message
+    assert ok is (who == "user"), message
+    assert ("macOS did not start haus.sanctum.mlx" in message) is (who == "macos")
+    assert proxy.asked == [] == clock
+
+
+@pytest.mark.usefixtures("old_dragon")
+def test_a_dragon_update_does_not_wait_for_a_proxy_that_the_user_stopped(
+    proxy: Proxy, feed: httpx.MockTransport, launchd: set[str], clock: list[float]
+) -> None:
+    launchd.discard("haus.sanctum.proxyd")
+    agent.save_stopped({"haus.sanctum.proxyd"})
+    ok, message = dragon_cmd.update_dragon_if_needed(transport=feed)
+    assert ok, message
+    assert "nobody to ask" in message
+    assert proxy.asked == [] == clock
+
+
+@pytest.mark.usefixtures("old_dragon", "launchd")
+def test_a_dragon_update_says_when_macos_does_not_restart_the_brain(
+    proxy: Proxy, feed: httpx.MockTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old Dragon ran on, and the update said that all is well."""
+    monkeypatch.setattr(upkeep, "restart", lambda names: dict.fromkeys(names, "no permission"))
+    ok, message = dragon_cmd.update_dragon_if_needed(transport=feed)
+    assert not ok
+    assert message.endswith("but macOS did not restart the brain: no permission")
+    assert proxy.asked == []
+
+
+@pytest.mark.usefixtures("launchd")
 @pytest.mark.parametrize("part", ["suite", "dragon"])
 def test_an_update_says_that_the_first_answer_can_take_minutes(
     part: str,

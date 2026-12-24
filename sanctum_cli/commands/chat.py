@@ -10,9 +10,11 @@ hints up; this v0.2 chat is text-only).
 
 from __future__ import annotations
 
+import contextlib
+import os
 import sys
 from pathlib import Path  # noqa: TC003 - Typer evaluates the annotation at decoration time
-from typing import Annotated, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 import typer
 
@@ -23,12 +25,27 @@ from sanctum_cli.keychain import KeychainEntryMissingError
 from sanctum_cli.providers import ChatOpts, Message, is_key_problem, make_provider
 from sanctum_cli.router import Decision, Flags, Intent, route
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from sanctum_cli.providers import Provider
+
 ProviderName = Literal["claude", "gemini", "mlx_local"]
 _VALID = frozenset({"claude", "gemini", "mlx_local"})
 _SET_UP: dict[str, tuple[str, str]] = {
     "claude": ("Claude", "`sanctum onboard` asks for your Anthropic API key"),
     "gemini": ("Gemini", "`sanctum onboard` asks for your Google API key"),
 }
+#: Why an answer stops early, when it is good up to there.
+_STOPS_THERE = {
+    "max_tokens": "it reached the limit. `--max-tokens` with a higher number allows more.",
+    "model_context_window_exceeded": "your text and the answer together are too long for the model.",
+}
+_TOO_LONG = (
+    "prompt is too long",  # Anthropic
+    "request_too_large",
+    "exceeds the maximum number of tokens",  # Google
+)
 
 
 def chat_command(
@@ -72,11 +89,7 @@ def chat_command(
         raise _no_model(wanted)
     text = _resolve_prompt(prompt, file)
 
-    try:
-        p = make_provider(decision.provider, cfg.cli.providers)
-    except KeychainEntryMissingError as exc:
-        fix = _next_step(decision.provider, exc.message, cfg.cli)
-        raise LocalError(exc.message, fix=fix) from exc
+    p = open_provider(decision.provider, cfg.cli)
     opts = ChatOpts(stream=not no_stream, max_tokens=max_tokens, temperature=temperature)
     messages = [Message(role="user", content=text)]
 
@@ -87,39 +100,67 @@ def chat_command(
             intent="chat",
             prompt=text,
         )
-        said_something = False
-        try:
-            if _goes_through_the_proxy(decision.provider, cfg.cli):
-                answer = brain.patiently(lambda: p.chat(messages, opts))
-            else:
-                words = iter(p.chat(messages, opts))
-                answer = brain.with_a_notice(words, f"{decision.provider} is thinking.")
-            for chunk in answer:
-                said_something = True
-                sys.stdout.write(chunk)
-                sys.stdout.flush()
-        except Exception as exc:
-            msg = f"{decision.provider} call failed: {type(exc).__name__}: {exc}"
-            raise ProviderError(msg, fix=_next_step(decision.provider, msg, cfg.cli)) from exc
-        ended = p.stop_reason
-        if ended == "refusal":
-            msg = f"{decision.provider} declined to answer this question"
-            raise ProviderError(msg, fix="ask it in other words, or ask another model")
-        if ended == "max_tokens" and not said_something:
-            msg = f"{decision.provider} reached the limit while it was still thinking"
-            raise ProviderError(msg, fix="give a higher `--max-tokens`, or leave it out")
-        if not said_something:
-            msg = f"{decision.provider} gave an empty answer"
-            raise ProviderError(msg, fix=_next_step(decision.provider, msg, cfg.cli))
+        if _goes_through_the_proxy(decision.provider, cfg.cli):
+            answer = brain.patiently(lambda: p.chat(messages, opts))
+        else:
+            notice = f"{decision.provider} is thinking."
+            answer = brain.with_a_notice(lambda: p.chat(messages, opts), notice)
+        say(decision.provider, p, answer, cfg.cli)
 
-    sys.stdout.write("\n")
-    sys.stdout.flush()
-    if ended == "max_tokens":
-        print(
-            "The answer stops there because it reached the limit. "
-            "`--max-tokens` with a higher number allows more.",
-            file=sys.stderr,
-        )
+
+def open_provider(name: ProviderName, cfg: config.CliConfig) -> Provider:
+    try:
+        return make_provider(name, cfg.providers)
+    except KeychainEntryMissingError as exc:
+        raise LocalError(exc.message, fix=_next_step(name, exc.message, cfg)) from exc
+
+
+def say(name: ProviderName, p: Provider, answer: Iterator[str], cfg: config.CliConfig) -> None:
+    """Print the answer as it comes, and say so when it is not complete."""
+    said_something = False
+    try:
+        for chunk in answer:
+            said_something = True
+            sys.stdout.write(chunk)
+            sys.stdout.flush()
+    except BrokenPipeError:  # `sanctum chat ... | head -1` has what it wants
+        _nobody_reads()
+        raise typer.Exit(code=0) from None
+    except Exception as exc:
+        _end_the_line(said_something)
+        msg = f"{name} call failed: {type(exc).__name__}: {exc}"
+        raise ProviderError(msg, fix=_next_step(name, msg, cfg)) from exc
+    _end_the_line(said_something)
+    ended = p.stop_reason or ""
+    if ended == "refusal":
+        msg = f"{name} declined to answer this question"
+        raise ProviderError(msg, fix="ask it in other words, or ask another model")
+    if ended == "timeout":
+        msg = "the answer is not complete: the local brain works at most 15 minutes on 1 answer"
+        raise ProviderError(msg, fix="ask for 1 part at a time")
+    if ended == "broke off":
+        msg = "the answer is not complete: the local brain broke it off"
+        raise ProviderError(msg, fix="ask again. `sanctum self-test --only yoda` checks the brain")
+    if ended == "max_tokens" and not said_something:
+        msg = f"{name} reached the limit while it was still thinking"
+        raise ProviderError(msg, fix="give a higher `--max-tokens`, or leave it out")
+    if not said_something:
+        msg = f"{name} gave an empty answer"
+        raise ProviderError(msg, fix=_next_step(name, msg, cfg))
+    if ended in _STOPS_THERE:
+        print(f"The answer stops there because {_STOPS_THERE[ended]}", file=sys.stderr)
+
+
+def _end_the_line(said_something: bool) -> None:
+    if said_something:
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+
+
+def _nobody_reads() -> None:
+    """Python writes the rest of its output at the end, and complains when nobody takes it."""
+    with contextlib.suppress(OSError, ValueError):
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
 
 
 def decide(cfg: config.CliConfig, wanted: ProviderName | None = None) -> Decision:
@@ -166,7 +207,9 @@ def _next_step(provider: ProviderName, problem: str, cfg: config.CliConfig) -> s
     """What the user can do about ``problem``."""
     if provider in _SET_UP:
         no_key = "Keychain entry missing" in problem or is_key_problem(problem)
-        if provider not in cfg.providers.model_fields_set or no_key:
+        # Without settings, Claude means a proxy on this Mac, and nobody set one up.
+        no_proxy = provider == "claude" and provider not in cfg.providers.model_fields_set
+        if no_key or no_proxy:
             return _SET_UP[provider][1]
         if "NotFoundError" in problem:
             return (
@@ -177,6 +220,10 @@ def _next_step(provider: ProviderName, problem: str, cfg: config.CliConfig) -> s
             return "leave `--temperature` out: this model does not take it"
         if "credit balance" in problem or "billing_error" in problem:
             return "add credit to your account: https://platform.claude.com/settings/billing"
+        if "ClientError: 402" in problem or "prepayment credits" in problem:
+            return "add credit to your account: https://ai.studio/projects"
+        if any(sign in problem for sign in _TOO_LONG):
+            return "this text is too long for the model. Give it a shorter one"
         return "run `sanctum doctor` to probe provider health"
     named_by_the_user = haus_cmd.has_daily_upkeep() and not haus_cmd.is_rust_suite_installed()
     if named_by_the_user or not _goes_through_the_proxy(provider, cfg):
@@ -214,8 +261,7 @@ def _resolve_prompt(prompt: str | None, file: Path | None) -> str:
         try:
             return file.read_text(encoding="utf-8")
         except UnicodeDecodeError as exc:
-            msg = f"{file} is not a text file"
-            raise UserError(msg, fix="`--file` takes plain text. Save the file as text first") from exc
+            raise _not_plain_text(str(file)) from exc
         except OSError as exc:
             msg = f"cannot read --file {file}: {exc}"
             raise UserError(msg, fix="check the path and permissions") from exc
@@ -224,7 +270,16 @@ def _resolve_prompt(prompt: str | None, file: Path | None) -> str:
     if sys.stdin.isatty():
         msg = "no prompt provided"
         raise UserError(msg, fix='pass a prompt: sanctum chat "..."  (or pipe text on stdin)')
-    return sys.stdin.read()
+    try:
+        return sys.stdin.read()
+    except UnicodeDecodeError as exc:
+        raise _not_plain_text("the text from the pipe") from exc
+
+
+def _not_plain_text(what: str) -> UserError:
+    """A PDF, or a text file with the encoding of an old Windows program."""
+    fix = "save it as plain text with the encoding Unicode (UTF-8). TextEdit can do that"
+    return UserError(f"{what} is not plain text in UTF-8", fix=fix)
 
 
 def _validate_provider(name: str | None) -> ProviderName | None:
