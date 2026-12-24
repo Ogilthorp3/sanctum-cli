@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path  # noqa: TC003 - Typer evaluates the annotation at decoration time
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import Annotated, Any
 
 import typer
 from rich.console import Console
@@ -85,9 +85,6 @@ from sanctum_cli.errors import ExitCode, SanctumError, UserError
 from sanctum_cli.haus import haus_required
 from sanctum_cli.install_path import InstallPathError, enforce_install_path
 
-if TYPE_CHECKING:
-    import click
-
 
 class _ErrorsInWords(TyperGroup):
     """No command ends in 200 lines of Python for an error that has its own words.
@@ -95,7 +92,7 @@ class _ErrorsInWords(TyperGroup):
     ``sys.excepthook`` is no place for this: Typer puts its own hook there at each start.
     """
 
-    def invoke(self, ctx: click.Context) -> Any:
+    def invoke(self, ctx: Any) -> Any:  # its class belongs to click, which newer versions of Typer hide
         try:
             return super().invoke(ctx)
         except SanctumError as exc:
