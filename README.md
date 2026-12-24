@@ -6,7 +6,7 @@ One terminal binary, `sanctum`, that is the unified front door to a Sanctum host
 
 ## Status
 
-**v1.0.22, beta. We're looking for beta users.** Installable from the public
+**v1.0.24, beta. We're looking for beta users.** Installable from the public
 Homebrew tap. A person who isn't the author can go from a fresh Mac to encrypted,
 verified cloud backups in minutes with a single command. Try it and tell us what
 broke or what you missed: [open an issue](https://github.com/sanctum-haus/sanctum-cli/issues).
@@ -29,7 +29,7 @@ These commands are in the beta:
 | `sanctum chat` | Ask a model a question: the local brain (`sanctum haus install`), or Claude or Gemini with your own API key (`sanctum onboard`) | ✅ |
 | `sanctum dragon install / chat / update` | Install, talk to, and update the local Apple Silicon Dragon (`dragon-3` on `Arete-27B` for 32 GB+, 9B tier on 16 GB). `sanctum haus start` starts it | ✅ |
 | `sanctum yoda setup / status / chat / update` | Guided Yoda on Signal (`signal-cli` + OpenClaw + `@openclaw/signal` + Dragon) | ✅ |
-| `sanctum haus install / start / status` | For Apple Silicon with macOS 27.3 or newer and 16 GB of memory or more: full 31-binary Rust engine suite (`sanctum-mlx`, `proxyd`, `presidio`, `castellan`, Memory Vault) | ✅ |
+| `sanctum haus install / start / status` | For Apple Silicon with macOS 15 or newer and 16 GB of memory or more: full 30-binary Rust engine suite (`sanctum-mlx`, `proxyd`, `presidio`, `castellan`, Memory Vault) | ✅ |
 | `sanctum haus rollback` | Go back to the Rust suite from before the last update | ✅ |
 | `sanctum uninstall` / `--dry-run` | Remove Sanctum, and name what stays, with its size and the command that removes it | ✅ |
 | `sanctum ui` | Local zero-cloud web dashboard (`127.0.0.1:1119`): 12 Rust services, Castellan RAM gauge, local Dragon/Council chat, Gold Sovereign Seal theme | ✅ |

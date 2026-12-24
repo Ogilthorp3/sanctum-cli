@@ -5,7 +5,9 @@ All notable changes to `sanctum-cli` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.24] - Unreleased
+## [Unreleased]
+
+## [1.0.24] - 2026-12-24
 
 This release makes the first hour work: the install, the first chat and the first backup. After that,
 your Mac looks after Sanctum itself. Version 1.0.23 was never published. Its changes are in this one.
@@ -24,6 +26,8 @@ sanctum update
 
 ### Added
 
+- **The local engine runs on macOS 15 and newer.** Before, it needed macOS 27.3. The new Rust suite
+  `rust-v1.0.13` does this. It does not use the neural accelerators of an M5 chip yet.
 - **A backup that runs by itself.** `sanctum backup schedule --on` makes a backup every day at 02:00, or
   as soon as your Mac is awake again. The first setup offers it too. Once a week it reads some of your own
   files back from the store and compares them with the ones on your Mac.
@@ -48,7 +52,7 @@ sanctum update
   leaves out the suite that you went back from, and installs the next newer one.
 - **A check before a big download.** Sanctum stops with 1 sentence when your macOS is too old for the
   Rust suite, when your Mac has less than 16 GB of memory for the model, or when the disk is too full.
-  The Rust suite `rust-v1.0.12` needs macOS 27.3. `SANCTUM_SKIP_PREFLIGHT=1` skips this check.
+  The Rust suite `rust-v1.0.13` needs macOS 15. `SANCTUM_SKIP_PREFLIGHT=1` skips this check.
 - **Alerts on your phone, through your Home Assistant.** The setup asks which phone gets them. The phone
   needs the Home Assistant app. Before, the setup stored a token, but the local engine did not know
   the address or the phone. Run `sanctum onboard` again to choose another phone, or none.
@@ -207,7 +211,8 @@ Updates and services:
   last 10 MB stay next to it as `NAME.log.1`. The proxy also makes 1 log file a day. Those go after
   30 days.
 - **Quiet hours follow your own time zone.** A new install writes `instance.timezone` of your settings,
-  or the zone of your Mac. `rust-v1.0.12` knows only UTC and the East Coast of North America.
+  or the zone of your Mac. This needs the Rust suite `rust-v1.0.13`. The one before knows
+  only UTC and the East Coast of North America.
 - **The self-test names the command that helps.** A Mac without a model, or without Node, is no fault.
   `sanctum haus start` without a Rust suite is one, and says so. After an uninstall, or after an install
   that stopped halfway, `sanctum chat` names `sanctum haus install`.
