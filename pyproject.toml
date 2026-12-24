@@ -161,7 +161,8 @@ ignore_missing_imports = true
 # ─── pytest ──────────────────────────────────────────────────────────
 [tool.pytest.ini_options]
 minversion = "8.0"
-addopts = "-ra --strict-markers --strict-config -m 'not integration'"
+# anyio brings a pytest plugin of its own. No test here uses it, and with a newer pytest it warns, which counts as an error.
+addopts = "-ra --strict-markers --strict-config -p no:anyio -m 'not integration'"
 testpaths = ["tests"]
 filterwarnings = ["error"]
 markers = [
