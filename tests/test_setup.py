@@ -16,6 +16,7 @@ import yaml
 from sanctum_cli import config, recipes
 from sanctum_cli.commands import backup_schedule, haus_cmd, setup, tailnet
 from sanctum_cli.commands.setup_page import PAGE
+from sanctum_cli.errors import LocalError
 
 # ── gather_state / tier-awareness ──────────────────────────────────────────────
 
@@ -1034,6 +1035,39 @@ def test_http_server_enforces_csrf_host_origin_content_type_and_size(
         conn.close()
         # The handler writes the reply, then sets the event: wait, don't sample.
         assert session.shutdown.wait(timeout=5)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_page_says_that_the_keychain_is_locked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before, the page got no reply at all."""
+    import http.client
+    import json
+
+    def locked(*_a: object) -> None:
+        raise LocalError("Keychain is locked", fix="unlock with: security unlock-keychain")
+
+    monkeypatch.setattr(setup, "do_action", locked)
+    server, session, port = _start_setup_server(monkeypatch)
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/action",
+            body=json.dumps({"step": "tailscale", "action": "creds"}),
+            headers={
+                "Host": f"127.0.0.1:{port}",
+                "Origin": f"http://127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "X-Sanctum-Setup-Token": session.token,
+            },
+        )
+        assert json.loads(conn.getresponse().read()) == {
+            "ok": False,
+            "detail": "Keychain is locked. unlock with: security unlock-keychain",
+        }
+        conn.close()
     finally:
         server.shutdown()
         server.server_close()

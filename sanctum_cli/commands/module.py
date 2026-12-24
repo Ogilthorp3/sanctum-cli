@@ -421,7 +421,7 @@ def _real_keychain_mint(account: str, service: str) -> None:
     """
     value = _secrets.token_hex(32)  # 64 hex chars
     try:
-        keychain.write(account=account, service=service, value=value, update=True)
+        keychain.write(account=account, service=service, value=value, update=False)
     except LocalError as exc:
         raise ManifestError(f"keychain mint failed for {service}: {exc.message}") from exc
 

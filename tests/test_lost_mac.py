@@ -17,7 +17,7 @@ from sanctum_cli.backends import b2, r2
 from sanctum_cli.cli import app
 from sanctum_cli.commands import backup, uninstall
 from sanctum_cli.commands import keys_backup as kb
-from sanctum_cli.errors import ExitCode, UserError
+from sanctum_cli.errors import ExitCode, LocalError, UserError
 
 ACCOUNT = "0123456789abcdef" * 2
 OLD_STORE = f"s3:https://{ACCOUNT}.r2.cloudflarestorage.com/sanctum-restic-old-mac-ab12"
@@ -238,6 +238,32 @@ def test_a_password_in_the_address_stays_out_of_the_file(mac: Mac) -> None:
     assert b"secret" not in files["MANIFEST.json"]
 
 
+def _no_answer(**_kw: object) -> str:
+    raise LocalError("security CLI timed out")
+
+
+def test_no_answer_of_the_keychain_does_not_cost_this_mac_its_key(
+    old_mac: Mac, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = "the key that opens the store of this Mac"
+    old_mac.keychain[BACKUP_KEY] = mine
+    monkeypatch.setattr(keychain, "read", _no_answer)
+    result = CliRunner().invoke(app, ["keys", "restore", str(old_mac.stick)])
+    assert result.exit_code == ExitCode.LOCAL_ERROR
+    assert "timed out" in result.output
+    assert old_mac.keychain[BACKUP_KEY] == mine
+
+
+def test_a_file_with_only_some_of_the_keys_is_not_made(
+    old_mac: Mac, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(keychain, "read", _no_answer)
+    result = CliRunner().invoke(app, ["keys", "backup", str(tmp_path / "new.enc"), "--yes"])
+    assert result.exit_code == ExitCode.LOCAL_ERROR
+    assert "timed out" in result.output
+    assert not (tmp_path / "new.enc").exists()
+
+
 # ─── The setup finds the store of the old Mac ───────────────────────
 
 
@@ -362,6 +388,16 @@ def test_a_store_that_does_not_answer_gets_no_second_one(
     result = CliRunner().invoke(app, ["cloud", "setup", "--backend", cloud.backend, "--no-open"])
     assert result.exit_code == 1
     assert "could not look into your store" in " ".join(result.output.split())
+    assert (cloud.made, cloud.store_in_the_settings()) == ([], None)
+
+
+def test_a_locked_keychain_gets_no_new_store(cloud: Cloud, monkeypatch: pytest.MonkeyPatch) -> None:
+    cloud.has_the_store_of(OLD_KEY)
+    monkeypatch.setattr(keychain, "read", _no_answer)
+    result = CliRunner().invoke(app, ["cloud", "setup", "--backend", cloud.backend, "--no-open"])
+    assert result.exit_code == ExitCode.LOCAL_ERROR
+    assert "timed out" in result.output
+    assert "Its key is not on this Mac" not in result.output
     assert (cloud.made, cloud.store_in_the_settings()) == ([], None)
 
 

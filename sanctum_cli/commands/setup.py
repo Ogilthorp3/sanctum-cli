@@ -44,7 +44,7 @@ from rich.console import Console
 
 from sanctum_cli import config, keychain
 from sanctum_cli.commands.setup_page import render_page
-from sanctum_cli.errors import ConfigError
+from sanctum_cli.errors import ConfigError, SanctumError
 
 console = Console()
 
@@ -1168,13 +1168,13 @@ def _make_handler(session: _Session) -> type[BaseHTTPRequestHandler]:
                         HTTPStatus.BAD_REQUEST,
                     )
                     return
-                self._write_json(
-                    do_action(
-                        str(data.get("step", "")),
-                        str(data.get("action", "")),
-                        payload,
-                    )
-                )
+                step, action = str(data.get("step", "")), str(data.get("action", ""))
+                try:
+                    result = do_action(step, action, payload)
+                except SanctumError as exc:  # such as a locked Keychain
+                    words = f"{exc.message}. {exc.fix}" if exc.fix else exc.message
+                    result = {"ok": False, "detail": words}
+                self._write_json(result)
                 return
             self._write_json({"ok": True})
             session.shutdown.set()

@@ -334,12 +334,10 @@ def _store_to_use_again(
     }
     if not old:
         return None
-    has_key = keychain.exists(KEYCHAIN_ACCOUNT_RESTIC, KEYCHAIN_SERVICE_RESTIC)
-    key = (
-        keychain.read(account=KEYCHAIN_ACCOUNT_RESTIC, service=KEYCHAIN_SERVICE_RESTIC)
-        if has_key
-        else "there is no key"  # it opens nothing, but restic says if there is a store
-    )
+    try:
+        key = keychain.read(account=KEYCHAIN_ACCOUNT_RESTIC, service=KEYCHAIN_SERVICE_RESTIC)
+    except keychain.KeychainEntryMissingError:
+        key = "there is no key"  # it opens nothing, but restic says if there is a store
     opens = {name: _opens(repo, {**env, "RESTIC_PASSWORD": key}) for name, repo in old.items()}
     ours = [name for name, it_does in opens.items() if it_does]
     # A setup that broke before `restic init` leaves an empty bucket. Nothing is lost in it.

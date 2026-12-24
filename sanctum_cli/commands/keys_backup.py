@@ -91,7 +91,7 @@ _ON_GOOGLE_DRIVE = "rclone:"
 def _read_keychain(service: str, account: str = "sanctum") -> str | None:
     try:
         return keychain.read(account=account, service=service)
-    except LocalError:
+    except keychain.KeychainEntryMissingError:
         return None
 
 
@@ -499,7 +499,7 @@ def offer_a_copy(*, yes: bool) -> bool:
             saved = keys_backup_command(out, yes=True)
         except typer.Exit:
             saved = []  # the command said why
-        except OSError as exc:
+        except (LocalError, OSError) as exc:
             console.print(f"[red]Sanctum could not write the file:[/] {exc}")
             saved = []
         if BACKUP_KEY in saved:

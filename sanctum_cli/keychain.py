@@ -12,13 +12,14 @@ prompt — callers can surface this to the user with a fix suggestion.
 
 from __future__ import annotations
 
+import ctypes
 import shutil
 import subprocess
 
 from sanctum_cli.errors import LocalError
 
 SECURITY_BIN = "/usr/bin/security"
-TIMEOUT_S = 5
+TIMEOUT_S = 120  # macOS can ask a person if `security` may use an entry. That takes a password
 
 
 class KeychainLockedError(LocalError):
@@ -27,6 +28,37 @@ class KeychainLockedError(LocalError):
 
 class KeychainEntryMissingError(LocalError):
     """Requested generic-password account/service tuple does not exist."""
+
+
+def _locked() -> bool:
+    """Is the default Keychain locked? macOS tells it without a window."""
+    state = ctypes.c_uint32()
+    try:
+        macos = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+        failed = macos.SecKeychainGetStatus(None, ctypes.byref(state))  # None is the default one
+    except (OSError, AttributeError):  # a macOS that has this function no more
+        return False
+    return not failed and not state.value & 1
+
+
+def ask(cmd: list[str], *, input: str = "") -> subprocess.CompletedProcess[str]:
+    """Run ``security``, but not while the Keychain is locked.
+
+    macOS would open a window for the password then, and ``security`` would wait for the answer. A
+    kill at that moment can take down the service behind all Keychains (seen 1 time, on macOS 27).
+    """
+    if _locked():
+        return subprocess.CompletedProcess(cmd, 36, "", "the Keychain is locked")
+    try:
+        return subprocess.run(
+            cmd, input=input, capture_output=True, text=True, timeout=TIMEOUT_S, check=False
+        )
+    except subprocess.TimeoutExpired as exc:
+        msg = "security CLI timed out"
+        raise LocalError(
+            msg,
+            fix="run it again. When macOS asks, type the password of your Mac and choose Always Allow",
+        ) from exc
 
 
 def _ensure_security_bin() -> None:
@@ -52,17 +84,7 @@ def read(account: str, service: str) -> str:
     ``LocalError`` for any other ``security`` failure.
     """
     _ensure_security_bin()
-    try:
-        result = subprocess.run(
-            [SECURITY_BIN, "find-generic-password", "-a", account, "-s", service, "-w"],
-            capture_output=True,
-            text=True,
-            timeout=TIMEOUT_S,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        msg = "security CLI timed out reading Keychain"
-        raise LocalError(msg, fix="retry; if persistent, restart securityd") from exc
+    result = ask([SECURITY_BIN, "find-generic-password", "-a", account, "-s", service, "-w"])
 
     if result.returncode == 0:
         return result.stdout.rstrip("\n")
@@ -76,7 +98,7 @@ def read(account: str, service: str) -> str:
         msg = "Keychain is locked"
         raise KeychainLockedError(
             msg,
-            fix='unlock with: security unlock-keychain "$HOME/Library/Keychains/login.keychain-db"',
+            fix="unlock with: security unlock-keychain",
         )
     stderr = result.stderr.strip() or "unknown error"
     msg = f"security CLI failed (rc={result.returncode}): {stderr}"
@@ -109,18 +131,7 @@ def write(account: str, service: str, value: str, *, update: bool = True) -> Non
     val_flag = f"-X {hex_val}" if hex_val else '-w ""'
     update_flag = " -U" if update else ""
     cmd_line = f"add-generic-password -a {acct_tok} -s {svc_tok} {val_flag}{update_flag}\n"
-    try:
-        result = subprocess.run(
-            [SECURITY_BIN, "-i"],
-            input=cmd_line,
-            capture_output=True,
-            text=True,
-            timeout=TIMEOUT_S,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        msg = "security CLI timed out writing Keychain"
-        raise LocalError(msg, fix="retry; if persistent, restart securityd") from exc
+    result = ask([SECURITY_BIN, "-i"], input=cmd_line)
 
     if result.returncode == 0:
         return
@@ -128,7 +139,7 @@ def write(account: str, service: str, value: str, *, update: bool = True) -> Non
         msg = "Keychain is locked"
         raise KeychainLockedError(
             msg,
-            fix='unlock with: security unlock-keychain "$HOME/Library/Keychains/login.keychain-db"',
+            fix="unlock with: security unlock-keychain",
         )
     stderr = result.stderr.strip() or "unknown error"
     msg = f"Keychain write failed: {stderr}"

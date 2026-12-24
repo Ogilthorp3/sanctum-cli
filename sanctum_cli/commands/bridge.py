@@ -37,7 +37,7 @@ from sanctum_cli.bridge_client import (
     base_url_from_env,
     encode_file,
 )
-from sanctum_cli.errors import SanctumError, UserError
+from sanctum_cli.errors import LocalError, SanctumError, UserError
 
 console = Console()
 err_console = Console(stderr=True)
@@ -468,16 +468,10 @@ def _check_keychain() -> list[Check]:
 def _kc_any(service: str) -> bool:
     """``keychain.exists`` accepts an account; we don't always know it. Fall
     back to a service-only lookup via the security CLI."""
-    import subprocess
     try:
-        r = subprocess.run(
-            ["/usr/bin/security", "find-generic-password", "-s", service, "-w"],
-            capture_output=True,
-            timeout=3,
-            check=False,
-        )
+        r = keychain.ask(["/usr/bin/security", "find-generic-password", "-s", service, "-w"])
         return r.returncode == 0
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    except (LocalError, FileNotFoundError):
         return False
 
 

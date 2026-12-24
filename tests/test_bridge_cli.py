@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import httpx
@@ -10,6 +11,11 @@ from typer.testing import CliRunner
 
 from sanctum_cli.bridge_client import BridgeCreds
 from sanctum_cli.cli import app
+from sanctum_cli.commands import bridge
+from sanctum_cli.errors import LocalError
+
+if TYPE_CHECKING:
+    import pytest
 
 runner = CliRunner()
 
@@ -838,3 +844,11 @@ def test_bridge_upload_metadata_kv_parsing(tmp_path):
     body = captured["body"]
     assert b'"company":"Example"' in body
     assert b'"stage":"IC"' in body
+
+
+def test_a_keychain_that_gives_no_answer_is_a_failed_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_answer(*_a: object, **_k: object) -> None:
+        raise LocalError("security CLI timed out")
+
+    monkeypatch.setattr(bridge.keychain, "ask", no_answer)
+    assert {check.status for check in bridge._check_keychain()} == {"FAIL", "SKIP"}
