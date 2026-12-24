@@ -702,6 +702,15 @@ def test_a_second_setup_keeps_a_password_that_works(
     assert paired is (says == "paired")
 
 
+def test_enter_does_not_write_the_keychain(
+    full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch, passwords: dict[str, str]
+) -> None:
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
+    passwords["orbi-admin"] = "good"
+    monkeypatch.setattr(onboard, "store_device_secret", lambda **_k: pytest.fail("a write"))
+    assert _pair_1_router(monkeypatch, _Router(passwords, is_on=True), typed="", by_scan=False)
+
+
 @pytest.mark.parametrize("before", ["good", None])
 def test_control_c_in_the_try_changes_nothing(
     full_instance_yaml: Path,

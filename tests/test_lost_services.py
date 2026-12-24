@@ -16,7 +16,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from sanctum_cli import upkeep
+from sanctum_cli import service_user, upkeep
 from sanctum_cli.cli import app
 from sanctum_cli.commands import agent, haus_cmd, self_test
 from sanctum_cli.hive import tb5_cluster
@@ -208,6 +208,14 @@ def test_a_service_that_the_user_stopped_stays_stopped(
     assert haus_cmd.lost_services() == [BRAIN]
 
 
+@pytest.mark.parametrize("command", ["start", "restart"])
+def test_a_start_by_hand_ends_the_stop(whole: Launchd, command: str) -> None:
+    assert said_by("agent", "stop", BRAIN)[0] == 0
+    assert agent.stopped_by_user() == {BRAIN}
+    assert said_by("agent", command, BRAIN)[0] == 0
+    assert agent.stopped_by_user() == set()
+
+
 def test_after_a_restart_of_the_mac_the_stop_is_over(
     whole: Launchd, on_screen: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -218,7 +226,9 @@ def test_after_a_restart_of_the_mac_the_stop_is_over(
     assert whole.started == [BRAIN]
 
 
-def test_after_a_login_the_note_of_the_stop_is_old(whole: Launchd, on_screen: list[str]) -> None:
+def test_after_a_login_the_note_of_the_stop_is_old(
+    whole: Launchd, on_screen: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """macOS starts every service then, also without a restart of the Mac. A service that gets lost
     later is not one that the user stopped."""
     assert said_by("agent", "stop", BRAIN)[0] == 0
@@ -226,6 +236,10 @@ def test_after_a_login_the_note_of_the_stop_is_old(whole: Launchd, on_screen: li
     assert heartbeat()[0] == 0
     assert agent.stopped_by_user() == {BRAIN}  # its process can still be ending
     os.utime(agent.stopped_path(), (0, 0))
+    with monkeypatch.context() as hangs:  # launchctl gives no answer, and that says nothing
+        hangs.setattr(haus_cmd, "_launchctl", lambda *_a: -1)
+        haus_cmd._forget_old_stops()
+    assert agent.stopped_by_user() == {BRAIN}
     assert heartbeat()[0] == 0
     assert agent.stopped_by_user() == set()
 
@@ -338,7 +352,9 @@ def test_a_start_removes_the_valve(launchd: Launchd) -> None:
     assert launchd.has == {VAULT, *OTHERS}
 
 
-def test_an_install_removes_the_valve(launchd: Launchd, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def nothing_to_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``sanctum haus install`` without the network, and without new services."""
     monkeypatch.setattr(haus_cmd.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(haus_cmd.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(haus_cmd, "detect_ram_gb", lambda: 16)
@@ -347,9 +363,18 @@ def test_an_install_removes_the_valve(launchd: Launchd, monkeypatch: pytest.Monk
     )
     monkeypatch.setattr(haus_cmd, "ensure_local_tokens", lambda *_a, **_k: None)
     monkeypatch.setattr(haus_cmd, "write_and_bootstrap_launchagents", lambda *_a, **_k: [])
-    res = runner.invoke(app, ["haus", "install", "--skip-model", "--skip-boot"])
-    assert res.exit_code == 0, res.output
+
+
+@pytest.mark.usefixtures("nothing_to_download")
+@pytest.mark.parametrize("starts_them", [True, False])
+def test_an_install_removes_the_valve_and_ends_the_stop(launchd: Launchd, starts_them: bool) -> None:
+    agent.save_stopped({BRAIN})
+    code, output = said_by(
+        "haus", "install", "--skip-model", *([] if starts_them else ["--skip-boot"])
+    )
+    assert code == 0, output
     assert not launchd.has_a_job_for(VALVE)
+    assert agent.stopped_by_user() == (set() if starts_them else {BRAIN})
 
 
 @pytest.mark.parametrize("who", ["is_operator_haus", "is_fleet_satellite_or_pinned"])
@@ -489,6 +514,16 @@ def test_a_proxy_that_answers_runs(
 
 def test_the_self_test_asks_for_the_services() -> None:
     assert [probe.name for probe in self_test.PROBES].count("background services") == 1
+
+
+def test_the_self_test_does_not_recommend_the_system_user(
+    whole: Launchd, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The download does not have its programs, and its install would stop 3 services that work."""
+    monkeypatch.setattr(service_user, "DAEMON_DIR", tmp_path)
+    probe = self_test.probe_service_user_wave1()
+    assert probe.not_applicable
+    assert probe.reason == "not set up, and a normal install does not need it"
 
 
 def test_an_error_in_1_part_of_the_upkeep_does_not_stop_the_others(on_screen: list[str]) -> None:

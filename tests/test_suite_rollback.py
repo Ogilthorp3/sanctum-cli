@@ -382,6 +382,34 @@ def test_the_suite_that_worked_is_kept_until_a_newer_one_has_worked(mac: Mac) ->
     assert mac.has(good)
 
 
+@pytest.mark.parametrize("has_brain", [True, False])
+def test_another_service_that_is_away_is_named(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch, has_brain: bool
+) -> None:
+    """The brain answers, or nobody can. Then the update and the way back said that all is well."""
+    problem = "macOS did not start haus.sanctum.memory-vault. Run `sanctum haus start`."
+    old, new = Suite(1), Suite(2)
+    mac.install(old)
+    if not has_brain:
+        mac.stopped = ("sanctum-mlx",)
+    monkeypatch.setattr(haus_cmd, "lost_services", lambda: ["haus.sanctum.memory-vault"])
+    monkeypatch.setattr(haus_cmd, "load_job", lambda *_a: False)  # macOS refuses it
+    ok, said = mac.update(new)
+    assert not ok
+    assert said.startswith("upgraded rust-v1.0.0 -> rust-v2.0.0")
+    assert said.endswith(problem)
+    assert ("The local brain answered" in said or "the local brain answered" in said) is has_brain
+    assert mac.has(new)  # it is no fault of the suite
+
+    res = runner.invoke(app, ["haus", "rollback"])
+    output = " ".join(res.output.split())
+    assert res.exit_code == 1, output
+    assert problem in output
+    assert ("The local brain answered" in output) is has_brain
+    assert haus_cmd.NOBODY_TO_ASK not in said + output
+    assert mac.has(old)
+
+
 # ── What is kept ─────────────────────────────────────────────────────
 
 

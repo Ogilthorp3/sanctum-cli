@@ -615,8 +615,9 @@ def _forget_old_stops() -> None:
     stopped = agent.stopped_by_user()
     if not stopped or time.time() - agent.stopped_path().stat().st_mtime < 600:
         return
-    back = {label for label, there in services_in_launchd().items() if there}
-    if stopped & back:
+    domain = f"gui/{os.getuid()}"
+    back = {label for label in stopped if _launchctl("print", f"{domain}/{label}") == 0}
+    if back:
         agent.save_stopped(stopped - back)
 
 
@@ -2442,17 +2443,21 @@ def haus_rollback() -> None:
         raise typer.Exit(code=1) from exc
     console.print(f"[green]✓[/] The programs of {tag} are back.")
     state = load_rust_state()
-    if _restart_suite(state):
+    works, can_answer = True, _restart_suite(state)
+    if can_answer:
         works, said = _ask_suite(state)
-        said = f"{'[green]✓[/]' if works else '[red]✗[/]'} {escape(said[:1].upper() + said[1:])}."
-    else:
-        problem = services_problem()
-        works, said = not problem, f"[red]✗[/] {problem}" if problem else f"{NOBODY_TO_ASK}."
-    console.print(said)
+        sign = "[green]✓[/]" if works else "[red]✗[/]"
+        console.print(f"{sign} {escape(said[:1].upper() + said[1:])}.")
+    problem = services_problem() if works else ""  # without an answer, the steps below come first
+    if problem:
+        console.print(f"[red]✗[/] {problem}")
+    elif not can_answer:
+        console.print(f"{NOBODY_TO_ASK}.")
     if refused_suite(state):
         console.print(_refusal(str(refused_suite(state).get("release_tag"))))
     if not works:
         console.print(brain.NEXT_STEPS)
+    if problem or not works:
         raise typer.Exit(code=1)
 
 

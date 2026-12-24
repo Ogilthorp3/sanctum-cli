@@ -51,7 +51,7 @@ sanctum update
   The Rust suite `rust-v1.0.12` needs macOS 27.3. `SANCTUM_SKIP_PREFLIGHT=1` skips this check.
 - **Alerts on your phone, through your Home Assistant.** The setup asks which phone gets them. The phone
   needs the Home Assistant app. Before, the setup stored a token, but the local engine did not know
-  the address or the phone. A new phone can take over: run `sanctum onboard` again.
+  the address or the phone. Run `sanctum onboard` again to choose another phone, or none.
 
 ### Changed
 
@@ -62,6 +62,10 @@ sanctum update
   `sanctum haus install` also for Claude and Gemini.
 - **Claude takes your own Anthropic API key.** That is the way that Anthropic gives for programs like
   this one. The setup does not talk about a Claude subscription any more.
+- **The setup keeps a key or a router password only when it works.** Enter keeps the one that is on this
+  Mac. Before, a typo, or only Enter at the password of the router, deleted the old one.
+- **A second key does not move your questions.** Claude answers, and you add a Gemini key? Claude goes
+  on, as long as it works. The setup says who answers, and how to ask the other one.
 - **The setup says what Google does with the words of a free key,** before it asks for the key. Google
   can use them to improve its products, and people can read them. With billing, it does not.
 - **The setup works without a cloud account.** Type `later` when it asks for the key. It goes on, and its
@@ -77,6 +81,8 @@ sanctum update
   yet.
 - **`sanctum bench`, `sanctum hands` and most of `sanctum gtm` say that they need a program** which is
   not in the download yet.
+- **`sanctum service-user install` refuses on a normal install.** It needs 3 programs that are not in the
+  download. Before, it stopped 3 services that work, for 3 that could not start.
 - **`sanctum uninstall` removes more, and names everything that stays.** The programs in `~/.sanctum`,
   the app `Sanctum Setup` and 3 more keys in your Keychain go now too. For your data, the models (6 or
   16 GB) and the chats with Yoda you see the size and the command that removes them. The key of your
@@ -91,6 +97,12 @@ The chat:
   Google `gemini-3.8-flash`. The setup tries your key with the same model.
 - **`sanctum chat` waits for the brain.** After a start or an update the brain reads its model first.
   Before, the chat stopped with "connection refused". Now it tells you that it waits.
+- **Long answers are complete.** The brain on your Mac stopped after about 1,500 words, and nothing said
+  so. Now an answer can have about 6,000 words, and the chat says when it reached the limit.
+- **`sanctum dragon chat` goes on when the talk gets long.** It leaves out the oldest questions. Before,
+  the talk ended with an error.
+- **An error names the step that helps:** for a text that is too long, an account without credit, a key
+  that Google blocked, a brain that still loads, or a file that is not text.
 - **`sanctum status` names the model that `sanctum chat` asks.** Before, it said `claude` also on a Mac
   without any model.
 
@@ -100,11 +112,14 @@ The setup and the checks:
   setup waited for your answer without a word.
 - **`sanctum setup`, the setup in your browser, fits a normal Mac.** It names the right steps for
   Tailscale, and you can go on without it. It no longer shows permissions that your Mac does not need.
+  You can also choose the backup before you give the Mac its name.
 - **`sanctum doctor` names real faults only.** Before, it said "failed" about a brain that works, a
   provider that you did not set up, and a system user that a normal install does not have.
 - **`sanctum haus status` sees that the proxy works.** After a question that came while the brain was
   loading, it said "offline" for some time. `sanctum yoda chat` and the chat of `sanctum ui` then
   found no engine.
+- **`sanctum haus status` says "not used" about the model for code** on a Mac with less than 64 GB of
+  memory. Before, it said "offline".
 
 The backup:
 
@@ -140,7 +155,8 @@ Updates and services:
   one still ends, and the brain needs a few seconds for that. `sanctum update` and `sanctum haus start`
   now wait.
 - **A service that is lost comes back.** Your Mac looks for it once a day and starts it. When macOS
-  refuses, you see a message. `sanctum haus status` and `sanctum self-test` name the service too.
+  refuses, you see a message. `sanctum haus status` and `sanctum self-test` name the service too. A
+  service that you stop yourself stays off until you start it or log in again.
 - **The pressure valve is gone.** This service stopped other programs when the memory of the Mac got
   low, but it counted wrong. It switched the memory vault off while the brain started, and nothing
   switched it on again. It could also stop a virtual machine of yours. This version removes it from
@@ -157,8 +173,8 @@ Updates and services:
 - **Quiet hours follow your own time zone.** A new install writes `instance.timezone` of your settings,
   or the zone of your Mac. `rust-v1.0.12` knows only UTC and the East Coast of North America.
 - **The self-test names the command that helps.** A Mac without a model, or without Node, is no fault.
-  `sanctum haus start` without a Rust suite is one, and says so. After an uninstall, `sanctum chat`
-  names `sanctum haus install`.
+  `sanctum haus start` without a Rust suite is one, and says so. After an uninstall, or after an install
+  that stopped halfway, `sanctum chat` names `sanctum haus install`.
 - **`sanctum haus seats --enable` tells you when a seat stays silent,** and what to do.
 - **`sanctum logs` finds the logs of a normal install.** Before, it looked in the folder of an older
   setup.

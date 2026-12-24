@@ -69,6 +69,17 @@ def test_it_knows_why_an_answer_ended(stream: bool, ends: str, reason: str | Non
     assert p.stop_reason == reason
 
 
+def test_the_reason_is_the_one_of_this_answer() -> None:
+    """An answer that breaks off has none. Then the reason of the answer before it came back."""
+    answers = iter(['{"choices":[{"delta":{},"finish_reason":"length"}]}', '{"choices":[]}'])
+    p = _make_provider(
+        httpx.MockTransport(lambda _r: httpx.Response(200, text=f"data: {next(answers)}\n\n"))
+    )
+    for reason in ("max_tokens", None):
+        assert list(p.chat([Message(role="user", content="hi")], ChatOpts(stream=True))) == []
+        assert p.stop_reason == reason
+
+
 def test_chat_non_streaming_returns_single_chunk() -> None:
     body = {"choices": [{"message": {"content": "full reply"}}]}
 
@@ -93,6 +104,10 @@ def test_chat_passes_max_tokens_and_temperature() -> None:
     list(p.chat([Message(role="user", content="x")], ChatOpts(stream=False, max_tokens=128, temperature=0.7)))
     assert captured["max_tokens"] == 128
     assert captured["temperature"] == pytest.approx(0.7)
+
+    captured.clear()  # the server of the user has its own limit
+    list(p.chat([Message(role="user", content="x")], ChatOpts(stream=False)))
+    assert "max_tokens" not in captured
 
 
 def test_health_ok() -> None:

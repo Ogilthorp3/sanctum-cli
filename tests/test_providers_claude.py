@@ -213,6 +213,16 @@ def test_proxy_chat_streaming_flag_ignored_yields_full_chunk() -> None:
     assert chunks == ["full reply"]
 
 
+def test_a_proxy_can_say_that_the_answer_is_cut() -> None:
+    choice = {"message": {"content": "so far"}, "finish_reason": "length"}
+    transport = httpx.MockTransport(lambda _r: httpx.Response(200, json={"choices": [choice]}))
+    p = _make_proxy()
+    p._http.close()
+    p._http = httpx.Client(base_url=p._cfg.endpoint, transport=transport)
+    assert list(p.chat([Message(role="user", content="x")], ChatOpts())) == ["so far"]
+    assert p.stop_reason == "max_tokens"
+
+
 def test_proxy_cost_is_zero_max_subscription_is_flat_rate() -> None:
     p = _make_proxy()
     assert p.cost(Usage(tokens_in=1_000_000, tokens_out=1_000_000)) == Decimal(0)

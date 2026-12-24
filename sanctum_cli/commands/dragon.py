@@ -617,6 +617,8 @@ def _chat_with_the_rust_brain() -> None:
             console.print(f"[red]The local brain gave an empty answer.[/]\n{brain.NEXT_STEPS}")
             raise typer.Exit(code=1)
         console.print()
+        if dragon.stop_reason == "max_tokens":
+            console.print("[dim]It stops there because the answer reached its limit. Say: go on.[/]")
         said.append(Message(role="assistant", content=answer))
 
 

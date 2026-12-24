@@ -529,6 +529,26 @@ def test_a_long_talk_is_shortened_and_begins_with_the_user(proxy: Proxy) -> None
 
 
 @pytest.mark.usefixtures("installed")
+def test_dragon_chat_says_when_an_answer_reached_its_limit(
+    proxy: Proxy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limit = "It stops there because the answer reached its limit."
+    ends = iter(["length", "stop"])
+    patiently = brain.patiently
+
+    def next_answer(ask_once: Any) -> Iterator[str]:
+        proxy.ends = next(ends)
+        return patiently(ask_once)
+
+    monkeypatch.setattr(brain, "patiently", next_answer)
+    res = runner.invoke(app, ["dragon", "chat"], input="hello\ngo on\n")
+    assert res.exit_code == 0, res.output
+    first, second = res.output.split("Hello from this Mac.")[1:]
+    assert limit in " ".join(first.split())
+    assert limit not in " ".join(second.split())
+
+
+@pytest.mark.usefixtures("installed")
 def test_a_talk_that_gets_too_long_loses_its_oldest_part(proxy: Proxy) -> None:
     """It ended with "The local brain did not answer", and the talk was lost."""
     proxy.takes = 60  # room for 3 of the 26 characters that 1 question and its answer have
@@ -537,6 +557,7 @@ def test_a_talk_that_gets_too_long_loses_its_oldest_part(proxy: Proxy) -> None:
     assert res.output.count("Hello from this Mac.") == 5
     last = [m["content"] for m in proxy.asked[-1]["body"]["messages"]]
     assert last == ["next 3", "Hello from this Mac.", "next 4", "Hello from this Mac.", "next 5"]
+    assert {asked["body"]["messages"][0]["role"] for asked in proxy.asked} == {"user"}
 
 
 @pytest.mark.usefixtures("installed")

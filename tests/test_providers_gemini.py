@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -135,6 +136,17 @@ def test_it_knows_why_an_answer_ended(stream: bool, ends: str, reason: str | Non
     assert p.stop_reason == reason
 
 
+def test_a_question_that_google_blocks_is_no_empty_answer() -> None:
+    feedback = SimpleNamespace(block_reason=genai_types.BlockedReason.SAFETY)
+    client = MagicMock()
+    client.models.generate_content_stream.return_value = iter(
+        [SimpleNamespace(text=None, candidates=None, prompt_feedback=feedback)]
+    )
+    p = _make(client)
+    assert list(p.chat([Message(role="user", content="x")], ChatOpts(stream=True))) == []
+    assert p.stop_reason == "refusal"
+
+
 @pytest.mark.parametrize(
     ("model", "asked"),
     [
@@ -212,6 +224,23 @@ def test_proxy_mode_does_not_require_api_key() -> None:
         assert p._http is not None
     finally:
         p.close()
+
+
+def test_a_proxy_streams_rare_line_ends_and_the_reason() -> None:
+    """httpx also ends a line at U+2028, and a model can write it. That piece was lost."""
+    import httpx
+
+    def piece(text: str, ends: str | None) -> str:
+        choice = {"delta": {"content": text}, "finish_reason": ends}
+        return f"data: {json.dumps({'choices': [choice]}, ensure_ascii=False)}\n\n"
+
+    sse = piece("1\u20282", None) + piece(" 3", "length") + "data: [DONE]\n\n"
+    p = _make_proxy(lambda _r: httpx.Response(200, content=sse.encode()))
+    assert list(p.chat([Message(role="user", content="x")], ChatOpts(stream=True))) == [
+        "1\u20282",
+        " 3",
+    ]
+    assert p.stop_reason == "max_tokens"
 
 
 def test_make_provider_gemini_proxy_skips_keychain() -> None:

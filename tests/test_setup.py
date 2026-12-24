@@ -366,6 +366,8 @@ def test_the_ai_pane_knows_the_key_that_is_there(
 
     monkeypatch.setattr(onboard, "key_on_this_mac", lambda kind: "k" if kind == "gemini" else "")
     assert setup.gather_state()["steps"]["ai"]["keys"] == ["gemini"]
+    for kind in ("claude", "gemini"):
+        assert f"""id="{kind}key" placeholder="${{keyHint('{kind}',""" in PAGE
 
 
 def test_the_ai_pane_says_when_there_is_no_local_brain(
@@ -760,6 +762,18 @@ def test_ha_save_records_the_address_and_tells_the_engine(monkeypatch: pytest.Mo
     assert persisted["phone"] == ""  # type: ignore[index]
     assert log["engine"] == 1
     assert "sanctum onboard" not in res["detail"]
+
+
+def test_ha_save_names_the_phone_that_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Google or Apple can read an alert, so the user must know where it goes."""
+    from sanctum_cli.devices import ha_green
+
+    log = _patch_ha(monkeypatch, running=True, phones=("mobile_app_ada", "mobile_app_ben"))
+    monkeypatch.setattr(ha_green, "pairing", lambda: types.SimpleNamespace(phone="mobile_app_ada"))
+    res = setup.do_action("ha", "save", {"url": "http://ha.example:8123", "token": "tok9"})
+    assert res["ok"] is True
+    assert log["persisted"]["phone"] == "mobile_app_ada"  # type: ignore[index]
+    assert "Alerts go to mobile_app_ada. `sanctum onboard` in the terminal changes" in res["detail"]
 
 
 def test_ha_save_never_picks_somebody_s_phone(monkeypatch: pytest.MonkeyPatch) -> None:

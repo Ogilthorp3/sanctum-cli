@@ -129,3 +129,17 @@ def test_chat_reads_from_file(
         result = runner.invoke(app, ["chat", "-p", "mlx_local", "-f", str(f)])
     assert result.exit_code == 0
     assert "ack" in result.stdout
+
+
+def test_a_file_that_is_no_text_gets_a_clear_answer(
+    tmp_path: Path, full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A PDF ended in a traceback."""
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
+    f = tmp_path / "report.pdf"
+    f.write_bytes(b"%PDF-1.7\n\xe2\xe3\xcf\xd3\n")
+    result = runner.invoke(app, ["chat", "-p", "mlx_local", "-f", str(f)])
+    assert result.exit_code == 1, result.output
+    text = " ".join(result.output.split())
+    assert "is not a text file" in text
+    assert "Save the file as text first" in text
