@@ -193,7 +193,7 @@ def test_the_self_test_asks_the_backup_store(new_mac, state, age, detail, passed
 def test_1_good_store_of_2_is_enough(new_mac) -> None:
     stores = {True: ("OPERATIONAL", "3h"), False: ("UNKNOWN", None)}
     new_mac.setattr(
-        status, "probe_backup", lambda repo, env: _store(*stores["T9" in repo])(repo, env)
+        status, "probe_backup", lambda repo, env: _store(*stores["MyDisk" in repo])(repo, env)
     )
     assert st.probe_backup_recent().passed
 

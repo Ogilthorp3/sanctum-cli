@@ -209,8 +209,8 @@ def _delegate_or_fail(argv: list[str]) -> int:
     gtm_bin = _resolve_gtm_binary()
     if gtm_bin is None:
         raise LocalError(
-            "sanctum-gtm atelier binary is not installed at ~/.sanctum/bin/sanctum-gtm.",
-            fix="Link ~/Projects/Claude_Code/tools/sanctum-gtm/sanctum_gtm.py to ~/.sanctum/bin/sanctum-gtm.",
+            "this command needs the sanctum-gtm program, which is not in the download",
+            fix="set SANCTUM_GTM_BIN to your copy of it. `sanctum gtm lint` works without it",
         )
     res = subprocess.run([str(gtm_bin), *argv], check=False)
     return int(res.returncode)

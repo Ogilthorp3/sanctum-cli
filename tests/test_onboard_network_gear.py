@@ -30,6 +30,8 @@ from sanctum_cli import recipes
 from sanctum_cli.cli import app
 from sanctum_cli.commands import onboard
 from sanctum_cli.devices.base import Creds, DeviceError, NetContext
+from sanctum_cli.gear.types import DiscoveredDevice, HausInventory
+from sanctum_cli.keychain import KeychainEntryMissingError
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -43,6 +45,10 @@ def _no_live_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sanctum_cli.commands.screen_time._fetch_bridge_json", lambda path: None)
 
 
+def _empty_keychain(account: str, service: str) -> str:
+    raise KeychainEntryMissingError(f"no {service} for {account}")
+
+
 @pytest.fixture(autouse=True)
 def _no_real_keychain_write(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never shell out to ``security`` to write a real Keychain entry.
@@ -53,6 +59,7 @@ def _no_real_keychain_write(monkeypatch: pytest.MonkeyPatch) -> None:
     to observe the seams installs its OWN recorder over these (applied after this
     fixture, so it wins).
     """
+    monkeypatch.setattr("sanctum_cli.keychain.read", _empty_keychain)
     monkeypatch.setattr("sanctum_cli.commands.onboard._keychain_write", lambda *a, **k: None)
     monkeypatch.setattr("sanctum_cli.commands.onboard._mirror_to_trifecta", lambda **k: None)
     # Never shell out to `security delete-generic-password` on the rollback path.
@@ -556,13 +563,13 @@ def test_probe_real_orbi_good_password_is_a_successful_probe(
     assert ok is True
 
 
-def test_gate_real_orbi_rejected_password_revokes_and_persists_nothing(
+def test_gate_real_orbi_rejected_password_goes_and_persists_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """End-to-end gate against the REAL OrbiProvider with a WRONG password.
 
     The fail-closed contract the findings demand: a rejected best-effort Orbi
-    login → the just-written Keychain secret is REVOKED and NO devices.orbi block
+    login → the password from before is back in the Keychain, and NO devices.orbi block
     is persisted (no false "paired"). Drives the whole interactive gate with the
     real provider (the actual consumer), not a raise-on-failure fake.
     """
@@ -574,10 +581,10 @@ def test_gate_real_orbi_rejected_password_revokes_and_persists_nothing(
     monkeypatch.setattr(
         "sanctum_cli.commands.onboard.detect_network_gear", lambda net: [("orbi", provider)]
     )
-    revoked: dict[str, Any] = {}
+    stored: list[tuple[str, str, str]] = []
     monkeypatch.setattr(
-        "sanctum_cli.commands.onboard._revoke_device_secret",
-        lambda *, service, account: revoked.update(service=service, account=account),
+        "sanctum_cli.commands.onboard.store_device_secret",
+        lambda *, service, account, secret: stored.append((service, account, secret)),
     )
 
     code, out = _invoke_family_onboard_interactive(
@@ -587,12 +594,137 @@ def test_gate_real_orbi_rejected_password_revokes_and_persists_nothing(
     )
     assert code == 0, out  # non-blocking (the backup already succeeded)
     assert "not paired" in out
-    # The keychain write was rolled back under the resolved (service, account).
-    assert revoked == {"service": "orbi-admin", "account": "admin"}
+    # "pw" is the password that the stand-in for the Keychain had before.
+    assert stored == [("orbi-admin", "admin", "wrong-pass"), ("orbi-admin", "admin", "pw")]
     # NO devices.orbi block persisted — the false "paired" is prevented.
     data = yaml.safe_load(inst.read_text(encoding="utf-8"))
     assert "devices" not in data or "orbi" not in data.get("devices", {})
     assert "onboarding complete" in out
+
+
+# ── A password that works stays ──────────────────────────────────────
+
+
+class _Router(_FakeProvider):
+    """It takes 1 password, and reads it from the Keychain as the real providers do."""
+
+    def __init__(self, passwords: dict[str, str], is_on: bool, stopped: bool = False) -> None:
+        super().__init__("orbi", "orbi")
+        self._passwords, self._is_on, self._stopped = passwords, is_on, stopped
+
+    def connect(self, creds: Creds | None) -> None:
+        assert creds is not None
+        if self._stopped:
+            raise KeyboardInterrupt
+        if not self._is_on or self._passwords.get(creds.keychain_service or "") != "good":
+            raise DeviceError("no session")
+
+
+@pytest.fixture
+def passwords(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """A stand-in for the Keychain: the password for each service."""
+    kept: dict[str, str] = {}
+
+    def read(account: str, service: str) -> str:
+        if service not in kept:
+            raise KeychainEntryMissingError(f"no {service} for {account}")
+        return kept[service]
+
+    def store(*, service: str, account: str, secret: str) -> None:
+        assert account == "admin"
+        kept[service] = secret
+
+    def revoke(*, service: str, account: str) -> None:
+        assert account == "admin"
+        kept.pop(service)
+
+    monkeypatch.setattr("sanctum_cli.keychain.read", read)
+    monkeypatch.setattr(onboard, "store_device_secret", store)
+    monkeypatch.setattr(onboard, "_revoke_device_secret", revoke)
+    return kept
+
+
+def _pair_1_router(
+    monkeypatch: pytest.MonkeyPatch, router: _Router, *, typed: str, by_scan: bool
+) -> bool:
+    """The 2 places of the setup that ask for the password of a router."""
+    found = DiscoveredDevice(kind="orbi", brand="orbi", ip="192.168.1.1", name="Orbi", score=1.0)
+    monkeypatch.setattr(onboard, "detect_network_gear", lambda _net: [("orbi", router)])
+    monkeypatch.setattr(onboard, "_consent_active_scan", lambda _yes: True)
+    monkeypatch.setattr(
+        onboard, "_discover_haus_for_onboard", lambda _net, **_k: HausInventory([found], 0)
+    )
+    monkeypatch.setattr(onboard, "_provider_for", lambda _kind, _ip: router)
+    monkeypatch.setattr(
+        onboard, "_net_context", lambda: NetContext(gateway_ip="192.168.1.1", runner=None)
+    )
+    monkeypatch.setattr(onboard.Confirm, "ask", lambda *_a, **_k: True)
+    monkeypatch.setattr(onboard.Prompt, "ask", lambda *_a, **_k: typed)
+    return onboard._run_haus_scan(yes=False) if by_scan else onboard._run_network_gear(yes=False)
+
+
+@pytest.mark.parametrize("by_scan", [False, True])
+@pytest.mark.parametrize(
+    ("before", "typed", "is_on", "after", "says"),
+    [
+        ("good", "", True, "good", "paired"),
+        ("good", "", False, "good", "The password on this Mac stays as it is"),
+        ("good", "a typo", True, "good", "The password on this Mac stays as it is"),
+        ("good", "good", False, "good", "The password on this Mac stays as it is"),
+        ("too old", "good", True, "good", "paired"),
+        ("too old", "a typo", True, "too old", "The password on this Mac stays as it is"),
+        (None, "good", True, "good", "paired"),
+        (None, "a typo", True, None, "Nothing was stored"),
+        (None, "", True, None, "no password, so"),
+    ],
+)
+def test_a_second_setup_keeps_a_password_that_works(
+    full_instance_yaml: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    passwords: dict[str, str],
+    by_scan: bool,
+    before: str | None,
+    typed: str,
+    is_on: bool,
+    after: str | None,
+    says: str,
+) -> None:
+    """Enter was enough to delete the password of a router that Sanctum used every day."""
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
+    if before:
+        passwords["orbi-admin"] = before
+    paired = _pair_1_router(
+        monkeypatch, _Router(passwords, is_on), typed=typed, by_scan=by_scan
+    )
+    assert passwords.get("orbi-admin") == after
+    assert says in " ".join(capsys.readouterr().out.split())
+    assert paired is (says == "paired")
+
+
+def test_enter_does_not_write_the_keychain(
+    full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch, passwords: dict[str, str]
+) -> None:
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
+    passwords["orbi-admin"] = "good"
+    monkeypatch.setattr(onboard, "store_device_secret", lambda **_k: pytest.fail("a write"))
+    assert _pair_1_router(monkeypatch, _Router(passwords, is_on=True), typed="", by_scan=False)
+
+
+@pytest.mark.parametrize("before", ["good", None])
+def test_control_c_in_the_try_changes_nothing(
+    full_instance_yaml: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    passwords: dict[str, str],
+    before: str | None,
+) -> None:
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
+    if before:
+        passwords["orbi-admin"] = before
+    router = _Router(passwords, is_on=True, stopped=True)
+    with pytest.raises(KeyboardInterrupt):
+        _pair_1_router(monkeypatch, router, typed="a typo", by_scan=False)
+    assert passwords.get("orbi-admin") == before
 
 
 # ── Trifecta mirror best-effort (keychain is the guaranteed tier) ────

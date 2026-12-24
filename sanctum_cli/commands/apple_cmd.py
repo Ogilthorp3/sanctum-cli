@@ -591,8 +591,8 @@ def certs_renew_cmd(
         str | None, typer.Option("--email", help="CSR email (defaults to Xcode Apple ID).")
     ] = None,
     name: Annotated[
-        str, typer.Option("--name", help="CSR Common Name.")
-    ] = "Bertrand Nepveu",
+        str | None, typer.Option("--name", help="CSR Common Name (defaults to your macOS user).")
+    ] = None,
     persist: Annotated[
         bool,
         typer.Option(

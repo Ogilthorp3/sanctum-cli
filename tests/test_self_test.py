@@ -137,6 +137,22 @@ def test_json_with_no_matching_probe_keeps_the_full_shape(runner, all_pass_probe
     }
 
 
+@pytest.mark.parametrize("only", ["config valid", "backup snapshot"])
+def test_a_mac_with_only_the_command_line_has_no_fault(runner, monkeypatch, only: str) -> None:
+    """``sanctum update`` ended with "self-test failed" when nothing was set up yet."""
+    monkeypatch.setattr(st, "_haus_tier_installed", lambda: False)
+    result = runner.invoke(app, ["self-test", "--only", only])
+    assert result.exit_code == 0, result.output
+    assert "sanctum onboard" in " ".join(result.output.split())
+
+
+def test_a_haus_without_its_settings_is_a_fault(runner, monkeypatch) -> None:
+    monkeypatch.setattr(st, "_haus_tier_installed", lambda: True)
+    result = runner.invoke(app, ["self-test", "--only", "config valid"])
+    assert result.exit_code == 1, result.output
+    assert "instance config not found" in " ".join(result.output.split())
+
+
 def test_haus_only_probe_returns_na_on_cli_only_install(runner, monkeypatch, tmp_path):
     """Verify that the _haus_only wrapper short-circuits to n/a when no
     haus-tier artifacts exist on disk. Simulates the friend's fresh
@@ -212,7 +228,10 @@ def test_proxy_key_probe_is_registered_in_the_fleet():
 def test_probe_node_identity_haus_tier_requires_foundation_node(monkeypatch):
     from pathlib import Path
 
+    from sanctum_cli.commands import haus_cmd
+
     monkeypatch.setattr(st, "_haus_tier_installed", lambda: True)
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
     monkeypatch.setattr(Path, "is_file", lambda self: str(self) == "/usr/local/bin/node")
     monkeypatch.setattr(
         st,
@@ -284,6 +303,32 @@ def test_node_is_optional_after_the_public_install(monkeypatch):
     # The operator's own hub stays strict, also when it has a state file of the suite.
     monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
     assert st.probe_node_identity().passed is False
+
+
+def test_after_an_uninstall_each_red_line_names_the_install(monkeypatch, tmp_path):
+    """The settings stay, and they say hub. What the suite does not need stays optional."""
+    from pathlib import Path
+
+    settings = Path.home() / ".sanctum/instance.yaml"
+    settings.write_text("instance:\n  name: Mac\n  slug: mac\n  role: hub\n", encoding="utf-8")
+    real = Path.is_file  # the Mac that runs the tests can have a Node and services of its own
+    monkeypatch.setattr(Path, "is_file", lambda self: self.is_relative_to(tmp_path) and real(self))
+
+    results = {p.name: p.check() for p in st.PROBES if p.name != "network reachability"}
+    red = {name: result.detail for name, result in results.items() if not result.passed}
+    assert list(red) == [
+        "Yoda cathedral (:1337)",
+        "Coder cathedral (:3301)",
+        "proxyd routing (:4040)",
+        "proxy key provisioned",
+        "Force Flow (:4077)",
+        "background services",
+        "chitti samskara (:2188)",
+        "R2D2 supervisor heartbeat",
+    ]
+    for said in red.values():
+        assert "`sanctum haus install`" in said
+        assert "haus start" not in said
 
 
 def test_probe_r2d2_heartbeat_attaches_ipc_bearer_token(monkeypatch, tmp_path):

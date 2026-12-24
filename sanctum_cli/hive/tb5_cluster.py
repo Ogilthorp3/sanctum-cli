@@ -1266,6 +1266,8 @@ def park_local_mlx_services(
     unload_wait_sec: float = 15.0,
 ) -> list[str]:
     """Gracefully park local LaunchAgent MLX/TTS/CI services and wait for unload so wired Metal RAM frees."""
+    from sanctum_cli.commands.haus_cmd import STILL_ENDING
+
     target_labels = _discover_local_park_labels() if labels is None else list(labels)
     parked: list[str] = []
     domain = _launchd_domain()
@@ -1280,7 +1282,9 @@ def park_local_mlx_services(
             timeout=10,
             check=False,
         )
-        if res.returncode == 0:
+        # Without the brain in this list, the daily upkeep takes it for lost, and starts it again
+        # next to the model on 2 Macs.
+        if res.returncode in (0, STILL_ENDING):
             parked.append(lbl)
     # Wait for launchd to finish tearing down parked jobs (especially sanctum-mlx draining
     # active connections) so wired GPU pages are released before oMLX allocates Metal buffers.
@@ -1297,7 +1301,7 @@ def park_local_mlx_services(
                     timeout=5,
                     check=False,
                 )
-                if chk.returncode == 0:
+                if chk.returncode != 113:  # launchd forgets a job when its process has ended
                     still_up.append(lbl)
             remaining = still_up
             if remaining:

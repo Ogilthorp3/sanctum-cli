@@ -48,7 +48,7 @@ from sanctum_cli.devices.base import Creds
 BRIDGE_PATH = "Device/Services/BellNetworkCfg/SetBridgeMode"
 
 # A deliberately hostile path/value: a literal '%', a space, and a non-ASCII
-# char (CLAUDE.md: never test the boundary with "Deals/Calder"). If the provider
+# char (CLAUDE.md: never test the boundary with "Deals/Example"). If the provider
 # double-encoded, the '%' would round-trip wrong.
 HOSTILE_PATH = "Device/Services/BellNetworkCfg/Leaf%41 café"
 HOSTILE_VALUE = "on %20 café 50%"

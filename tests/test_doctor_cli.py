@@ -10,7 +10,9 @@ from unittest.mock import patch
 import pytest
 from typer.testing import CliRunner
 
+from sanctum_cli import config
 from sanctum_cli.cli import app
+from sanctum_cli.commands import doctor
 from sanctum_cli.providers.base import HealthSnapshot, Provider
 
 if TYPE_CHECKING:
@@ -185,6 +187,46 @@ def test_doctor_failed_provider_degrades_overall(
     assert result.exit_code == 0
     payload = json.loads(result.stdout)
     assert payload["overall"] == "FAILED"
+
+
+@pytest.mark.parametrize(
+    ("engine", "cli", "faults"),
+    [
+        (False, "", set()),  # a new Mac: nothing is set up, so nothing is broken
+        (False, "cli:\n  default_provider: claude\n  providers: {claude: {via: direct}}\n", {"claude"}),
+        (False, "cli:\n  default_provider: claude\n  providers: {claude: {via: direct}, gemini: {}}\n",
+         {"claude", "gemini"}),
+        (True, "cli:\n  default_provider: claude\n  providers: {claude: {via: direct}}\n",
+         {"claude", "mlx_local"}),
+        (True, "", {"mlx_local"}),
+        # `sanctum haus install --skip-model`, with a key: nobody asks for a local answer.
+        ("no model", "cli:\n  default_provider: claude\n  providers: {claude: {via: direct}}\n",
+         {"claude"}),
+    ],
+)
+def test_a_provider_that_nobody_set_up_is_no_fault(
+    minimal_instance_yaml: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    engine: bool | str,
+    cli: str,
+    faults: set[str],
+) -> None:
+    minimal_instance_yaml.write_text(minimal_instance_yaml.read_text() + cli, encoding="utf-8")
+    there = bool(engine)
+    monkeypatch.setattr("sanctum_cli.haus.is_present", lambda _component: there)
+    monkeypatch.setattr("sanctum_cli.commands.haus_cmd.is_rust_suite_installed", lambda: there)
+    monkeypatch.setattr(
+        "sanctum_cli.commands.haus_cmd.has_local_model", lambda _state: engine is True
+    )
+    cfg = config.load(minimal_instance_yaml)
+    down = _Fake(ok=False, detail="connection refused")
+    with patch("sanctum_cli.commands.doctor.make_provider", return_value=down):
+        rows = doctor._providers(cfg)
+    monkeypatch.setattr("sanctum_cli.commands.doctor.make_provider", lambda *_a: _Fake(ok=True))
+    assert {row.status for row in doctor._providers(cfg)} == {"OPERATIONAL"}
+    assert {row.name for row in rows if row.status == "FAILED"} == faults
+    others = {(row.status, row.detail) for row in rows if row.name not in faults}
+    assert others == {("REPORTING", "not set up")}
 
 
 def test_doctor_filters_only_sanctum_prefixed_agents(

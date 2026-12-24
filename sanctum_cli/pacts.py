@@ -70,7 +70,6 @@ ENV_HA_TOKEN = "HA_GREEN_TOKEN"
 
 _DEFAULT_SCREEN_TIME_URL = "http://127.0.0.1:4077"
 _DEFAULT_FIREWALLA_BRIDGE_URL = "http://127.0.0.1:1984"
-_DEFAULT_HA_URL = "http://homeassistant.local:8123"
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
 _ENTITY_RE = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
 _MAC_RE = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
@@ -676,19 +675,9 @@ def _screen_time_headers() -> dict[str, str]:
 
 
 def _ha_url() -> str:
-    url = os.environ.get(ENV_HA_URL, "").strip()
-    if not url:
-        ep_path = Path.home() / ".sanctum" / "endpoints.json"
-        if ep_path.is_file():
-            with contextlib.suppress(OSError, json.JSONDecodeError, AttributeError):
-                ep = json.loads(ep_path.read_text(encoding="utf-8"))
-                svcs = ep.get("services") or {}
-                for key in ("ha_internal", "ha"):
-                    cand = (svcs.get(key) or {}).get("url")
-                    if isinstance(cand, str) and cand.strip():
-                        url = cand.strip()
-                        break
-    url = url or _DEFAULT_HA_URL
+    from sanctum_cli.devices import ha_green
+
+    url = ha_green._ha_url()  # the same address as `sanctum net ha-green` and the wizard
     _validate_local_endpoint(url, "Home Assistant")
     return url.rstrip("/")
 

@@ -39,7 +39,7 @@ _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}\b"), "<REDACTED_API_KEY>"),
     (re.compile(r"\bxai-[A-Za-z0-9_\-]{16,}\b"), "<REDACTED_XAI_KEY>"),
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{16,}\b"), "<REDACTED_GH_TOKEN>"),
-    (re.compile(r"\bAIzaSy[A-Za-z0-9_\-]{20,}\b"), "<REDACTED_GOOGLE_KEY>"),
+    (re.compile(r"\b(?:AIzaSy|AQ\.)[A-Za-z0-9_\-]{20,}"), "<REDACTED_GOOGLE_KEY>"),
     (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._\-]{12,}"), r"\1<REDACTED_TOKEN>"),
     (re.compile(r"(?i)((?:api[_-]?key|token|secret|password)\s*[:=]\s*['\"]?)[A-Za-z0-9._\-/+]{12,}"), r"\1<REDACTED>"),
     (re.compile(r"\b[a-f0-9]{48,64}\b", re.IGNORECASE), "<REDACTED_HEX>"),

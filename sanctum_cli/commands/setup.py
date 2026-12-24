@@ -158,23 +158,28 @@ def _backup_state() -> dict[str, Any]:
     instance.yaml still renders a truthful pane instead of a stack trace.
     Repo *pointers* only — never credentials (those live in the keychain)."""
     from sanctum_cli import recipes
+    from sanctum_cli.commands import backup_schedule, haus_cmd
 
     raw_recipes = config.instance_value("cli.recipes")
     known = set(recipes.BUILTINS) | (set(raw_recipes) if isinstance(raw_recipes, dict) else set())
+    daily = backup_schedule.load_schedule()
     retention = config.instance_value("cli.cloud_backup.retention")
     if not isinstance(retention, dict):
         retention = {}
     repo = config.instance_value("cli.cloud_backup.primary.repo")
     secondary = config.instance_value("cli.cloud_backup.secondary.repo")
-    default_recipe = config.instance_value("cli.default_recipe")
+    default_recipe = config.instance_value("cli.default_recipe") or recipes.DEFAULT_NAME
     return {
         "repo": str(repo) if repo else None,
         "secondary": str(secondary) if secondary else None,
         "recipes": sorted(known),
-        "default_recipe": str(default_recipe) if default_recipe else None,
+        "default_recipe": str(default_recipe),
         "keep_daily": int(retention.get("keep_daily", 7)),
         "keep_weekly": int(retention.get("keep_weekly", 4)),
         "keep_monthly": int(retention.get("keep_monthly", 12)),
+        "daily": daily.at if daily else None,
+        # Empty on a Mac whose backups another tool looks after.
+        "daily_command": "sanctum backup schedule --on" if haus_cmd.has_daily_upkeep() else "",
     }
 
 
@@ -274,6 +279,9 @@ def _ha_paired() -> bool:
 def gather_state() -> dict[str, Any]:
     """A cheap, never-raising snapshot for ``GET /state``. Heavy/network probes
     (tailnet health, self-test) are fetched on demand via ``/probe/<id>``."""
+    from sanctum_cli.commands import haus_cmd, onboard
+    from sanctum_cli.commands import tailnet as tn
+
     tier = _tier()
     name = _instance_name()
     steps: dict[str, dict[str, Any]] = {
@@ -284,7 +292,11 @@ def gather_state() -> dict[str, Any]:
             else {"status": "todo", "detail": "not named yet", "name": None}
         ),
         "tailscale_installed": (
-            {"status": "ok", "detail": "Tailscale is installed"}
+            {
+                "status": "ok",
+                "detail": "Tailscale is installed",
+                "command": bool(shutil.which("tailscale")),  # the app does not bring it
+            }
             if _tailscale_installed()
             else {"status": "todo", "detail": "Tailscale not found — install it below"}
         ),
@@ -306,6 +318,12 @@ def gather_state() -> dict[str, Any]:
     else:
         bstep = {"status": "todo", "detail": "no backups yet — install restic below"}
     steps["backup"] = {**backup, **bstep, "restic": restic}
+
+    steps["ai"] = {
+        "status": "unknown",
+        "detail": onboard.no_local_brain(),
+        "keys": [kind for kind in onboard.CLOUDS if onboard.key_on_this_mac(kind)],
+    }
 
     # Topology is a real (seconds-long) scan — always on-demand via /probe/network.
     steps["network"] = {
@@ -353,6 +371,8 @@ def gather_state() -> dict[str, Any]:
             "token_stored": _ha_token_stored(),
         }
 
+    # A normal install does not need these permissions, and has no script to grant them.
+    if tier == "haus" and haus_cmd.is_operator_haus():
         count = _tcc_grant_count()
         if count is None:
             fda = {
@@ -374,7 +394,14 @@ def gather_state() -> dict[str, Any]:
             "detail": "can't auto-detect — confirm once you've granted it",
             "anchor": _AUTOMATION_ANCHOR,
         }
-    return {"tier": tier, "binary": _sanctum_bin(), "version": _version(), "steps": steps}
+    return {
+        "tier": tier,
+        "binary": _sanctum_bin(),
+        "version": _version(),
+        # Only somebody with a policy file of their own can apply one.
+        "policy": tn._acl_path().is_file(),
+        "steps": steps,
+    }
 
 
 def _resolve_tailnet_peer() -> str | None:
@@ -645,52 +672,31 @@ def _act_apply() -> dict[str, Any]:
 
 
 def _act_provider(kind: str, key: str) -> dict[str, Any]:
-    """Store an API key, health-probe it, and persist routing on success — or revoke
-    on rejection. Reuses onboard's fail-closed provider seams verbatim. An
-    instance.yaml that does not load stops it before the key is stored."""
+    """Try an API key, and store it with its settings when it works. An empty field means what
+    is on this Mac already. An instance.yaml that does not load stops it first."""
     from sanctum_cli.commands import onboard
 
     kind = kind.strip().lower()
-    key = key.strip()
-    if kind not in ("claude", "gemini"):
+    if kind not in onboard.CLOUDS:
         return {"ok": False, "detail": "unknown provider"}
-    if not key:
+    key = key.strip()
+    if not key and not onboard.key_on_this_mac(kind):
         return {"ok": False, "detail": "enter an API key, or skip this step"}
-    service, account = onboard._CLAUDE_KEYCHAIN if kind == "claude" else onboard._GEMINI_KEYCHAIN
-    try:  # loads instance.yaml, so it runs before anything is stored
-        if kind == "claude":
-            cfg = onboard._config_with_provider_overrides(
-                claude={"via": "direct", "endpoint": "https://api.anthropic.com"}
-            )
-        else:
-            cfg = onboard._config_with_provider_overrides(gemini={"model": "gemini-2.5-pro"})
+    try:
+        found = onboard.connect(kind, key)
     except ConfigError as exc:
         return {"ok": False, "detail": f"nothing stored: {_config_error_detail(exc)}"}
-    onboard.store_device_secret(service=service, account=account, secret=key)
-    health = onboard._provider_health(kind, cfg)
-    if not health.ok:
-        onboard._revoke_device_secret(service=service, account=account)
-        return {
-            "ok": False,
-            "detail": f"the key was rejected ({health.detail or 'auth failed'}) — nothing stored.",
-        }
+    if found.problem:
+        return {"ok": False, "detail": f"not connected: {found.problem}. Nothing was changed."}
     try:
-        if kind == "claude":
-            onboard.set_provider_config(
-                claude={"via": "direct", "endpoint": "https://api.anthropic.com"},
-                default_provider="claude",
-            )
-        else:
-            onboard.set_provider_config(
-                gemini={"model": "gemini-2.5-pro"}, default_provider="gemini"
-            )
+        where = onboard.save_connections({kind: found})
     except ConfigError as exc:
         detail = _config_error_detail(exc)
         return {
             "ok": False,
             "detail": f"the key works and is stored, but routing was not saved: {detail}",
         }
-    return {"ok": True, "detail": f"{kind.title()} connected ✓"}
+    return {"ok": True, "detail": f"{onboard.CLOUDS[kind].name} connected. {where}"}
 
 
 def _act_backup(payload: dict[str, Any]) -> dict[str, Any]:
@@ -703,6 +709,7 @@ def _act_backup(payload: dict[str, Any]) -> dict[str, Any]:
     import yaml
 
     from sanctum_cli import recipes
+    from sanctum_cli.commands import backup_schedule
 
     raw_recipes = config.instance_value("cli.recipes")
     known = sorted(
@@ -727,7 +734,10 @@ def _act_backup(payload: dict[str, Any]) -> dict[str, Any]:
 
     target = config.instance_path()
     try:
-        # A file that does not load is reported, never replaced by just this policy.
+        # A file that does not load is reported, never replaced by just this policy. A new file
+        # gets its name first, because no command can read one without it.
+        if not target.exists():
+            config.scaffold_instance(target)
         data = config.load_raw_if_present(target)
     except ConfigError as exc:
         return {"ok": False, "detail": f"nothing saved: {_config_error_detail(exc)}"}
@@ -747,8 +757,7 @@ def _act_backup(payload: dict[str, Any]) -> dict[str, Any]:
             )
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
-    # Only a *named* box can fully validate (Config requires the instance block);
-    # before naming, the write above is still well-formed YAML the loader will pick up.
+    # An older file without the ``instance`` block did not load before this step either.
     if isinstance(data.get("instance"), dict):
         try:
             config.load(target)
@@ -757,7 +766,15 @@ def _act_backup(payload: dict[str, Any]) -> dict[str, Any]:
     saved = (
         f"policy saved — keep {keep['keep_daily']}d/{keep['keep_weekly']}w/{keep['keep_monthly']}m"
     )
-    return {"ok": True, "detail": (saved + (f", recipe “{recipe}”" if recipe else ""))}
+    if recipe:
+        saved += f", recipe “{recipe}”"
+    daily = backup_schedule.load_schedule()
+    if daily and recipe and daily.recipe != recipe:
+        saved += (
+            f". The daily backup still saves “{daily.recipe}”. To change it, run: "
+            f"sanctum backup schedule --off, then {backup_schedule.on_command(recipe)}"
+        )
+    return {"ok": True, "detail": saved}
 
 
 def _act_family(payload: dict[str, Any]) -> dict[str, Any]:
@@ -918,7 +935,7 @@ def _act_ha(payload: dict[str, Any]) -> dict[str, Any]:
     """Verify-before-store HA Green pairing — mirrors the onboard ha-green gate:
     persist ONLY after the live "API running." marker answers for the candidate
     (or already-stored, same-origin) token. A blank token means "re-verify the stored one"."""
-    from sanctum_cli.commands import onboard
+    from sanctum_cli.commands import haus_cmd, onboard
     from sanctum_cli.devices import ha_green
 
     default_url = ha_green._ha_url()
@@ -945,6 +962,7 @@ def _act_ha(payload: dict[str, Any]) -> dict[str, Any]:
             ),
         }
     host, port = ha_green._url_host_port(url)
+    phone = onboard.phone_without_asking(ha_green.phone_services(url=url, token=token_arg))
     try:
         onboard.set_ha_green(
             token=token_arg,
@@ -952,12 +970,20 @@ def _act_ha(payload: dict[str, Any]) -> dict[str, Any]:
             port=port,
             device_mac=onboard._HA_GREEN_MAC,
             tailnet_node=ha_green._TAILNET_NODE,
+            url=url.rstrip("/"),
+            phone=phone or "",
         )
     except ConfigError as exc:  # raised before the pairing or the token is written
         return {"ok": False, "detail": f"not saved — {_config_error_detail(exc)}"}
+    haus_cmd.refresh_force_flow_agent()
     version = ha_green.ha_version(url=url, token=token_arg)
     suffix = f" {version}" if version else ""
-    return {"ok": True, "detail": f"verified ✓ — Home Assistant{suffix} is running"}
+    detail = f"verified ✓ — Home Assistant{suffix} is running"
+    if phone is None:
+        detail += ". To choose the phone that gets alerts, run `sanctum onboard` in the terminal"
+    elif phone:
+        detail += f". Alerts go to {phone}. `sanctum onboard` in the terminal changes that"
+    return {"ok": True, "detail": detail}
 
 
 def _os_open(url: str) -> bool:
@@ -1230,7 +1256,8 @@ def setup_command(
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{chosen}/"
 
-    console.print("\n[bold]Sanctum Setup[/] is open in your browser.")
+    where = "waits. Open this page in your browser:" if no_open else "is open in your browser."
+    console.print(f"\n[bold]Sanctum Setup[/] {where}")
     console.print(f"[dim]{url}   ·   press Ctrl-C here to close[/]\n")
     if not no_open:
         _open_window(url)

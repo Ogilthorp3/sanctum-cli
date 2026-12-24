@@ -5,8 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from sanctum_cli import config
+from sanctum_cli.cli import app
 from sanctum_cli.errors import ConfigError
 
 
@@ -23,7 +25,7 @@ def test_load_full(full_instance_yaml: Path) -> None:
     cfg = config.load(full_instance_yaml)
     assert cfg.cli.cloud_backup is not None
     assert cfg.cli.cloud_backup.primary is not None
-    assert cfg.cli.cloud_backup.primary.repo == "/Volumes/T9/sanctum-restic"
+    assert cfg.cli.cloud_backup.primary.repo == "/Volumes/MyDisk/sanctum-restic"
     assert len(cfg.cli.routing.rules) == 2
     assert cfg.cli.routing.rules[0].then == "gemini"
 
@@ -34,7 +36,7 @@ def test_missing_file_raises_with_fix(tmp_path: Path) -> None:
         config.load(target)
     assert "not found" in ei.value.message
     assert ei.value.fix is not None
-    assert "instance:" in ei.value.fix
+    assert "sanctum onboard" in ei.value.fix
 
 
 def test_invalid_yaml_raises(tmp_path: Path) -> None:
@@ -382,3 +384,43 @@ def test_read_yaml_parses_any_top_level_and_reports_like_load_raw(tmp_path: Path
         f"cannot read {target}: 2026-02-30 on line 2 is not a valid date "
         "(day is out of range for month)"
     )
+
+
+def test_claude_with_your_own_key_has_other_defaults_than_the_local_proxy() -> None:
+    """The setup writes ``via: direct`` and no model: the name of the local proxy
+    (``claude-opus-4``) is not a model of Anthropic's API, so every question got a 404."""
+    local = config.ClaudeProvider()
+    assert (local.endpoint, local.model) == ("http://127.0.0.1:3456", "claude-opus-4")
+    own_key = config.ClaudeProvider.model_validate({"via": "direct"})
+    assert (own_key.endpoint, own_key.model, own_key.max_tokens) == (
+        "https://api.anthropic.com",
+        "claude-opus-5-6",
+        16_000,
+    )
+    chosen = config.ClaudeProvider.model_validate({"via": "direct", "model": "claude-haiku-5-5"})
+    assert chosen.model == "claude-haiku-5-5"
+
+
+@pytest.mark.parametrize("text", ["cli: {}\n", "instance: {}\n", "instance:\n  slug: home\n"])
+def test_a_file_without_a_name_names_the_command_that_repairs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """Every command stopped with "Field required", and nothing said what to do."""
+    target = tmp_path / "instance.yaml"
+    target.write_text(text, encoding="utf-8")
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(target))
+    with pytest.raises(ConfigError) as exc:
+        config.load()
+    assert "Field required" in exc.value.message
+    assert exc.value.fix == "`sanctum init --name NAME` writes the part that is missing"
+    done = CliRunner().invoke(app, ["init", "--name", "Home"])
+    assert done.exit_code == 0, done.output
+    assert config.load().instance.name == "Home"
+
+
+def test_another_fault_in_the_file_gets_no_wrong_advice(tmp_path: Path) -> None:
+    target = tmp_path / "instance.yaml"
+    target.write_text("instance: {name: Home, slug: home}\ncli: {default_provider: x}\n")
+    with pytest.raises(ConfigError) as exc:
+        config.load(target)
+    assert exc.value.fix is None

@@ -48,6 +48,38 @@ def test_chat_streaming_yields_chunks() -> None:
     assert chunks == ["Hel", "lo ", "world"]
 
 
+def test_a_word_with_a_rare_line_end_is_not_lost() -> None:
+    """httpx also ends a line at U+2028 and U+0085, and a model can write them."""
+    sse = 'data: {"choices":[{"delta":{"content":"1\u20282\u00853"}}]}\n\ndata: [DONE]\n\n'
+    p = _make_provider(httpx.MockTransport(lambda _r: httpx.Response(200, content=sse.encode())))
+    chunks = list(p.chat([Message(role="user", content="hi")], ChatOpts(stream=True)))
+    assert chunks == ["1\u20282\u00853"]
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    ("ends", "reason"), [("stop", None), ("length", "max_tokens"), ("content_filter", "refusal")]
+)
+def test_it_knows_why_an_answer_ended(stream: bool, ends: str, reason: str | None) -> None:
+    piece = {"message": {"content": "so far"}, "delta": {"content": "so far"}, "finish_reason": ends}
+    whole = json.dumps({"choices": [piece]})
+    text = f"data: {whole}\n\ndata: [DONE]\n\n" if stream else whole
+    p = _make_provider(httpx.MockTransport(lambda _r: httpx.Response(200, content=text.encode())))
+    assert list(p.chat([Message(role="user", content="hi")], ChatOpts(stream=stream))) == ["so far"]
+    assert p.stop_reason == reason
+
+
+def test_the_reason_is_the_one_of_this_answer() -> None:
+    """An answer that breaks off has none. Then the reason of the answer before it came back."""
+    answers = iter(['{"choices":[{"delta":{},"finish_reason":"length"}]}', '{"choices":[]}'])
+    p = _make_provider(
+        httpx.MockTransport(lambda _r: httpx.Response(200, text=f"data: {next(answers)}\n\n"))
+    )
+    for reason in ("max_tokens", None):
+        assert list(p.chat([Message(role="user", content="hi")], ChatOpts(stream=True))) == []
+        assert p.stop_reason == reason
+
+
 def test_chat_non_streaming_returns_single_chunk() -> None:
     body = {"choices": [{"message": {"content": "full reply"}}]}
 
@@ -72,6 +104,10 @@ def test_chat_passes_max_tokens_and_temperature() -> None:
     list(p.chat([Message(role="user", content="x")], ChatOpts(stream=False, max_tokens=128, temperature=0.7)))
     assert captured["max_tokens"] == 128
     assert captured["temperature"] == pytest.approx(0.7)
+
+    captured.clear()  # the server of the user has its own limit
+    list(p.chat([Message(role="user", content="x")], ChatOpts(stream=False)))
+    assert "max_tokens" not in captured
 
 
 def test_health_ok() -> None:

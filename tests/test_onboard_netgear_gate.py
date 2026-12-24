@@ -56,6 +56,7 @@ from sanctum_cli.cli import app
 from sanctum_cli.commands import net as net_cmd
 from sanctum_cli.commands import onboard
 from sanctum_cli.devices.base import Creds, NetContext
+from sanctum_cli.keychain import KeychainEntryMissingError
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -71,6 +72,15 @@ HOSTILE_PASSWORD = "p; rm -rf $HOME `whoami` --update %25 café"
 
 
 # ── Shared isolation: never touch the real Keychain / mirror in the gate body ──
+
+
+def _empty_keychain(account: str, service: str) -> str:
+    raise KeychainEntryMissingError(f"no {service} for {account}")
+
+
+@pytest.fixture(autouse=True)
+def _nothing_in_the_keychain(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sanctum_cli.keychain.read", _empty_keychain)
 
 
 @pytest.fixture(autouse=True)

@@ -20,7 +20,6 @@ import json
 import os
 import secrets
 import shutil
-import ssl
 import threading
 import urllib.parse
 import webbrowser
@@ -155,48 +154,21 @@ def dispatch_local_chat(*, model: str, prompt: str) -> tuple[bool, str, str]:
     if not clean_prompt:
         return False, "Prompt cannot be empty.", "none"
 
-    certs_dir = haus_cmd.sanctum_root() / "certs"
-    ca_cert = certs_dir / "ca.crt"
-    if haus_cmd.proxyd_health() and ca_cert.is_file():
-        url = "https://127.0.0.1:4040/v1/chat/completions"
-        verify: ssl.SSLContext | bool = ssl.create_default_context(cafile=str(ca_cert))
-        chosen_model = model.strip() or "council-mlx"
-        via = f"proxyd :4040 ({chosen_model})"
-    elif dragon_cmd._dragon_health() is not None:
-        url = f"http://127.0.0.1:{dragon_cmd.DEFAULT_DRAGON_PORT}/v1/chat/completions"
-        verify = True
-        chosen_model = "sanctum-dragon"
-        via = "dragon :8787"
-    else:
+    found = dragon_cmd.local_model(model.strip() or "council-mlx")
+    if found is None:
         return (
             False,
             "No local engine running. Start with `sanctum haus start` (or `sanctum dragon start`).",
             "offline",
         )
 
+    provider, via = found
+    system = "You are the local Sanctum assistant. Be clear, truthful, and concise."
     try:
-        with httpx.Client(timeout=180.0, verify=verify) as client:
-            r = client.post(
-                url,
-                headers={"Authorization": "Bearer sanctum-local"},
-                json={
-                    "model": chosen_model,
-                    "max_tokens": 1024,
-                    "messages": [
-                        {
-                            "role": "system",
-                            "content": "You are the local Sanctum assistant. Be clear, truthful, and concise.",
-                        },
-                        {"role": "user", "content": clean_prompt},
-                    ],
-                },
-            )
-            r.raise_for_status()
-            body = r.json()
-            reply = str(body["choices"][0]["message"]["content"]).strip()
-            return True, reply, via
+        reply = dragon_cmd.whole_answer(provider, system, clean_prompt)
     except Exception as exc:
-        return False, f"Engine error ({via}): {exc}", via
+        return False, f"{provider.model} did not answer: {dragon_cmd.why_not(provider, exc)}", via
+    return True, reply, via
 
 
 def render_dashboard_html(*, csrf_token: str) -> str:
@@ -343,7 +315,7 @@ def render_dashboard_html(*, csrf_token: str) -> str:
     </section>
 
     <section class="card chat-box">
-      <h2>Local Dragon / Council Chat (100% Loopback)</h2>
+      <h2>Chat with your Dragon or a council seat</h2>
       <div class="chat-row">
         <select id="seat-select">
           <option value="council-mlx">Dragon Local (council-mlx)</option>
@@ -360,7 +332,7 @@ def render_dashboard_html(*, csrf_token: str) -> str:
         <button class="chip" type="button" data-prompt="Explain how Sanctum keeps my data 100% local and private in 3 bullets.">How am I protected?</button>
         <button class="chip" type="button" data-prompt="Give me 3 cool things I can do next with Sanctum on this Mac.">What can I build next?</button>
       </div>
-      <pre id="chat-out">Ready. Click a starter prompt above or ask anything — answers stay 100% on this Mac via proxyd (:4040 TLS) → sanctum-mlx (:1337 mTLS).</pre>
+      <pre id="chat-out">Ready. Click a starter prompt above or ask anything. Every seat answers on this Mac, until you move it with `sanctum haus seats --enable`. A seat that you moved sends your question to its company.</pre>
     </section>
 
     <section id="next-card" class="card chat-box" style="display:none">
@@ -429,7 +401,7 @@ async function sendChat() {{
   const out = document.getElementById('chat-out');
   const msg = inp.value.trim();
   if (!msg) return;
-  out.textContent = 'Thinking locally…';
+  out.textContent = 'Thinking…';
   try {{
     const r = await fetch('/api/chat', {{
       method: 'POST',
@@ -625,7 +597,7 @@ def ui_command(
         Panel.fit(
             f"[bold]Sanctum Local Web Dashboard[/]\n"
             f"URL:      [cyan]{url}[/]\n"
-            f"Binding:  127.0.0.1 loopback only · zero external calls\n"
+            f"Binding:  127.0.0.1 · only this Mac can open it\n"
             f"Stop:     Ctrl-C",
             border_style="cyan",
         )

@@ -5,9 +5,10 @@ All notable changes to `sanctum-cli` are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.23] - Unreleased
+## [1.0.24] - Unreleased
 
-This release makes the first hour work: the install, the first chat and the first backup.
+This release makes the first hour work: the install, the first chat and the first backup. After that,
+your Mac looks after Sanctum itself. Version 1.0.23 was never published. Its changes are in this one.
 
 **You have 1.0.22? Run `sanctum update` 2 times.** The first run brings this version. The second
 run lets this version check the Rust suite. After that, 1 run is enough.
@@ -23,18 +24,54 @@ sanctum update
 
 ### Added
 
-- **A check before a big download.** Sanctum stops with 1 sentence when your macOS is too old for the
-  Rust suite, when your Mac has less than 16 GB of memory, or when the disk is too full. The Rust
-  suite `rust-v1.0.12` needs macOS 27.3. `SANCTUM_SKIP_PREFLIGHT=1` skips this check.
+- **A backup that runs by itself.** `sanctum backup schedule --on` makes a backup every day at 02:00, or
+  as soon as your Mac is awake again. The first setup offers it too. Once a week it reads some of your own
+  files back from the store and compares them with the ones on your Mac.
+- **Old backups go away, but only from a store that is proven.** Of the backups from the daily job, the
+  store keeps 7 daily, 4 weekly and 12 monthly ones. A backup that you make by hand always stays.
+  `--keep-all` keeps every backup.
+- **You hear about a backup that fails.** A problem that needs you shows a message on your screen.
+  `sanctum status` and `sanctum self-test` name it too. macOS can ask if the backup may read your
+  Documents and Desktop: click Allow. After an update of Homebrew it can ask again.
 - **A copy of your backup key.** Only this key opens your backups, and it is only in the Keychain of
   your Mac. `sanctum onboard` now helps you to save an encrypted copy outside this Mac. You did the
   setup before? Run `sanctum keys backup ~/Desktop/sanctum-keys.enc`, and keep the file and its
   passphrase somewhere else.
+- **Your files come back on a new Mac.** That file now also holds the address of your backup store. On a
+  new Mac, `sanctum keys restore FILE` brings the keys and the store back, and names the command for your
+  files. A file from an older version brings back only the keys, so save a new one.
+- **The setup finds your old store.** When your Cloudflare or Backblaze account has a store from
+  Sanctum, the setup asks if you want to use it again.
+- **A way back from a bad update.** An update now keeps the Rust suite from before it. That takes about
+  0.5 GB. When the new suite does not work on your Mac, Sanctum puts the old one back and tells you.
+  Do you find a problem later? `sanctum haus rollback` goes back too. After that, `sanctum update`
+  leaves out the suite that you went back from, and installs the next newer one.
+- **A check before a big download.** Sanctum stops with 1 sentence when your macOS is too old for the
+  Rust suite, when your Mac has less than 16 GB of memory for the model, or when the disk is too full.
+  The Rust suite `rust-v1.0.12` needs macOS 27.3. `SANCTUM_SKIP_PREFLIGHT=1` skips this check.
+- **Alerts on your phone, through your Home Assistant.** The setup asks which phone gets them. The phone
+  needs the Home Assistant app. Before, the setup stored a token, but the local engine did not know
+  the address or the phone. Run `sanctum onboard` again to choose another phone, or none.
 
 ### Changed
 
 - **`sanctum chat` asks the brain on your Mac** after `sanctum haus install`. The question stays on
-  your Mac. Did you choose another model in `instance.yaml`? Then nothing changes for you.
+  your Mac. With an API key of your own, it goes to Claude or Gemini, and the setup tells you so.
+  `sanctum chat --provider mlx_local` always asks your Mac.
+- **`sanctum chat` works without a local brain** when you have your own API key. Before, it needed
+  `sanctum haus install` also for Claude and Gemini.
+- **Claude takes your own Anthropic API key.** That is the way that Anthropic gives for programs like
+  this one. The setup does not talk about a Claude subscription any more.
+- **The setup keeps a key or a router password only when it works.** Enter keeps the one that is on this
+  Mac, with the model that you chose for it. Before, a typo, or only Enter at the password of the
+  router, deleted the old one.
+- **A second key does not move your questions.** Claude answers, and you add a Gemini key? Claude goes
+  on, as long as it works. The setup says who answers, and how to ask the other one. A company no longer
+  accepts your key? Run `sanctum onboard` again, and the one that works gets the questions.
+- **The setup says what Google does with the words of a free key,** before it asks for the key. Google
+  can use them to improve its products, and people can read them. With billing, it does not.
+- **The setup works without a cloud account.** Type `later` when it asks for the key. It goes on, and its
+  last screen names the next step. It no longer promises a local model that your Mac does not have.
 - **`sanctum dragon chat` works after a normal install.** `sanctum dragon serve` and `start` tell you
   what to use instead: the brain is a service that `sanctum haus start` starts.
 - **"Installed" means that the brain answered a question.** `sanctum haus install`, `sanctum update`
@@ -42,38 +79,141 @@ sanctum update
   steps. The first start of a large model can take a few minutes.
 - **The install checks each model file.** Each file has 1 known SHA-256. A file that you already have
   is not downloaded again.
+- **No question about a Firewalla when no bridge answers.** The download does not contain that bridge
+  yet.
+- **`sanctum bench`, `sanctum hands` and most of `sanctum gtm` say that they need a program** which is
+  not in the download yet.
+- **`sanctum service-user install` refuses on a normal install.** It needs 3 programs that are not in the
+  download. Before, it stopped 3 services that work, for 3 that could not start. Did that happen on
+  your Mac? `sanctum self-test` names the 2 steps back.
+- **`sanctum uninstall` removes more, and names everything that stays.** The programs in `~/.sanctum`,
+  the app `Sanctum Setup` and 3 more keys in your Keychain go now too. For your data, the models (6 or
+  16 GB) and the chats with Yoda you see the size and the command that removes them. The key of your
+  backups stays. `sanctum uninstall --dry-run` shows the same list and changes nothing.
 
 ### Fixed
 
-- **The setup of the backup asks for the right Cloudflare permission.** It makes a bucket for you, and
-  only `Admin Read & Write` allows that. Before, it told you to choose `Object Read & Write`, and then
-  it stopped with error 403.
+The chat:
+
+- **A question with your own API key gets an answer.** Before, the setup said that Claude is connected,
+  but the chat asked for a model that Anthropic does not have. Now it asks `claude-opus-5-6`, and for
+  Google `gemini-3.8-flash`. The setup tries your key with the same model.
+- **A question and a text go together:** `cat notes.txt | sanctum chat "Sum this up"`, or
+  `sanctum chat -f notes.txt "Sum this up"`. Before, the text from the pipe was left out, and nothing
+  said so. With `-f` the program refused the question. **Do you have a script with a loop?** After
+  `cat list.txt | while read ...`, write `sanctum chat "..." < /dev/null`. Else the first question takes
+  the whole list along.
+- **`sanctum chat` waits for the brain.** After a start or an update the brain reads its model first.
+  Before, the chat stopped with "connection refused". Now it tells you that it waits.
+- **Long answers are complete.** The brain that `sanctum haus install` brings stopped after about 1,500
+  words, and nothing said so. Now an answer can have about 6,000 words. When one stops early,
+  `sanctum chat`, `sanctum vision` and the chats with your Dragon and with Yoda tell you so.
+- **`sanctum dragon chat` goes on when the talk gets long.** It leaves out the oldest questions. Before,
+  the talk ended with an error.
+- **An error names the reason and the step that helps,** in every chat: for a text that is too long, an
+  account without credit, a key that Google blocked or does not know yet, a brain that still loads, or
+  a file that is not text. A server of your own speaks for itself.
+- **`sanctum status` names the model that `sanctum chat` asks.** Before, it said `claude` also on a Mac
+  without any model.
+
+The setup and the checks:
+
+- **The setup of R2 names the checkout.** Cloudflare asks a new user to add R2 at a checkout, also for
+  the free 10 GB, and it can ask for a payment card. Now you know that before you open the page.
+- **The setup says what macOS will ask.** macOS asks if your Terminal may read your files. Before, the
+  setup waited for your answer without a word.
+- **`sanctum setup`, the setup in your browser, fits a normal Mac.** It names the right steps for
+  Tailscale, and you can go on without it. It no longer shows permissions that your Mac does not need.
+  You can also choose the backup before you give the Mac its name.
+- **`sanctum doctor` names real faults only.** Before, it said "failed" about a brain that works, a
+  brain that you stopped with `sanctum agent stop mlx`, a provider that you did not set up, and a
+  system user that a normal install does not have.
+- **`sanctum haus status` sees that the proxy works.** After a question that came while the brain was
+  loading, it said "offline" for some time. `sanctum yoda chat` and the chat of `sanctum ui` then
+  found no engine.
+- **`sanctum haus status` says "not used" about the model for code** on a Mac with less than 64 GB of
+  memory. Before, it said "offline".
+- **The status says what to do about a service that does not run, or that does not answer.** It names
+  the command that starts it, and the one that shows its log.
+- **The self-test passes on a Mac that has only the command line.** Before, it called the missing
+  settings a fault, so each `sanctum update` ended in red.
+
+The backup:
+
+- **The setup asks for the right Cloudflare permission.** It makes a bucket for you, and only
+  `Admin Read & Write` allows that. Before, it told you to choose `Object Read & Write`, and then it
+  stopped with error 403.
+- **A backup that misses files says which ones, and why.** Before, it stopped with `rc=3`. Files that are
+  only in iCloud, and not on your Mac, are not in the backup. The message says how to change that.
+- **`sanctum backup restore latest` brings back your newest backup,** and names its Mac and its time.
+  Before, it could be the test file of the setup.
 - **A long restore is not cut.** Before, `sanctum backup restore` stopped after 30 minutes and
   `sanctum backup verify` after 2 minutes, also when they were still busy.
+- **A backup that was cut off does not stop the next one.** It left a lock in the store.
+- **The store still knows your Mac when a router gives it another name.** Before, the next backup read
+  every file again. Your first backup with this version can do that 1 time.
 - **`sanctum self-test` asks your backup store for the age of the last backup.** Before, this line
   passed on a new Mac that had no backup.
-- **`sanctum logs` finds the logs of a normal install.** Before, it looked in the folder of an older
-  setup.
+- **`sanctum keys backup` writes to a USB stick,** and it stops when your Mac has no Sanctum keys.
+  Before, it wrote an empty file.
+- **`sanctum onboard` works after `sanctum uninstall`.** It sees that the keys of your backup store are
+  gone. It names `sanctum keys restore FILE`, or asks for a new key.
+
+Updates and services:
+
 - **1 `sanctum update` is enough.** The new version of the program now does the second half of the
   update. Before, the old version did it, and the new Rust suite came only with the next update.
 - **An update tells you when it cannot reach the update list.** Before, it said that everything was
-  up to date.
-- **An update never puts an older Rust suite on your Mac.**
-- **`sanctum self-test` is no longer red without Node.** Only Yoda on Signal needs Node.
-- **`sanctum keys backup` stops when your Mac has no Sanctum keys.** Before, it wrote an empty file.
-- **`sanctum keys backup` writes to a USB stick.** Before, it stopped with an error, because most
-  sticks have no hard links.
-- **The last screen of the setup no longer promises daily backups.** Backups do not run by themselves
-  yet. Run `sanctum backup run --recipe family` when you want one.
-- **README names only commands that exist.**
+  up to date. It also never puts an older Rust suite on your Mac.
+- **An update that is cut off gets its end.** You close the Terminal or restart your Mac while Sanctum
+  waits for the brain? The next `sanctum update` asks the brain again. Without an answer it puts the
+  suite from before back.
+- **Every service comes back after an update.** macOS refuses to start a service again while the old
+  one still ends, and the brain needs a few seconds for that. `sanctum update` and `sanctum haus start`
+  now wait.
+- **A service that is lost comes back.** Your Mac looks for it once a day and starts it. When macOS
+  refuses, you see a message. `sanctum haus status` and `sanctum self-test` name the service too.
+- **A service that you stop stays off** until you start it or log in again. It is no fault for the
+  self-test, and an update does not wait for it. `sanctum agent stop` takes short names too, for example
+  `proxyd`. `sanctum agent list` also shows the services that are stopped.
+- **An update removes the programs that the new suite no longer has.**
+- **The pressure valve is gone.** This service stopped other programs when the memory of the Mac got
+  low, but it counted wrong. It switched the memory vault off while the brain started, and nothing
+  switched it on again. It could also stop a virtual machine of yours. This version removes it from
+  your Mac, and starts the memory vault again.
+- **The local certificates do not end any more.** The brain and the proxy on your Mac need them. They
+  last 1 year, and nothing made new ones. Now your Mac looks at them once a day. It makes new ones 30
+  days before the end, and restarts the services between 02:00 and 05:00. In the last 14 days it does
+  not wait for the night. Python 3.13 and newer accept the new ones too.
+- **You see it when something fails:** as a message on your screen, also when the disk is full, and in
+  `sanctum haus status`.
+- **The logs stay small.** Before, they grew without end. Now a log over 10 MB starts again at 0. Its
+  last 10 MB stay next to it as `NAME.log.1`. The proxy also makes 1 log file a day. Those go after
+  30 days.
+- **Quiet hours follow your own time zone.** A new install writes `instance.timezone` of your settings,
+  or the zone of your Mac. `rust-v1.0.12` knows only UTC and the East Coast of North America.
+- **The self-test names the command that helps.** A Mac without a model, or without Node, is no fault.
+  `sanctum haus start` without a Rust suite is one, and says so. After an uninstall, or after an install
+  that stopped halfway, `sanctum chat` names `sanctum haus install`.
+- **An engine download without a connection names the next step.** Before, it said only "Connection
+  refused".
+- **`sanctum haus seats --enable` tells you when a seat stays silent,** and what to do.
+- **`sanctum logs` finds the logs of a normal install.** Before, it looked in the folder of an older
+  setup.
+- **The uninstall tells you what did not work.** Before, it said "complete" each time. It now also
+  stops the Wi-Fi job that versions before 0.15.5 made.
+- **A certificate request of `sanctum apple certs renew` names you.** Before, it named the author.
 
 ### Security
 
 - **`sanctum update` and `sanctum haus install` check who made the Rust suite.** Every program must
   carry the signature of our Apple Developer team before it is installed. Release addresses must
   point to a release file of our own GitHub repositories.
-- **6 Python packages are newer:** `certifi`, `anyio`, `urllib3`, `pyasn1`, `cryptography` and `idna`.
-  A daily check now compares our packages with the GitHub Advisory Database.
+- **`sanctum yoda chat` and the chat of `sanctum ui` ask only the model that you chose.** When the brain
+  on your Mac is away, the proxy may not ask a company in its place. The chat page now also says when a
+  question leaves your Mac.
+- **7 Python packages are newer:** `certifi`, `anyio`, `urllib3`, `pyasn1`, `cryptography`, `cffi` and
+  `idna`. A daily check now compares our packages with the GitHub Advisory Database.
 - **A release waits for its tests.** They run on macOS 15 and macOS 26, with the same packages that
   you get.
 - [`SECURITY.md`](./SECURITY.md) says how to report a problem in private, and which version gets fixes.

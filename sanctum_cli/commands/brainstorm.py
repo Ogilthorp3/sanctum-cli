@@ -113,8 +113,17 @@ from rich.panel import Panel
 
 from sanctum_cli import config, telemetry
 from sanctum_cli.commands.council import COUNCIL_SEAT_MODELS
-from sanctum_cli.errors import LocalError, NetworkError, ProviderError, SanctumError, UserError
+from sanctum_cli.errors import (
+    LocalError,
+    NetworkError,
+    ProviderError,
+    SanctumError,
+    UserError,
+    not_plain_text,
+    plain_text,
+)
 from sanctum_cli.haus import haus_required
+from sanctum_cli.providers.base import lines_of
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -760,7 +769,7 @@ def _post_stream(client: Any, body: dict[str, Any], read_s: float, deadline: flo
         served: str | None = None
         usage: dict[str, Any] = {}
         done = False
-        for raw in resp.iter_lines():
+        for raw in lines_of(resp):
             if time.monotonic() > deadline:
                 raise _BudgetExpiredError("".join(parts))
             line = raw.strip()
@@ -1242,6 +1251,8 @@ def _resolve_topic(topic: str | None, file: Path | None) -> str:
     if file is not None:
         try:
             text = file.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            raise not_plain_text(str(file)) from exc
         except OSError as exc:
             raise UserError(f"cannot read --file {file}: {exc}", fix="check the path and permissions") from exc
     elif topic is not None:
@@ -1250,10 +1261,13 @@ def _resolve_topic(topic: str | None, file: Path | None) -> str:
         if sys.stdin.isatty():
             raise UserError("no topic provided",
                             fix='pass a topic: sanctum brainstorm "..."  (or pipe text on stdin)')
-        text = sys.stdin.read()
+        try:
+            text = sys.stdin.read()
+        except UnicodeDecodeError as exc:
+            raise not_plain_text("the text from the pipe") from exc
     if not text.strip():
         raise UserError("empty topic", fix='pass a non-empty topic: sanctum brainstorm "..."')
-    return text
+    return plain_text(text)
 
 
 def _select_seats(seats: str | None) -> list[str]:

@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from sanctum_cli.commands import setup
+from sanctum_cli import config, recipes
+from sanctum_cli.commands import backup_schedule, haus_cmd, setup, tailnet
 from sanctum_cli.commands.setup_page import PAGE
 
 # ── gather_state / tier-awareness ──────────────────────────────────────────────
@@ -78,11 +79,47 @@ def test_state_haus_tier_shows_permission_panes(
     monkeypatch: pytest.MonkeyPatch, _stub_probes: None
 ) -> None:
     monkeypatch.setattr(setup, "_tier", lambda: "haus")
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
     state = setup.gather_state()
     assert state["tier"] == "haus"
     assert state["steps"]["fda"]["status"] == "ok"  # 17 >= 13
     assert state["steps"]["fda"]["anchor"] == setup._FDA_ANCHOR
     assert state["steps"]["automation"]["status"] == "unknown"  # honestly undetectable
+
+
+def test_a_normal_install_is_not_sent_to_a_script_that_it_does_not_have(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _stub_probes: None
+) -> None:
+    """`sanctum haus install` makes a hub too. The page told its user to run a script of the
+    operator's own Mac, and to apply a network policy that is not there."""
+    monkeypatch.setattr(setup, "_tier", lambda: "haus")
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: False)
+    policy = tmp_path / "acl.hujson"
+    monkeypatch.setattr(tailnet, "_acl_path", lambda: policy)
+    state = setup.gather_state()
+    assert "fda" not in state["steps"]
+    assert "automation" not in state["steps"]
+    assert state["policy"] is False
+    assert "firewalla" in state["steps"]  # the rest of a hub stays
+
+    policy.write_text("{}", encoding="utf-8")
+    assert setup.gather_state()["policy"] is True
+
+    # `brew install` alone leaves Tailscale switched off, and the next step fails.
+    assert "brew install tailscale && sudo brew services start tailscale" in PAGE
+
+
+def test_a_step_that_waits_for_the_user_is_not_red() -> None:
+    red = next(line for line in PAGE.splitlines() if "background: var(--down)" in line)
+    assert ".todo" not in red.split("}")[0]
+
+
+def test_the_list_of_recipes_starts_with_the_one_that_is_in_use(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without a choice the list showed "code", the first of the alphabet. The backup is "family"."""
+    _declare(tmp_path, monkeypatch, "hub")
+    assert setup._backup_state()["default_recipe"] == recipes.DEFAULT_NAME
 
 
 def _declare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role: str) -> None:
@@ -115,6 +152,7 @@ def test_state_fda_attention_when_under_threshold(
     monkeypatch: pytest.MonkeyPatch, _stub_probes: None
 ) -> None:
     monkeypatch.setattr(setup, "_tier", lambda: "haus")
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
     monkeypatch.setattr(setup, "_tcc_grant_count", lambda: 4)
     assert setup.gather_state()["steps"]["fda"]["status"] == "attention"
 
@@ -123,6 +161,7 @@ def test_state_fda_unknown_when_tcc_unreadable(
     monkeypatch: pytest.MonkeyPatch, _stub_probes: None
 ) -> None:
     monkeypatch.setattr(setup, "_tier", lambda: "haus")
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
     monkeypatch.setattr(setup, "_tcc_grant_count", lambda: None)  # no FDA to read TCC.db
     assert setup.gather_state()["steps"]["fda"]["status"] == "unknown"
 
@@ -280,38 +319,73 @@ def test_apply_maps_returncode(monkeypatch: pytest.MonkeyPatch) -> None:
 def _patch_provider(monkeypatch: pytest.MonkeyPatch, *, healthy: bool) -> dict[str, object]:
     from sanctum_cli.commands import onboard
 
-    log: dict[str, object] = {"stored": None, "revoked": None, "config": None}
-    monkeypatch.setattr(onboard, "_CLAUDE_KEYCHAIN", ("anthropic-api-key", "sanctum"))
-    monkeypatch.setattr(onboard, "_GEMINI_KEYCHAIN", ("google-ai-api-key", "sanctum"))
+    log: dict[str, object] = {"stored": None, "config": None}
     monkeypatch.setattr(
         onboard, "store_device_secret", lambda **k: log.__setitem__("stored", k["service"])
     )
     monkeypatch.setattr(onboard, "_config_with_provider_overrides", lambda **k: object())
     monkeypatch.setattr(
-        onboard, "_provider_health", lambda name, cfg: types.SimpleNamespace(ok=healthy, detail="x")
+        onboard, "_provider_health", lambda *_: types.SimpleNamespace(ok=healthy, detail="x")
     )
-    monkeypatch.setattr(
-        onboard, "_revoke_device_secret", lambda **k: log.__setitem__("revoked", k["service"])
-    )
-    monkeypatch.setattr(onboard, "set_provider_config", lambda **k: log.__setitem__("config", k))
+    write = onboard.set_provider_config
+
+    def set_provider_config(**k: dict[str, object]) -> None:
+        log["config"] = k
+        write(**k)  # the next step reads the settings again
+
+    monkeypatch.setattr(onboard, "set_provider_config", set_provider_config)
     return log
 
 
-def test_provider_rejected_key_is_revoked(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_provider_rejected_key_is_not_stored(monkeypatch: pytest.MonkeyPatch) -> None:
     log = _patch_provider(monkeypatch, healthy=False)
     res = setup.do_action("provider", "save", {"kind": "claude", "key": "sk-bad"})
     assert res["ok"] is False
-    assert log["revoked"] == "anthropic-api-key"  # fail-closed
-    assert log["config"] is None  # nothing persisted
+    assert log == {"stored": None, "config": None}
 
 
 def test_provider_good_key_persists(monkeypatch: pytest.MonkeyPatch) -> None:
     log = _patch_provider(monkeypatch, healthy=True)
     res = setup.do_action("provider", "save", {"kind": "gemini", "key": "AIza-good"})
     assert res["ok"] is True
+    assert "`sanctum chat` now sends your questions to Gemini." in str(res["detail"])
     assert log["stored"] == "google-ai-api-key"
-    assert log["revoked"] is None
     assert log["config"] is not None
+
+
+@pytest.mark.parametrize("command", [True, False])
+def test_the_tailscale_app_alone_brings_no_command(
+    monkeypatch: pytest.MonkeyPatch, _stub_probes: None, command: bool
+) -> None:
+    """The page told a user of the app to type ``sudo tailscale up``, which is not there."""
+    monkeypatch.setattr(setup.shutil, "which", lambda _name: "/x/tailscale" if command else None)
+    step = setup.gather_state()["steps"]["tailscale_installed"]
+    assert (step["status"], step["command"]) == ("ok", command)
+    pane = PAGE[PAGE.index("    const appOnly = ") : PAGE.index("(STATE.policy ? `")]
+    assert "appOnly?'<p class=\"sub\">Open the Tailscale app and sign in" in pane
+
+
+def test_the_ai_pane_knows_the_key_that_is_there(
+    monkeypatch: pytest.MonkeyPatch, _stub_probes: None
+) -> None:
+    from sanctum_cli.commands import onboard
+
+    monkeypatch.setattr(onboard, "key_on_this_mac", lambda kind: "k" if kind == "gemini" else "")
+    assert setup.gather_state()["steps"]["ai"]["keys"] == ["gemini"]
+    for kind in ("claude", "gemini"):
+        assert f"""id="{kind}key" placeholder="${{keyHint('{kind}',""" in PAGE
+
+
+def test_the_ai_pane_says_when_there_is_no_local_brain(
+    monkeypatch: pytest.MonkeyPatch, _stub_probes: None
+) -> None:
+    from sanctum_cli.commands import onboard
+
+    monkeypatch.setattr(onboard, "no_local_brain", lambda: "Local brain: not on this Mac yet.")
+    assert setup.gather_state()["steps"]["ai"]["detail"] == "Local brain: not on this Mac yet."
+    pane = PAGE[PAGE.index("  ai: ()=>`") : PAGE.index("  backup: ()=>{")]
+    assert "esc(STATE.steps.ai.detail)" in pane
+    assert "local model" not in pane
 
 
 # ── dispatch + probe routing ───────────────────────────────────────────────────
@@ -389,6 +463,24 @@ def test_state_backup_statuses(monkeypatch: pytest.MonkeyPatch, _stub_probes: No
     assert setup.gather_state()["steps"]["backup"]["status"] == "todo"
 
 
+@pytest.mark.parametrize("looked_after", [True, False])
+def test_the_backup_pane_names_the_daily_backup_and_the_copy_of_the_key(
+    monkeypatch: pytest.MonkeyPatch, looked_after: bool
+) -> None:
+    monkeypatch.setattr("sanctum_cli.commands.haus_cmd.has_daily_upkeep", lambda: looked_after)
+    state = setup._backup_state()
+    assert state["daily"] is None
+    assert state["daily_command"] == ("sanctum backup schedule --on" if looked_after else "")
+    schedule = backup_schedule.Schedule("family", "02:00", keep_all=False)
+    monkeypatch.setattr(backup_schedule, "load_schedule", lambda: schedule)
+    assert setup._backup_state()["daily"] == "02:00"
+
+    pane = PAGE[PAGE.index("  backup: ()=>{") :]
+    assert "${b.repo?daily(b)+KEY_COPY:''}" in pane  # only when there is a store
+    assert "cmd(b.daily_command)" in PAGE
+    assert "sanctum keys backup ~/Desktop/sanctum-key.enc" in PAGE
+
+
 # ── backup action: policy RMW preserves sibling blocks ─────────────────────────
 
 
@@ -422,6 +514,32 @@ def test_backup_save_writes_policy_preserving_blocks(
     assert data["cli"]["default_provider"] == "mlx_local"
     assert data["services"]["ha_green"]["enabled"] is True
     assert (inst.parent / "instance.yaml.bak").exists()
+
+
+def test_the_backup_step_can_come_before_the_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """It wrote a file without a name, and then no command could read the settings."""
+    inst = tmp_path / "instance.yaml"
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
+    assert setup.do_action("backup", "save", {"default_recipe": "code"})["ok"] is True
+    cfg = config.load(inst)
+    assert cfg.instance.name
+    assert cfg.cli.default_recipe == "code"
+
+
+def test_backup_save_names_a_daily_backup_with_another_recipe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(tmp_path / "instance.yaml"))
+    monkeypatch.setattr(
+        "sanctum_cli.commands.backup_schedule.load_schedule",
+        lambda: backup_schedule.Schedule("family", "02:00", keep_all=False),
+    )
+    assert "daily backup" not in setup.do_action("backup", "save", {"default_recipe": "family"})["detail"]
+    said = setup.do_action("backup", "save", {"default_recipe": "code"})["detail"]
+    assert "The daily backup still saves “family”" in said
+    assert "sanctum backup schedule --off, then sanctum backup schedule --on --recipe code" in said
 
 
 def test_backup_save_rejects_unknown_recipe_and_bad_retention(
@@ -592,12 +710,24 @@ def test_firewalla_save_no_token_anywhere(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def _patch_ha(
-    monkeypatch: pytest.MonkeyPatch, *, running: bool, stored_token: str | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    running: bool,
+    stored_token: str | None = None,
+    phones: tuple[str, ...] = (),
 ) -> dict[str, object]:
-    from sanctum_cli.commands import onboard
+    from sanctum_cli.commands import haus_cmd, onboard
     from sanctum_cli.devices import ha_green
 
-    log: dict[str, object] = {"persisted": None, "checked": None}
+    log: dict[str, object] = {"persisted": None, "checked": None, "engine": 0}
+    monkeypatch.setattr(
+        ha_green,
+        "phone_services",
+        lambda *, url=None, token=None: list(phones) if url and running else [],
+    )
+    monkeypatch.setattr(
+        haus_cmd, "refresh_force_flow_agent", lambda: bool(log.__setitem__("engine", 1))
+    )
     monkeypatch.setattr(ha_green, "_ha_url", lambda: "http://homeassistant.local:8123")
     monkeypatch.setattr(ha_green, "_read_ha_token", lambda: stored_token)
     monkeypatch.setattr(
@@ -615,6 +745,7 @@ def test_ha_save_unverified_persists_nothing(monkeypatch: pytest.MonkeyPatch) ->
     res = setup.do_action("ha", "save", {"url": "http://ha.local:8123", "token": "t"})
     assert res["ok"] is False
     assert log["persisted"] is None
+    assert log["engine"] == 0
 
 
 def test_ha_save_verifies_then_persists_host_port(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -626,6 +757,38 @@ def test_ha_save_verifies_then_persists_host_port(monkeypatch: pytest.MonkeyPatc
     assert persisted["host"] == "ha.example"  # type: ignore[index]
     assert persisted["port"] == 8123  # type: ignore[index]
     assert "2026.7.2" in res["detail"]
+
+
+def test_ha_save_records_the_address_and_tells_the_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    log = _patch_ha(monkeypatch, running=True)
+    res = setup.do_action("ha", "save", {"url": "https://ha.example/", "token": "tok9"})
+    assert res["ok"] is True
+    persisted = log["persisted"]
+    assert (persisted["url"], persisted["port"]) == ("https://ha.example", 443)  # type: ignore[index]
+    assert persisted["phone"] == ""  # type: ignore[index]
+    assert log["engine"] == 1
+    assert "sanctum onboard" not in res["detail"]
+
+
+def test_ha_save_names_the_phone_that_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Google or Apple can read an alert, so the user must know where it goes."""
+    from sanctum_cli.devices import ha_green
+
+    log = _patch_ha(monkeypatch, running=True, phones=("mobile_app_ada", "mobile_app_ben"))
+    monkeypatch.setattr(ha_green, "pairing", lambda: types.SimpleNamespace(phone="mobile_app_ada"))
+    res = setup.do_action("ha", "save", {"url": "http://ha.example:8123", "token": "tok9"})
+    assert res["ok"] is True
+    assert log["persisted"]["phone"] == "mobile_app_ada"  # type: ignore[index]
+    assert "Alerts go to mobile_app_ada. `sanctum onboard` in the terminal changes" in res["detail"]
+
+
+def test_ha_save_never_picks_somebody_s_phone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The browser page has no list to choose from, so it sends the person to the terminal."""
+    log = _patch_ha(monkeypatch, running=True, phones=("mobile_app_ada", "mobile_app_ben"))
+    res = setup.do_action("ha", "save", {"url": "http://ha.example:8123", "token": "tok9"})
+    assert res["ok"] is True
+    assert log["persisted"]["phone"] == ""  # type: ignore[index]
+    assert "To choose the phone that gets alerts, run `sanctum onboard`" in res["detail"]
 
 
 def test_ha_save_blank_token_reverifies_stored(monkeypatch: pytest.MonkeyPatch) -> None:

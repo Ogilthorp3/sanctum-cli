@@ -193,14 +193,16 @@ def test_setup_provider_pane_keeps_the_verified_key_when_routing_cannot_be_saved
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The file breaks between the probe and the write: say exactly what happened."""
-    monkeypatch.setattr(onboard, "_config_with_provider_overrides", lambda **_k: object())
-    monkeypatch.setattr(onboard, "store_device_secret", lambda **_k: None)
+    broken: list[Any] = []
+    monkeypatch.setattr(
+        onboard, "store_device_secret", lambda **_k: broken.append(_broken("bad-tag"))
+    )
     healthy = types.SimpleNamespace(ok=True, detail=None)
     monkeypatch.setattr(onboard, "_provider_health", lambda *_a: healthy)
     revoked: list[Any] = []
     monkeypatch.setattr(onboard, "_revoke_device_secret", lambda **k: revoked.append(k))
-    target, body, pointer = _broken("bad-tag")
     res = setup.do_action("provider", "save", {"kind": "claude", "key": "k"})
+    [(target, body, pointer)] = broken
     assert res["ok"] is False
     assert res["detail"].startswith("the key works and is stored, but routing was not saved: ")
     assert pointer in res["detail"]

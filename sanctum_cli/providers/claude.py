@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, cast
 import httpx
 
 from sanctum_cli.providers.base import (
+    ENDED_EARLY,
     Capability,
     ChatOpts,
     HealthSnapshot,
@@ -37,9 +38,9 @@ if TYPE_CHECKING:
     from sanctum_cli.config import ClaudeProvider as ClaudeProviderConfig
 
 
-# Approximate Opus 4.x pricing per 1M tokens (USD). Override per-config in v0.7.
-INPUT_USD_PER_M = Decimal("15.00")
-OUTPUT_USD_PER_M = Decimal("75.00")
+# Prices of Claude Opus 5.6 per 1M tokens (USD).
+INPUT_USD_PER_M = Decimal("4.00")
+OUTPUT_USD_PER_M = Decimal("20.00")
 HEALTH_TIMEOUT_S = 5.0
 
 
@@ -98,6 +99,7 @@ class ClaudeProvider(Provider):
                 **extra,
             ) as stream:
                 yield from stream.text_stream
+                self.stop_reason = stream.get_final_message().stop_reason
             return
 
         response = self._sdk.messages.create(
@@ -106,6 +108,7 @@ class ClaudeProvider(Provider):
             max_tokens=max_tokens,
             **extra,
         )
+        self.stop_reason = response.stop_reason
         for block in response.content:
             if block.type == "text":
                 yield block.text
@@ -126,6 +129,7 @@ class ClaudeProvider(Provider):
         choices = data.get("choices") or []
         if not choices:
             return
+        self.stop_reason = ENDED_EARLY.get(choices[0].get("finish_reason"))
         content = choices[0].get("message", {}).get("content", "")
         if content:
             yield content
@@ -193,12 +197,26 @@ class ClaudeProvider(Provider):
             )
 
     def _health_direct(self) -> HealthSnapshot:
+        """Ask for the model that ``chat`` uses: a good key is not enough when that one is gone."""
+        from anthropic import NotFoundError
+
         try:
             t0 = time.perf_counter_ns()
-            self._sdk.models.list(limit=1)
+            model = self._sdk.models.retrieve(self._cfg.model)
             latency_ms = (time.perf_counter_ns() - t0) // 1_000_000
+            retired = getattr(model, "lifecycle", None) == "retired"
             return HealthSnapshot(
-                ok=True, latency_ms=int(latency_ms), quota_remaining=None, detail=None
+                ok=not retired,
+                latency_ms=int(latency_ms),
+                quota_remaining=None,
+                detail=f"Anthropic retired the model {self._cfg.model}" if retired else None,
+            )
+        except NotFoundError:
+            return HealthSnapshot(
+                ok=False,
+                latency_ms=None,
+                quota_remaining=None,
+                detail=f"Anthropic has no model {self._cfg.model}",
             )
         except Exception as exc:
             return HealthSnapshot(

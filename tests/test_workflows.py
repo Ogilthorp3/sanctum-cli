@@ -38,10 +38,10 @@ def test_a_release_waits_for_the_tests() -> None:
     assert "continue-on-error" not in jobs["test"]
 
 
-def test_the_release_is_tested_on_both_supported_systems_of_github() -> None:
-    test = _jobs("release.yml")["test"]
-    assert test["strategy"]["matrix"]["os"] == ["macos-15", "macos-26"]
-    assert test["runs-on"] == "${{ matrix.os }}"
+def test_every_change_and_the_release_are_tested_on_both_supported_systems_of_github() -> None:
+    for test in (_jobs("ci.yml")["check"], _jobs("release.yml")["test"]):
+        assert test["strategy"]["matrix"]["os"] == ["macos-15", "macos-26"]
+        assert test["runs-on"] == "${{ matrix.os }}"
 
 
 def test_the_release_runs_the_same_gate_as_every_push() -> None:

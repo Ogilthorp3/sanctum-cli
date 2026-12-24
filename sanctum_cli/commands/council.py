@@ -22,11 +22,13 @@ the old plaintext :4040 — the header is no longer on the wire in the clear.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, cast
 
 if TYPE_CHECKING:
@@ -39,10 +41,11 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.text import Text
 
-from sanctum_cli import config, proxyd
+from sanctum_cli import brain, config, proxyd
 from sanctum_cli.commands import banner, council_tools
 from sanctum_cli.endocrine import bloodstream, receptor
 from sanctum_cli.haus import haus_required
+from sanctum_cli.providers.base import lines_of
 
 console = Console()
 
@@ -143,8 +146,9 @@ def _disposition_tag() -> str:
 PROXYD_URL_ENV = proxyd.URL_ENV
 PROXYD_KEY_ENV = "SANCTUM_PROXY_KEY"
 _KEYCHAIN_SERVICE = "sanctum-proxy-client"
-# Last-resort non-secret identifier used when neither the env var nor the
-# keychain yields a real proxy key. proxyd's inference path is currently
+PROXY_KEY_FILE = ".sanctum/secrets/proxyd-api-key"  # ``sanctum haus install`` makes it
+# Last-resort non-secret identifier used when none of these 3 places yields a
+# real proxy key. proxyd's inference path is currently
 # lenient, so this keeps the council working today — but it is NOT a credential,
 # and the day proxyd enforces auth, the council will 401 with it. It is exposed
 # as a constant so the self-test/doctor can detect the fallback and warn.
@@ -449,38 +453,16 @@ def _proxyd_url() -> str:
     return proxyd.base_url()
 
 
-def proxy_key_provisioned() -> bool:
-    """True iff a REAL proxy key is resolvable (env or keychain), False iff the
-    resolver would fall back to the non-secret :data:`PROXY_KEY_FALLBACK`.
+def _found_proxy_key() -> str:
+    """The key of the local proxy: from the environment, the Keychain, or the file of the install.
 
-    Used by the self-test/doctor to surface a FALLBACK row honestly. Reads
-    nothing the resolver doesn't already read; mints/writes no secret."""
-    if os.environ.get(PROXYD_KEY_ENV, "").strip():
-        return True
-    try:
-        out = subprocess.run(
-            ["security", "find-generic-password", "-s", _KEYCHAIN_SERVICE, "-w"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (subprocess.SubprocessError, OSError):
-        return False
-    return out.returncode == 0 and bool(out.stdout.strip())
-
-
-# Fires the fallback WARN at most once per process so a chatty REPL doesn't
-# spam it on every turn — but it's loud the first time, never silent.
-_proxy_key_fallback_warned = False
-
-
-def _proxy_key() -> str:
-    global _proxy_key_fallback_warned
+    macOS keeps the Keychain locked for somebody who works over ssh. So an install over ssh leaves
+    the key in the file only. Empty when there is no key.
+    """
     key = os.environ.get(PROXYD_KEY_ENV, "").strip()
     if key:
         return key
-    try:
+    with contextlib.suppress(subprocess.SubprocessError, OSError):
         out = subprocess.run(
             ["security", "find-generic-password", "-s", _KEYCHAIN_SERVICE, "-w"],
             capture_output=True,
@@ -490,8 +472,26 @@ def _proxy_key() -> str:
         )
         if out.returncode == 0 and out.stdout.strip():
             return out.stdout.strip()
-    except (subprocess.SubprocessError, OSError):
-        pass
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        return (Path.home() / PROXY_KEY_FILE).read_text(encoding="utf-8").strip()
+    return ""
+
+
+def proxy_key_provisioned() -> bool:
+    """False when :func:`_proxy_key` can only give the non-secret :data:`PROXY_KEY_FALLBACK`."""
+    return bool(_found_proxy_key())
+
+
+# Fires the fallback WARN at most once per process so a chatty REPL doesn't
+# spam it on every turn — but it's loud the first time, never silent.
+_proxy_key_fallback_warned = False
+
+
+def _proxy_key() -> str:
+    global _proxy_key_fallback_warned
+    key = _found_proxy_key()
+    if key:
+        return key
     # Fail-soft but NOT silent: the proxy key is unprovisioned. Warn once so an
     # operator can see WHY the council will 401 the moment proxyd enforces auth,
     # instead of silently shipping a non-secret identifier as if it were a key.
@@ -499,7 +499,8 @@ def _proxy_key() -> str:
         _proxy_key_fallback_warned = True
         console.print(
             "[yellow]⚠ proxy key unresolved[/] — neither "
-            f"${PROXYD_KEY_ENV} nor the '{_KEYCHAIN_SERVICE}' keychain item is set. "
+            f"${PROXYD_KEY_ENV} nor the '{_KEYCHAIN_SERVICE}' keychain item is set, "
+            f"and ~/{PROXY_KEY_FILE} is not there. "
             "Using a non-secret fallback; the council will fail once proxyd "
             "enforces auth. Run [bold]sanctum self-test --only proxy[/] to confirm.",
             style="dim",
@@ -548,8 +549,8 @@ def _stream(seat: Seat, messages: list[dict[str, str]], *, system: str) -> Itera
     ):
         if resp.status_code != 200:
             resp.read()
-            raise RuntimeError(f"{seat.label} seat HTTP {resp.status_code}: {resp.text[:160]}")
-        for line in resp.iter_lines():
+            resp.raise_for_status()
+        for line in lines_of(resp):
             delta = sse_text_delta(line)
             if delta:
                 yield delta
@@ -582,8 +583,7 @@ def _complete(seat: Seat, messages: list[dict[str, str]], *, system: str) -> str
     payload = build_completion_payload(seat, messages, system=system)
     with httpx.Client(timeout=httpx.Timeout(180.0, connect=10.0), verify=proxyd.verify()) as client:
         resp = client.post(f"{_proxyd_url()}/v1/messages", headers=_headers(), json=payload)
-    if resp.status_code != 200:
-        raise RuntimeError(f"{seat.label} seat HTTP {resp.status_code}: {resp.text[:160]}")
+    resp.raise_for_status()
     data = resp.json()
     parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
     return "".join(parts).strip()
@@ -618,8 +618,7 @@ def _post_with_tools(
     status = resp.status_code
     if 400 <= status <= 499:
         raise ToolsRejected(f"HTTP {status}: {resp.text[:160]}")
-    if status != 200:
-        raise RuntimeError(f"{seat.label} seat HTTP {status}: {resp.text[:160]}")
+    resp.raise_for_status()
     result: dict[str, object] = resp.json()
     return result
 
@@ -966,7 +965,7 @@ def _council_ask_impl(question: str) -> CouncilResult:
         try:
             return seat.label, _complete(seat, ask, system=_persona(seat, armed=False))
         except Exception as e:
-            return seat.label, f"⚠ seat unavailable: {e}"
+            return seat.label, f"⚠ seat unavailable: {brain.reason(e)}"
 
     lanes: dict[str, list[str]] = {}
     for jedi in SEATS:
@@ -1008,7 +1007,7 @@ def _council_ask_impl(question: str) -> CouncilResult:
             yoda, [{"role": "user", "content": synth_prompt}], system=_persona(yoda, armed=False)
         )
     except Exception as e:
-        result.synthesis = f"⚠ synthesis unavailable: {e}"
+        result.synthesis = f"⚠ synthesis unavailable: {brain.reason(e)}"
     return result
 
 
@@ -1101,6 +1100,15 @@ def _stream_and_print(seat: Seat, messages: list[dict[str, str]], *, system: str
     return answer if answer else "(no answer)"
 
 
+def _say_why(seat: Seat, exc: Exception) -> None:
+    """Why ``seat`` did not answer, and the step that helps."""
+    from sanctum_cli.commands import haus_cmd
+
+    console.print(f"\n[red]⚠ {escape(brain.reason(exc))}[/]")
+    if isinstance(exc, httpx.HTTPError):
+        console.print(f"What to do next: {escape(haus_cmd.next_step_of_a_seat(seat.model, exc))}")
+
+
 def _voice_persona(seat: Seat) -> str:
     """System prompt for the voice phase when the gather model already ran
     tools: the canon persona plus a clause framing the findings as real
@@ -1141,13 +1149,13 @@ def _gather_then_voice(seat: Seat, transcript: Transcript, raw_arg: str) -> None
                 seat, transcript.messages(), system=_persona(seat, armed=False)
             )
         except Exception as e:
-            console.print(f"\n[red]⚠ {escape(str(e))}[/]")
+            _say_why(seat, e)
             transcript.add("assistant", "(seat unavailable)")
             return
         transcript.add("assistant", answer)
         return
     except Exception as e:
-        console.print(f"[red]⚠ {escape(str(e))}[/]")
+        _say_why(gather_seat, e)
         transcript.add("assistant", "(seat unavailable)")
         return
 
@@ -1198,7 +1206,7 @@ def _say_turn(
         except ToolsRejected:
             console.print("[dim](seat's model declines tools — chat only this turn)[/]")
         except Exception as e:
-            console.print(f"[red]⚠ {escape(str(e))}[/]")
+            _say_why(seat, e)
             transcript.add("assistant", "(seat unavailable)")
             return
 
@@ -1206,7 +1214,7 @@ def _say_turn(
     try:
         answer = _stream_and_print(seat, transcript.messages(), system=persona_system)
     except Exception as e:
-        console.print(f"\n[red]⚠ {escape(str(e))}[/]")
+        _say_why(seat, e)
         transcript.add("assistant", "(seat unavailable)")
         return
     transcript.add("assistant", answer)

@@ -43,9 +43,13 @@ from sanctum_cli.backends.b2 import (
     KEYCHAIN_ACCOUNT,
     KEYCHAIN_ACCOUNT_RESTIC,
     KEYCHAIN_SERVICE_RESTIC,
+    NO_ACCOUNT_YET,
+    STORE_PREFIX,
     _ensure_keychain_entry,
     _gen_passphrase,
     _prompt_validated,
+    _store_to_use_again,
+    check_the_store_is_there,
 )
 from sanctum_cli.errors import LocalError, UserError
 
@@ -246,7 +250,7 @@ def _gen_bucket_name() -> str:
     host = socket.gethostname().split(".", 1)[0].lower()
     host = re.sub(r"[^a-z0-9-]", "-", host)[:20]
     suffix = "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(4))
-    candidate = f"sanctum-restic-{host}-{suffix}"
+    candidate = f"{STORE_PREFIX}{host}-{suffix}"
     return candidate[:BUCKET_NAME_MAX]
 
 
@@ -352,6 +356,59 @@ def _persist(
 # ─── Wizard ─────────────────────────────────────────────────────────
 
 
+def _ask_for_the_token(*, auto_open: bool, account_id: str = "") -> _R2Creds:
+    """The user makes a token at Cloudflare and pastes it here."""
+    console.print(
+        f"\n[bold]Step 1.[/] Open the R2 API Tokens page and click "
+        f"[cyan]Create API Token[/]. Choose the permission [bold]{TOKEN_PERMISSION}[/]: "
+        f"Sanctum lists and makes buckets, and the other permissions cannot do that.\n"
+        f"Is R2 new for your account? Then Cloudflare first shows a checkout, also for the free "
+        f"10 GB, and it can ask for a payment card.\n"
+        f"[dim]{R2_DASHBOARD_URL}[/]"
+    )
+    if auto_open:
+        webbrowser.open(R2_DASHBOARD_URL)
+    console.print(NO_ACCOUNT_YET)
+    account_id = account_id or _prompt_validated(
+        "Cloudflare account ID (32 hex chars — see the URL of the R2 dashboard)",
+        validator=lambda v: bool(R2_HEX32_RE.match(v.strip().lower())),
+        hint="32 lowercase hex characters",
+    )
+    access_key = _prompt_validated(
+        "R2 access key ID (32 hex chars)",
+        validator=lambda v: bool(R2_HEX32_RE.match(v.strip().lower())),
+        hint="32 lowercase hex characters",
+    )
+    secret_key = _prompt_validated(
+        "R2 secret access key (64 hex chars)",
+        validator=lambda v: bool(R2_HEX64_RE.match(v.strip().lower())),
+        hint="64 lowercase hex characters",
+        password=True,
+    )
+    return _R2Creds(
+        account_id=account_id.lower(),
+        access_key=access_key.lower(),
+        secret_key=secret_key.lower(),
+    )
+
+
+def _keep_the_token(creds: _R2Creds, *, replace: bool = True) -> None:
+    _ensure_keychain_entry(
+        KEYCHAIN_SERVICE_R2_ACCESS_KEY, KEYCHAIN_ACCOUNT, creds.access_key, replace=replace
+    )
+    _ensure_keychain_entry(
+        KEYCHAIN_SERVICE_R2_SECRET, KEYCHAIN_ACCOUNT, creds.secret_key, replace=replace
+    )
+
+
+def renew_token(repo: str, *, auto_open: bool = True) -> None:
+    """The store is in the settings, but its R2 token is not in the Keychain: take a new one."""
+    account_id = repo.partition("://")[2].partition(".")[0]
+    creds = _ask_for_the_token(auto_open=auto_open, account_id=account_id)
+    check_the_store_is_there(repo, _list_buckets(creds))
+    _keep_the_token(creds)
+
+
 def run_wizard(*, auto_open: bool = True, persist: bool = True) -> _SetupResult:
     cfg = config.load()
     target_slot = _preflight(cfg)
@@ -369,38 +426,8 @@ def run_wizard(*, auto_open: bool = True, persist: bool = True) -> _SetupResult:
         )
     )
 
-    # 1. Open the R2 API tokens page
-    console.print(
-        f"\n[bold]Step 1.[/] Open the R2 API Tokens page and click "
-        f"[cyan]Create API Token[/]. Choose the permission [bold]{TOKEN_PERMISSION}[/]: "
-        f"the wizard makes a private bucket for you, and the other permissions cannot do that.\n"
-        f"[dim]{R2_DASHBOARD_URL}[/]"
-    )
-    if auto_open:
-        webbrowser.open(R2_DASHBOARD_URL)
-
-    # 2. Paste credentials with regex validation
-    account_id = _prompt_validated(
-        "Cloudflare account ID (32 hex chars — see the URL of the R2 dashboard)",
-        validator=lambda v: bool(R2_HEX32_RE.match(v.strip().lower())),
-        hint="32 lowercase hex characters",
-    )
-    access_key = _prompt_validated(
-        "R2 access key ID (32 hex chars)",
-        validator=lambda v: bool(R2_HEX32_RE.match(v.strip().lower())),
-        hint="32 lowercase hex characters",
-    )
-    secret_key = _prompt_validated(
-        "R2 secret access key (64 hex chars)",
-        validator=lambda v: bool(R2_HEX64_RE.match(v.strip().lower())),
-        hint="64 lowercase hex characters",
-        password=True,
-    )
-    creds = _R2Creds(
-        account_id=account_id.lower(),
-        access_key=access_key.lower(),
-        secret_key=secret_key.lower(),
-    )
+    # 1 and 2. The operator makes a token on the R2 page, and pastes it
+    creds = _ask_for_the_token(auto_open=auto_open)
 
     # 3. Auth probe
     console.print("\n[bold]Step 2.[/] Probing R2 with the supplied credentials …")
@@ -409,21 +436,19 @@ def run_wizard(*, auto_open: bool = True, persist: bool = True) -> _SetupResult:
         f"  [green]✓[/] credentials work · {len(buckets)} existing bucket(s) on this account"
     )
 
-    # 4. Bucket
-    bucket = _gen_bucket_name()
-    console.print(f"\n[bold]Step 3.[/] Creating private bucket [cyan]{bucket}[/] …")
-    _create_bucket(creds, bucket)
-    console.print("  [green]✓[/] bucket ready")
+    # 4. Bucket: the one from before, or a new one
+    stores = {name: f"s3:{creds.endpoint}/{name}" for name in buckets}
+    old = _store_to_use_again(cfg, stores, _restic_env(creds, ""))
+    bucket = old or _gen_bucket_name()
+    if not old:
+        console.print(f"\n[bold]Step 3.[/] Creating private bucket [cyan]{bucket}[/] …")
+        _create_bucket(creds, bucket)
+        console.print("  [green]✓[/] bucket ready")
 
     # 5. Keychain
     console.print("\n[bold]Step 4.[/] Storing credentials + restic passphrase in Keychain …")
     replace = Confirm.ask("  overwrite existing R2 entries if present?", default=True)
-    _ensure_keychain_entry(
-        KEYCHAIN_SERVICE_R2_ACCESS_KEY, KEYCHAIN_ACCOUNT, creds.access_key, replace=replace
-    )
-    _ensure_keychain_entry(
-        KEYCHAIN_SERVICE_R2_SECRET, KEYCHAIN_ACCOUNT, creds.secret_key, replace=replace
-    )
+    _keep_the_token(creds, replace=replace)
     if not keychain.exists(KEYCHAIN_ACCOUNT_RESTIC, KEYCHAIN_SERVICE_RESTIC):
         passphrase = _gen_passphrase()
         _ensure_keychain_entry(
@@ -435,17 +460,18 @@ def run_wizard(*, auto_open: bool = True, persist: bool = True) -> _SetupResult:
         )
         console.print("  [dim]reusing existing sanctum-backup-key from Keychain[/]")
 
-    # 6. restic init
     repo = f"s3:{creds.endpoint}/{bucket}"
-    console.print(f"\n[bold]Step 5.[/] Initializing restic repo …\n  [dim]{repo}[/]")
-    env = _restic_env(creds, passphrase)
-    _restic_init(repo, env)
-    console.print("  [green]✓[/] repo initialized")
+    if not old:
+        # 6. restic init
+        console.print(f"\n[bold]Step 5.[/] Initializing restic repo …\n  [dim]{repo}[/]")
+        env = _restic_env(creds, passphrase)
+        _restic_init(repo, env)
+        console.print("  [green]✓[/] repo initialized")
 
-    # 7. Round-trip canary
-    console.print("\n[bold]Step 6.[/] Round-trip test (backup + restore + diff) …")
-    _round_trip(repo, env)
-    console.print("  [green]✓[/] canary survived round-trip")
+        # 7. Round-trip canary
+        console.print("\n[bold]Step 6.[/] Round-trip test (backup + restore + diff) …")
+        _round_trip(repo, env)
+        console.print("  [green]✓[/] canary survived round-trip")
 
     # 8. Persist
     if persist:

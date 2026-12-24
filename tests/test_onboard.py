@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
+import typer
 import yaml
 from typer.testing import CliRunner
 
@@ -73,6 +74,21 @@ def test_onboard_data_block_internal_order_is_invariant(
     assert result.exit_code == 0, result.stdout + (result.stderr or "")
     # estimate first, both backup_run calls next, canary last — invariant.
     assert calls == ["estimate", "backup", "backup", "canary"], calls
+
+
+def test_the_question_of_macos_is_explained_before_it_comes(
+    full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The estimate waits without a word until the user answers whether it may read Documents."""
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
+
+    def estimate(**_k: object) -> None:
+        onboard.console.print("the estimate reads Documents")
+        raise typer.Exit(code=0)
+
+    with patch("sanctum_cli.commands.onboard.backup_cmd.backup_estimate", estimate):
+        out = runner.invoke(app, ["onboard", "--recipe", "family", "--yes"]).output
+    assert 0 < out.index("Click Allow") < out.index("the estimate reads Documents")
 
 
 def test_onboard_with_existing_cloud_skips_setup_and_runs_backup(

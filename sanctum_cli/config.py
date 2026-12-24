@@ -21,7 +21,14 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from yaml.constructor import SafeConstructor
 from yaml.reader import Reader
 from yaml.scanner import ScannerError
@@ -47,6 +54,16 @@ class KeychainRef(StrictModel):
     account: str
 
 
+#: What Claude needs when it answers with your own Anthropic API key. The setup writes none of
+#: these names into instance.yaml, so an update can bring a new model when Anthropic retires this
+#: one: https://platform.claude.com/docs/en/about-claude/model-deprecations
+_WITH_AN_API_KEY: dict[str, Any] = {
+    "endpoint": "https://api.anthropic.com",
+    "model": "claude-opus-5-6",
+    "max_tokens": 16_000,  # the thinking counts too, and more than about 21,000 must be streamed
+}
+
+
 class ClaudeProvider(StrictModel):
     """Claude routing config.
 
@@ -69,6 +86,13 @@ class ClaudeProvider(StrictModel):
     max_retries: int = Field(default=2, ge=0, le=10)
     max_tokens: int = Field(default=4096, ge=1, le=200_000)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _defaults_for_an_api_key(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("via") == "direct":
+            return {**_WITH_AN_API_KEY, **data}
+        return data
+
 
 class GeminiProvider(StrictModel):
     """Gemini routing config.
@@ -83,7 +107,7 @@ class GeminiProvider(StrictModel):
     via: Literal["direct", "proxy"] = "direct"
     endpoint: str = "https://generativelanguage.googleapis.com"
     proxy_url: str = "http://127.0.0.1:6543"
-    model: str = "gemini-2.5-pro"
+    model: str = "gemini-3.8-flash"  # https://aistudio.google.com/docs/deprecations
     keychain: KeychainRef = Field(
         default_factory=lambda: KeychainRef(service="google-ai-api-key", account="sanctum")
     )
@@ -540,10 +564,7 @@ def load(path: Path | None = None) -> Config:
         msg = f"instance config not found: {target}"
         raise ConfigError(
             msg,
-            fix=(
-                f"create {target} with at minimum:\n"
-                "  instance:\n    name: My Sanctum\n    slug: my-sanctum\n"
-            ),
+            fix="`sanctum onboard` sets up this Mac (`sanctum init` makes only this file)",
         )
 
     raw = load_raw(target)
@@ -552,7 +573,10 @@ def load(path: Path | None = None) -> Config:
         return Config.model_validate(relevant)
     except ValidationError as exc:
         msg = _format_validation_error(exc, target)
-        raise ConfigError(msg) from exc
+        block = raw.get("instance", {})
+        no_name = isinstance(block, dict) and "name" not in block
+        fix = "`sanctum init --name NAME` writes the part that is missing" if no_name else None
+        raise ConfigError(msg, fix=fix) from exc
 
 
 def _format_validation_error(exc: ValidationError, target: Path) -> str:

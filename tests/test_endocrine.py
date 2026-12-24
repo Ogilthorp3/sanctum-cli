@@ -1297,6 +1297,9 @@ class TestCouncilSeatReceptorContract:
         class _FakeResp:
             status_code = 200
 
+            def raise_for_status(self) -> None:
+                pass
+
             def json(self) -> dict[str, object]:
                 return {"content": [{"type": "text", "text": "ok"}]}
 

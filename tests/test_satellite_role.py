@@ -25,6 +25,7 @@ from sanctum_cli import config
 from sanctum_cli import service_user as su
 from sanctum_cli.cli import app
 from sanctum_cli.commands import (
+    haus_cmd,
     onboard,
     self_test,
     service_user_cmd,  # noqa: F401 — registers the subcommand
@@ -495,6 +496,7 @@ def test_service_user_check_on_a_declared_hub_still_fails_and_points_at_install(
 ) -> None:
     _instance(tmp_path, monkeypatch, HUB)
     monkeypatch.setattr(su, "DAEMON_DIR", tmp_path / "no-daemons")
+    monkeypatch.setattr(su, "missing_programs", list)
     monkeypatch.setattr(su, "service_user_exists", lambda name="sanctum": False)
     monkeypatch.setattr(su, "_process_owner", lambda _pattern: None)
     monkeypatch.setattr(su, "_http_status", lambda *_a, **_k: 0)
@@ -527,6 +529,7 @@ def test_service_user_install_refuses_on_a_satellite(tmp_path, monkeypatch, args
 
 def test_service_user_install_on_a_declared_hub_still_runs(tmp_path, monkeypatch) -> None:
     _instance(tmp_path, monkeypatch, HUB)
+    monkeypatch.setattr(su, "missing_programs", list)
     calls: list[bool] = []
     monkeypatch.setattr(su, "run_install", lambda dry_run=False: calls.append(dry_run) or 0)
     healthy = su.Wave1Report(applicable=True, items=[su.CheckItem("all", True, "ok")])
@@ -540,6 +543,7 @@ def test_service_user_install_on_a_declared_hub_still_runs(tmp_path, monkeypatch
 
 def test_service_user_install_failure_is_one_clean_error(tmp_path, monkeypatch) -> None:
     _instance(tmp_path, monkeypatch, HUB)
+    monkeypatch.setattr(su, "missing_programs", list)
     monkeypatch.setattr(su, "run_install", lambda dry_run=False: 3)
 
     result = runner.invoke(app, ["service-user", "install"])
@@ -659,6 +663,7 @@ def test_onboard_service_user_gate_is_na_without_a_role_or_hub_artifacts(
     tmp_path, monkeypatch
 ) -> None:
     monkeypatch.setattr(su, "DAEMON_DIR", tmp_path / "no-daemons")
+    monkeypatch.setattr(su, "missing_programs", list)
     _instance(tmp_path, monkeypatch, NO_ROLE)
     monkeypatch.setattr(su, "materialize_assets", _must_not_run("materializing the plists"))
     buf = _onboard_console(monkeypatch)
@@ -672,6 +677,7 @@ def test_onboard_service_user_gate_is_na_without_a_role_or_hub_artifacts(
 
 def test_onboard_service_user_gate_still_offers_the_install_on_a_hub(tmp_path, monkeypatch) -> None:
     _instance(tmp_path, monkeypatch, HUB)
+    monkeypatch.setattr(su, "missing_programs", list)
     failing = su.Wave1Report(applicable=True, items=[su.CheckItem("sanctum user exists", False)])
     monkeypatch.setattr(su, "check_wave1", lambda **_k: failing)
     materialized: list[bool] = []
@@ -742,7 +748,26 @@ def test_doctor_on_a_satellite_never_expects_or_suggests_hub_daemons(tmp_path, m
     assert labels == ["haus.sanctum.vault-armor"]
 
 
-def test_doctor_on_a_declared_hub_expects_force_flow_and_wave1(tmp_path, monkeypatch) -> None:
+def test_doctor_after_a_normal_install_does_not_miss_the_separate_user(
+    tmp_path, monkeypatch
+) -> None:
+    """`sanctum haus install` runs everything in the account of the user. The separate user is an
+    extra, so its absence is no fault: the self-test said so, and doctor said FAILED."""
+    monkeypatch.setattr(su, "DAEMON_DIR", tmp_path / "no-daemons")
+    _instance(tmp_path, monkeypatch, HUB)
+    state = Path.home() / ".sanctum/state/rust-suite.json"
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text("{}", encoding="utf-8")
+    result = _doctor("--full")
+    assert result.exit_code == 0, result.output
+    out = result.stdout + (result.stderr or "")
+    assert "haus.sanctum.force-flow" in out
+    assert "Service principal" not in out
+    assert "service-user" not in out
+
+
+def test_doctor_on_an_operator_hub_expects_force_flow_and_wave1(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
     monkeypatch.setattr(su, "DAEMON_DIR", tmp_path / "no-daemons")
     _instance(tmp_path, monkeypatch, HUB)
     failing = su.Wave1Report(applicable=True, items=[su.CheckItem("sanctum user exists", False)])

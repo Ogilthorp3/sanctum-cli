@@ -21,22 +21,19 @@ from __future__ import annotations
 import getpass
 import sys
 import warnings
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
+import pytest
 import yaml
 from rich.console import Console
 from typer.testing import CliRunner
 
 from sanctum_cli import onboard_experience as ux
 from sanctum_cli.cli import app
-from sanctum_cli.commands import onboard
+from sanctum_cli.commands import haus_cmd, onboard
 from sanctum_cli.providers.base import HealthSnapshot
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    import pytest
 
 runner = CliRunner()
 
@@ -226,7 +223,7 @@ def test_onboard_failed_canary_does_not_claim_setup_verified(
     """Honest finish: a FAILED backup canary must NOT render 'Setup verified'.
 
     The recap already shows the canary failed; the closing line must agree. The
-    Sanctum is still alive (mlx_local floor), but we never claim verification we
+    Sanctum is still alive, but we never claim verification we
     did not earn — the same doctrine the recap/green-checks now follow.
     """
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
@@ -247,7 +244,7 @@ def test_onboard_failed_canary_does_not_claim_setup_verified(
     assert "verified the restore" not in out, out  # nor in the celebratory panel prose
     assert "round-tripping" not in out, out  # the panel must agree with the recap
     assert "needs attention" in out, out  # the honest closing
-    assert "Your Sanctum is alive" in out, out  # still alive via the mlx_local floor
+    assert "Your Sanctum is alive" in out, out
 
 
 def test_onboard_yes_completes_non_interactively(
@@ -355,12 +352,12 @@ def _recap_ai_status(out: str) -> str:
 def test_interactive_ai_chapter_configuring_nothing_persists_nothing_and_recap_says_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Interactive AI chapter, API path + EMPTY keys → on-disk providers empty AND
+    """Interactive AI chapter + EMPTY keys → on-disk providers empty AND
     the recap says 'skipped' — never a false 'connected'.
 
     This is the contract the false-"connected" bug violated: the recap row claims to
-    summarize what was PERSISTED. We choose the API-key path (option 2), enter an
-    empty Anthropic key, and skip Gemini (empty key) — so NOTHING is written. The
+    summarize what was PERSISTED. We enter an empty Anthropic key and skip Gemini
+    (empty key) — so NOTHING is written. The
     expectation is derived from the on-disk instance.yaml (a different source than
     the orchestrator): if `cli.providers` is empty/None, the AI recap row MUST read
     'skipped' and the green-check MUST NOT say 'AI connected'.
@@ -369,8 +366,9 @@ def test_interactive_ai_chapter_configuring_nothing_persists_nothing_and_recap_s
     inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
 
-    # proceed? / run real backup? (defaults) → API path → empty key → skip Gemini.
-    code, out = _invoke_onboard_interactive("\n\n2\n\n\n")
+    monkeypatch.setattr(onboard, "_listens", lambda url: False)  # no local Claude proxy
+    # proceed? / run real backup? (defaults) → empty Anthropic key → skip Gemini.
+    code, out = _invoke_onboard_interactive("\n\n\n\n")
     assert code == 0, out
 
     # 1) Nothing persisted on disk — the AUTHORITATIVE source, written by production.
@@ -402,7 +400,7 @@ def test_interactive_ai_chapter_rejected_key_persists_nothing_and_recap_says_ski
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
     monkeypatch.setattr(
         "sanctum_cli.commands.onboard._provider_health",
-        lambda kind, cfg: ux_health_bad(),
+        lambda *_: ux_health_bad(),
     )
     monkeypatch.setattr(
         "sanctum_cli.commands.onboard.store_device_secret", lambda **k: None
@@ -437,7 +435,7 @@ def test_interactive_ai_chapter_verified_key_persists_and_recap_says_connected(
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
     monkeypatch.setattr(
         "sanctum_cli.commands.onboard._provider_health",
-        lambda kind, cfg: ux_health_ok(),
+        lambda *_: ux_health_ok(),
     )
     monkeypatch.setattr(
         "sanctum_cli.commands.onboard.store_device_secret", lambda **k: None
@@ -506,3 +504,67 @@ def test_first_hello_never_breaks_onboarding_when_script_raises(
         side_effect=OSError("no audio device"),
     ), patch("sanctum_cli.commands.onboard.console"):
         onboard._run_first_hello("Alex")  # must swallow the error, not raise
+
+
+# ── The local brain: said when it is missing, never promised ─────────────
+
+
+@pytest.mark.parametrize(
+    ("mac", "says"),
+    [
+        ({}, "Local brain: not on this Mac yet. Run `sanctum haus install`."),
+        ({"machine": "x86_64"}, "It needs a Mac with Apple Silicon (M1 or newer)."),
+        ({"ram_gb": 8}, "It needs 16 GB of memory, and this Mac has 8 GB."),
+        (
+            {"macos": "15.7"},
+            f"It needs macOS {haus_cmd.DEFAULT_RUST_MIN_MACOS} or newer, "
+            "and this Mac has macOS 15.7.",
+        ),
+    ],
+    ids=["can", "intel", "memory", "macos"],
+)
+def test_the_last_screen_says_that_the_local_brain_is_missing(
+    full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch, mac: dict[str, Any], says: str
+) -> None:
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
+    has = {"machine": "arm64", "ram_gb": 32, "macos": "99.0", **mac}
+    monkeypatch.setattr(onboard.platform, "machine", lambda: has["machine"])
+    monkeypatch.setattr(onboard, "detect_ram_gb", lambda: has["ram_gb"])
+    monkeypatch.setattr(onboard.preflight, "macos_version", lambda: has["macos"])
+    code, out = _invoke_onboard_yes()
+    assert code == 0, out
+    last_screen = " ".join(out[out.index("Your Sanctum is alive,") :].replace("│", " ").split())
+    assert "Local brain: not on this Mac" in last_screen
+    assert says in last_screen
+    assert ("sanctum haus install" in last_screen) == (mac == {})
+    for promise in ("Offline fallback", "offline model", "local agents"):
+        assert promise not in out
+
+
+@pytest.mark.parametrize("provider", ["", "cli: {default_provider: claude}\n"])
+def test_the_last_screen_names_chat_only_when_somebody_answers(
+    minimal_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(minimal_instance_yaml))
+    minimal_instance_yaml.write_text(minimal_instance_yaml.read_text(encoding="utf-8") + provider)
+    for no_brain in ("", "Local brain: not on this Mac yet."):
+        monkeypatch.setattr(onboard, "no_local_brain", lambda said=no_brain: said)
+        code, out = _invoke_onboard_yes()
+        assert code == 0, out
+        assert ("ask a question" in out) == bool(provider or not no_brain)
+
+
+def test_a_local_brain_that_is_here_needs_no_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(onboard, "_brain_needs", lambda: "")
+    suite = Path.home() / ".sanctum" / "bin" / "sanctum-mlx"
+    weights = Path.home() / "models" / "brain" / "model.safetensors"
+    for file in (suite, weights):
+        file.parent.mkdir(parents=True)
+        file.touch()
+    haus_cmd.save_rust_state({"release_tag": "rust-v1.0.0", "model_dir": str(weights.parent)})
+    assert onboard.no_local_brain() == ""
+
+    weights.unlink()  # as after `sanctum haus install --skip-model`
+    assert onboard.no_local_brain().endswith("Run `sanctum haus install`.")
+    monkeypatch.setattr(haus_cmd, "has_daily_upkeep", lambda: False)  # an operator hub
+    assert onboard.no_local_brain() == ""

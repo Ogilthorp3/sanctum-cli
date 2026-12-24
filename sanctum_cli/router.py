@@ -124,8 +124,15 @@ def route(
     if flags.offline and cfg.providers.mlx_local.always_available:
         return Decision("mlx_local", rule="offline.fallback")
 
-    # 6. What the user chose, then the brain on this Mac, then the built-in default. The
-    #    install writes only default_provider, and nothing when instance.yaml already exists.
+    # 6. Nobody asked for another one
+    return usual(cfg, local_brain=local_brain)
+
+
+def usual(cfg: CliConfig, *, local_brain: bool) -> Decision:
+    """What the user chose, then the brain on this Mac, then the built-in default.
+
+    The install writes only default_provider, and nothing when instance.yaml already exists.
+    """
     if "fallback" not in cfg.routing.model_fields_set:
         if "default_provider" in cfg.model_fields_set:
             return Decision(cfg.default_provider, rule="config.default_provider")

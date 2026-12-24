@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+
+import pytest
+from google.genai import types as genai_types
 
 from sanctum_cli.config import GeminiProvider as GeminiProviderConfig
 from sanctum_cli.config import KeychainRef
 from sanctum_cli.providers.base import ChatOpts, Message, Usage
 from sanctum_cli.providers.gemini import (
+    DIRECT_MODELS,
     INPUT_USD_PER_M,
     OUTPUT_USD_PER_M,
     GeminiProvider,
@@ -28,6 +34,12 @@ def _cfg() -> GeminiProviderConfig:
 def _make(client_mock: MagicMock) -> GeminiProvider:
     with patch("google.genai.Client", return_value=client_mock):
         return GeminiProvider(_cfg(), api_key="key-test")
+
+
+def test_a_new_setup_asks_for_a_model_that_google_still_has() -> None:
+    """Google shut down gemini-2.5-pro on December 1, 2026. Older settings still name it."""
+    assert GeminiProviderConfig().model == DIRECT_MODELS[0]
+    assert DIRECT_MODELS.index("gemini-2.5-pro") > 0
 
 
 def test_chat_streaming_yields_text_from_chunks() -> None:
@@ -101,18 +113,62 @@ def test_chat_passes_max_tokens_and_temperature() -> None:
     assert config_arg["temperature"] == 0.5
 
 
-def test_health_ok() -> None:
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    ("ends", "reason"),
+    [
+        ("STOP", None),
+        ("MAX_TOKENS", "max_tokens"),
+        ("SAFETY", "refusal"),
+        ("PROHIBITED_CONTENT", "refusal"),
+    ],
+)
+def test_it_knows_why_an_answer_ended(stream: bool, ends: str, reason: str | None) -> None:
+    """A cut answer looked like a whole one."""
+    end = SimpleNamespace(finish_reason=genai_types.FinishReason(ends))
+    first = SimpleNamespace(text="so far", candidates=[SimpleNamespace(finish_reason=None)])
+    last = SimpleNamespace(text=None if stream else "so far", candidates=[end])
     client = MagicMock()
-    client.models.list.return_value = iter([MagicMock()])
+    client.models.generate_content_stream.return_value = iter([first, last])
+    client.models.generate_content.return_value = last
     p = _make(client)
+    assert list(p.chat([Message(role="user", content="x")], ChatOpts(stream=stream))) == ["so far"]
+    assert p.stop_reason == reason
+
+
+def test_a_question_that_google_blocks_is_no_empty_answer() -> None:
+    feedback = SimpleNamespace(block_reason=genai_types.BlockedReason.SAFETY)
+    client = MagicMock()
+    client.models.generate_content_stream.return_value = iter(
+        [SimpleNamespace(text=None, candidates=None, prompt_feedback=feedback)]
+    )
+    p = _make(client)
+    assert list(p.chat([Message(role="user", content="x")], ChatOpts(stream=True))) == []
+    assert p.stop_reason == "refusal"
+
+
+@pytest.mark.parametrize(
+    ("model", "asked"),
+    [
+        ("gemini-3.8-flash", "gemini-3.8-flash"),
+        ("gemini-2.5-pro", "gemini-3.8-flash"),  # Google answers the old name with the new model
+        ("a-model-of-the-user", "a-model-of-the-user"),
+    ],
+)
+def test_health_asks_for_the_model_of_the_chat(model: str, asked: str) -> None:
+    """Google can accept a key, and still not have the model for it."""
+    client = MagicMock()
+    p = _make(client)
+    p._cfg = GeminiProviderConfig(model=model)
     snap = p.health()
     assert snap.ok is True
     assert snap.latency_ms is not None
+    client.models.get.assert_called_once_with(model=asked)
 
 
 def test_health_failure_carries_detail() -> None:
     client = MagicMock()
-    client.models.list.side_effect = RuntimeError("blocked")
+    client.models.get.side_effect = RuntimeError("blocked")
     p = _make(client)
     snap = p.health()
     assert snap.ok is False
@@ -168,6 +224,23 @@ def test_proxy_mode_does_not_require_api_key() -> None:
         assert p._http is not None
     finally:
         p.close()
+
+
+def test_a_proxy_streams_rare_line_ends_and_the_reason() -> None:
+    """httpx also ends a line at U+2028, and a model can write it. That piece was lost."""
+    import httpx
+
+    def piece(text: str, ends: str | None) -> str:
+        choice = {"delta": {"content": text}, "finish_reason": ends}
+        return f"data: {json.dumps({'choices': [choice]}, ensure_ascii=False)}\n\n"
+
+    sse = piece("1\u20282", None) + piece(" 3", "length") + "data: [DONE]\n\n"
+    p = _make_proxy(lambda _r: httpx.Response(200, content=sse.encode()))
+    assert list(p.chat([Message(role="user", content="x")], ChatOpts(stream=True))) == [
+        "1\u20282",
+        " 3",
+    ]
+    assert p.stop_reason == "max_tokens"
 
 
 def test_make_provider_gemini_proxy_skips_keychain() -> None:

@@ -41,7 +41,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
-from sanctum_cli import brain, config, proxyd
+from sanctum_cli import brain, config, proxyd, upkeep
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -265,13 +265,55 @@ def probe_node_identity() -> ProbeResult:
     )
 
 
+def _start_it(then: str = "") -> str:
+    """The way out when a service does not run. Empty where another tool starts the services."""
+    from sanctum_cli.commands import haus_cmd
+
+    if not haus_cmd.has_daily_upkeep():
+        return ""
+    if not haus_cmd.is_rust_suite_installed():
+        return f". {haus_cmd.NO_SUITE}"
+    return f". `sanctum haus start` starts it{then}"
+
+
+def _no_model_yet(which: str) -> ProbeResult | None:
+    """n/a after ``sanctum haus install --skip-model``: a brain without a model does not start."""
+    from sanctum_cli.commands import haus_cmd
+
+    state = haus_cmd.load_rust_state()
+    skipped = state.get(which) and not haus_cmd.has_local_model(state, which)
+    if not (skipped and haus_cmd.has_daily_upkeep()):
+        return None
+    return ProbeResult(
+        True,
+        not_applicable=True,
+        reason="there is no model on this Mac yet, and `sanctum haus install` downloads it",
+    )
+
+
+def _rests(*labels: str) -> ProbeResult | None:
+    """n/a when the user stopped one of these services, or when it makes room for a model."""
+    from sanctum_cli.commands import haus_cmd
+
+    resting = haus_cmd.services_away()[1] if haus_cmd.has_daily_upkeep() else []
+    if not (found := [label for label in labels if label in resting]):
+        return None
+    why = haus_cmd.why_they_rest(found).rstrip(".")
+    return ProbeResult(True, not_applicable=True, reason=f"{why[0].lower()}{why[1:]}")
+
+
 def probe_yoda_cathedral() -> ProbeResult:
     """The local brain on :1337 answers 1 real, tiny question, asked through the proxy.
 
     An open port is not enough: it is also open when the model cannot answer.
     """
+    if rest := _rests(upkeep.BRAIN, upkeep.PROXY):
+        return rest
     if not _tcp_reachable("127.0.0.1", 1337, 1.5):
-        return ProbeResult(False, "no response on :1337")
+        slow = " and then it loads its model, which can take some minutes"
+        return _no_model_yet("model_dir") or ProbeResult(
+            False, f"no response on :1337{_start_it(slow)}"
+        )
     try:
         answer = brain.wait_for_answer(timeout_s=brain.SELF_TEST_TIMEOUT_S)
     except brain.BrainError as exc:
@@ -285,30 +327,41 @@ def probe_yoda_cathedral() -> ProbeResult:
 
 
 def _is_user_rust_hub() -> bool:
-    """True when provisioned via ``sanctum haus install`` (user-domain LaunchAgents)."""
-    return (Path.home() / ".sanctum/state/rust-suite.json").is_file()
+    """True when provisioned via ``sanctum haus install`` (user-domain LaunchAgents).
+
+    True after ``sanctum uninstall`` too. The settings that stay still say ``role: hub``, and
+    what the suite does not need does not become a fault then.
+    """
+    from sanctum_cli.commands import haus_cmd
+
+    state = Path.home() / ".sanctum/state/rust-suite.json"
+    return state.is_file() or haus_cmd.has_daily_upkeep()
 
 
 def probe_coder_cathedral() -> ProbeResult:
     """Coder cathedral listens on :3301 (n/a on <60 GB single-cathedral Rust hubs)."""
+    from sanctum_cli.commands import haus_cmd
+
     ok = _tcp_reachable("127.0.0.1", 3301, 1.5)
     if ok:
         return ProbeResult(True, "port reachable")
-    if _is_user_rust_hub() and not (
-        Path.home() / "Library/LaunchAgents/haus.sanctum.mlx-coder.plist"
-    ).is_file():
+    if not haus_cmd.uses_a_coder():
         return ProbeResult(
             True,
             not_applicable=True,
             reason="single-cathedral tier (<60 GB RAM): coder runs on primary :1337",
         )
-    return ProbeResult(False, "no response on :3301")
+    return (
+        _no_model_yet("coder_model_dir")
+        or _rests("haus.sanctum.mlx-coder")
+        or ProbeResult(False, f"no response on :3301{_start_it()}")
+    )
 
 
 def probe_proxyd() -> ProbeResult:
     """proxyd router on the resolved endpoint (TLS by default). Any HTTP
-    response means alive — 401 is expected when no x-api-key header is supplied;
-    the point is reachability *and*, over https, a CA-verified handshake.
+    response means alive; the point is reachability *and*, over https, a CA-verified
+    handshake. ``/health`` stays on this Mac. ``/v1/models`` goes to Anthropic.
 
     Endpoint + trust anchor come from :mod:`sanctum_cli.proxyd` — no literal
     host/port here. ``SANCTUM_PROXYD_URL=https://127.0.0.1:4041`` exercises the
@@ -319,7 +372,9 @@ def probe_proxyd() -> ProbeResult:
     host = parsed.hostname or "127.0.0.1"
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     if not _tcp_reachable(host, port, 1.5):
-        return ProbeResult(False, f"no listener on {host}:{port}")
+        return _rests(upkeep.PROXY) or ProbeResult(
+            False, f"no listener on {host}:{port}{_start_it()}"
+        )
     # An https endpoint must pass a CA-verified TLS handshake; a plaintext one
     # uses no context. proxyd.ssl_context() is the SAME trust object the council
     # httpx client verifies through (CA-pinned by default; unverified only under
@@ -329,21 +384,22 @@ def probe_proxyd() -> ProbeResult:
         ssl_ctx = proxyd.ssl_context()
     # Get the actual HTTP status to display, but accept anything 100-599 as up.
     try:
-        req = urllib.request.Request(f"{url}/v1/models")
+        req = urllib.request.Request(f"{url}/health")
         urllib.request.urlopen(req, timeout=2.5, context=ssl_ctx)
         return ProbeResult(True, "HTTP 200 (open route)")
     except urllib.error.HTTPError as e:
-        # 401, 403, 405 etc — service is up (TLS handshake already passed).
+        # 503 for example, after errors of a seat. The service is up (TLS handshake already passed).
         return ProbeResult(True, f"HTTP {e.code} (service alive)")
     except (urllib.error.URLError, ssl.SSLError, OSError) as e:
         return ProbeResult(False, f"no HTTP response: {proxyd.describe_transport_error(e)}")
 
 
 def probe_proxy_key() -> ProbeResult:
-    """The council's proxyd wire-auth key is provisioned (env or keychain).
+    """The council's proxyd wire-auth key is provisioned (env, keychain or file).
 
-    Honest about a silent failure mode: when neither ``$SANCTUM_PROXY_KEY``
-    nor the ``sanctum-proxy-client`` keychain item is set, the council falls
+    Honest about a silent failure mode: when ``$SANCTUM_PROXY_KEY``, the
+    ``sanctum-proxy-client`` keychain item and the file of the install are all
+    missing, the council falls
     back to a non-secret identifier that works only while proxyd's auth is
     lenient — and will 401 the day it enforces. A FALLBACK row makes that
     posture visible instead of letting it bite at the worst time. Resolves no
@@ -355,21 +411,23 @@ def probe_proxy_key() -> ProbeResult:
         return ProbeResult(True, "proxy key provisioned")
     return ProbeResult(
         False,
-        "proxy key: FALLBACK (not provisioned) — set $SANCTUM_PROXY_KEY or the "
-        "'sanctum-proxy-client' keychain item; council will 401 once proxyd enforces auth",
+        "proxy key: FALLBACK (not provisioned) — run `sanctum haus install`, or set "
+        "$SANCTUM_PROXY_KEY; council will 401 once proxyd enforces auth",
     )
 
 
 def probe_force_flow() -> ProbeResult:
     """Force Flow notice hub on :4077."""
-    ok = _tcp_reachable("127.0.0.1", 4077, 1.5)
-    return ProbeResult(ok, "listening" if ok else "down on :4077")
+    if _tcp_reachable("127.0.0.1", 4077, 1.5):
+        return ProbeResult(True, "listening")
+    return _rests("haus.sanctum.force-flow") or ProbeResult(False, f"down on :4077{_start_it()}")
 
 
 def probe_chitti_samskara() -> ProbeResult:
     """chitti cross-agent status bus on :2188."""
-    ok = _tcp_reachable("127.0.0.1", 2188, 1.5)
-    return ProbeResult(ok, "listening" if ok else "down on :2188")
+    if _tcp_reachable("127.0.0.1", 2188, 1.5):
+        return ProbeResult(True, "listening")
+    return _rests("haus.sanctum.chitti") or ProbeResult(False, f"down on :2188{_start_it()}")
 
 
 def probe_tcc_grants() -> ProbeResult:
@@ -437,6 +495,8 @@ def _control_plane_ipc_token() -> str | None:
 
 def probe_r2d2_heartbeat() -> ProbeResult:
     """R2D2 supervisor reports a recent cycle to chitti."""
+    if rest := _rests("haus.sanctum.r2d2", "haus.sanctum.chitti"):
+        return rest
     try:
         headers: dict[str, str] = {}
         token = _control_plane_ipc_token()
@@ -450,14 +510,14 @@ def probe_r2d2_heartbeat() -> ProbeResult:
             data = json.loads(resp.read())
         actions = data.get("actions", [])
         if not actions:
-            return ProbeResult(False, "no chitti heartbeat for r2d2")
+            return ProbeResult(False, f"no chitti heartbeat for r2d2{_start_it()}")
         a = actions[0]
         return ProbeResult(
             True,
             f"attempts={a.get('attempts')}, success_rate={a.get('success_rate')}",
         )
     except Exception as e:
-        return ProbeResult(False, f"chitti unreachable: {e}")
+        return ProbeResult(False, f"chitti unreachable: {e}{_start_it()}")
 
 
 def probe_audit_log_bounded() -> ProbeResult:
@@ -472,8 +532,15 @@ def probe_audit_log_bounded() -> ProbeResult:
     return ProbeResult(True, f"{size // 1024 // 1024} MB / 50 MB cap")
 
 
+def _nothing_set_up_yet() -> bool:
+    """Only the command line is here. A haus writes its settings when it is installed."""
+    return not config.instance_path().exists() and not _haus_tier_installed()
+
+
 def probe_config_valid() -> ProbeResult:
     """sanctum-cli's instance.yaml parses + matches the cli schema."""
+    if _nothing_set_up_yet():
+        return ProbeResult(True, not_applicable=True, reason="no settings yet: sanctum onboard")
     try:
         config.load()
         return ProbeResult(True, "instance.yaml validates")
@@ -484,8 +551,9 @@ def probe_config_valid() -> ProbeResult:
 def probe_backup_recent() -> ProbeResult:
     """The newest backup is there, and it is not old.
 
-    A haus with its own daily backup job leaves a mark in ``backup-canary.status``. No other Mac
-    has that file, so there the backup store itself answers, as in ``sanctum status``.
+    A haus with its own daily backup job leaves a mark in ``backup-canary.status``. On other Macs
+    the job of ``sanctum backup schedule`` knows, and without that job the backup store itself
+    answers, as in ``sanctum status``.
     """
     state_file = Path.home() / ".sanctum/state/backup-canary.status"
     if state_file.is_file():
@@ -495,10 +563,13 @@ def probe_backup_recent() -> ProbeResult:
             return ProbeResult(False, f"last backup {age_h:.0f}h ago — daily cron may be down")
         return ProbeResult(True, f"last backup {age_h:.1f}h ago")
 
-    from sanctum_cli.commands import status
+    from sanctum_cli.commands import backup_schedule, status
+
+    if (daily := backup_schedule.health()) is not None:
+        return ProbeResult(*daily)
 
     try:
-        backups = status.collect_backups(config.load())
+        backups = [] if _nothing_set_up_yet() else status.collect_backups(config.load())
     except Exception as e:
         return ProbeResult(False, f"the backup settings cannot be read: {e}"[:160])
     if not backups:
@@ -786,6 +857,27 @@ def probe_vault_armor() -> ProbeResult:
     return ProbeResult(False, f"{name} ({volume}) not found by diskutil")
 
 
+def probe_background_services() -> ProbeResult:
+    """launchd has every installed service. The other probes ask only some of them."""
+    from sanctum_cli.commands import haus_cmd
+
+    if not haus_cmd.has_daily_upkeep():
+        why = "other tools look after the services of this Mac"
+        return ProbeResult(True, not_applicable=True, reason=why)
+    services = haus_cmd.services_in_launchd()
+    if not any(services.values()):
+        return ProbeResult(False, f"nothing runs{_start_it()}")
+    lost, resting = haus_cmd.services_away()
+    if lost:
+        return ProbeResult(False, f"{', '.join(lost)}{_start_it()}")
+    if gone := haus_cmd.services_without_a_file():
+        return ProbeResult(False, haus_cmd.file_is_gone(gone))
+    if resting:
+        why = haus_cmd.why_they_rest(resting)
+        return ProbeResult(True, f"{why[0].lower()}{why[1:]} macOS has the others")
+    return ProbeResult(True, f"macOS has all {len(services)} of them")
+
+
 def probe_service_user_wave1() -> ProbeResult:
     """Wave-1 control plane runs as the dedicated ``sanctum`` service user.
 
@@ -793,11 +885,12 @@ def probe_service_user_wave1() -> ProbeResult:
     """
     from sanctum_cli import service_user as su
 
-    if _is_user_rust_hub() and not Path("/Library/LaunchDaemons/haus.sanctum.proxyd.plist").is_file():
+    installed = any((su.DAEMON_DIR / f"{label}.plist").is_file() for label in su.WAVE1_LABELS)
+    if _is_user_rust_hub() and not installed:
         return ProbeResult(
             True,
             not_applicable=True,
-            reason="user LaunchAgents active (optional root hardening: sanctum service-user install)",
+            reason="not set up, and a normal install does not need it",
         )
 
     report = su.check_wave1()
@@ -829,6 +922,7 @@ PROBES: list[Probe] = [
     Probe("proxyd routing (:4040)", _haus_only("proxyd", probe_proxyd)),
     Probe("proxy key provisioned", _haus_only("proxy-key", probe_proxy_key)),
     Probe("Force Flow (:4077)", _haus_only("force-flow", probe_force_flow)),
+    Probe("background services", _haus_only("services", probe_background_services)),
     Probe("service user wave-1", _haus_only("service-user", probe_service_user_wave1)),
     Probe("chitti samskara (:2188)", _haus_only("chitti", probe_chitti_samskara)),
     Probe("TCC grants", _haus_only("tcc", probe_tcc_grants)),
@@ -1006,7 +1100,7 @@ def self_test_command(
                 mark,
                 Text(f"  {trailing}", style="dim"),
             )
-            console.print(line)
+            console.print(line, soft_wrap=True)  # it can hold a command for copy and paste
 
     total_ms = (time.time() - start) * 1000
     na = sum(1 for _, r, _ in results if r.not_applicable)

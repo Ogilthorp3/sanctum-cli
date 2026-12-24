@@ -118,3 +118,35 @@ def test_pairing_rejects_non_http_and_userinfo_and_disables_redirects(
     r_ok = screen_time.validate_firewalla_pairing("http://127.0.0.1:1984/", "tok")
     assert r_ok.ok is True
     assert seen_kwargs == [{"headers": {"Authorization": "Bearer tok"}, "timeout": 10.0, "follow_redirects": False}]
+
+
+# ── the wizard asks only when a bridge answers ─────────────────────────────────
+
+
+def _asked(monkeypatch: pytest.MonkeyPatch, *, answers: bool) -> tuple[bool, list[str], str]:
+    from sanctum_cli.commands import onboard
+
+    questions: list[str] = []
+    monkeypatch.setenv("FIREWALLA_BRIDGE_URL", "http://192.0.2.7:1984")
+    monkeypatch.setattr(onboard, "_listens", lambda url: answers and url == "http://192.0.2.7:1984")
+    monkeypatch.setattr(
+        onboard.Confirm, "ask", staticmethod(lambda text, **k: bool(questions.append(text)))
+    )
+    with onboard.console.capture() as said:
+        paired = onboard._run_firewalla_pairing(yes=False)
+    return paired, questions, " ".join(said.get().split())
+
+
+def test_wizard_does_not_ask_about_a_bridge_that_is_not_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paired, questions, said = _asked(monkeypatch, answers=False)
+    assert (paired, questions) == (False, [])
+    assert "no Firewalla bridge answers at http://192.0.2.7:1984" in said
+
+
+def test_wizard_asks_when_a_bridge_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    paired, questions, said = _asked(monkeypatch, answers=True)
+    assert paired is False
+    assert len(questions) == 1
+    assert "curfews stay inert" in said

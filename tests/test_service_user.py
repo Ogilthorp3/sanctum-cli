@@ -10,11 +10,21 @@ from typer.testing import CliRunner
 from sanctum_cli import service_user as su
 from sanctum_cli.cli import app
 from sanctum_cli.commands import service_user_cmd  # noqa: F401 — register
+from sanctum_cli.errors import ConfigError
 
 
 @pytest.fixture
 def runner() -> CliRunner:
     return CliRunner()
+
+
+@pytest.fixture
+def programs() -> None:
+    """A hub that has the programs of the 3 system services."""
+    folder = su.operator_home() / ".sanctum" / "bin"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in ("proxyd-launch", "force-flow-launch.sh", "sanctum-memory-vault"):
+        (folder / name).touch()
 
 
 def test_cli_only_not_applicable(monkeypatch, tmp_path):
@@ -31,6 +41,9 @@ def test_wave1_fail_when_user_missing(monkeypatch):
     monkeypatch.setattr(su, "_process_owner", lambda p: None)
     monkeypatch.setattr(su, "_http_status", lambda *a, **k: 0)
     monkeypatch.setattr(su, "DAEMON_DIR", Path("/nonexistent/LaunchDaemons"))
+    normal = su.check_wave1()
+    assert (normal.applicable, normal.reason) == (False, "a normal install does not need it")
+    monkeypatch.setattr(su, "missing_programs", list)
     report = su.check_wave1()
     assert report.applicable is True
     assert report.ok is False
@@ -64,18 +77,150 @@ def test_check_exits_zero_when_ok(runner, monkeypatch):
     assert result.exit_code == 0
 
 
-def test_install_dry_run(runner, monkeypatch, tmp_path):
-    monkeypatch.setattr(su, "operator_home", lambda: tmp_path)
-    monkeypatch.setattr(
-        su,
-        "_package_asset",
-        lambda name: f"<plist>@OPERATOR_HOME@/{name}</plist>",
-    )
+@pytest.mark.parametrize("dry_run", [(), ("--dry-run",)])
+def test_the_install_refuses_when_its_services_could_not_start(
+    runner, monkeypatch, tmp_path, dry_run
+):
+    """The download of `sanctum haus install` has other programs. The install stopped the proxy,
+    Force Flow and the memory vault there, and put 3 services in their place that cannot start."""
+    monkeypatch.setattr(su, "DAEMON_DIR", tmp_path / "LaunchDaemons")
+    monkeypatch.setattr(su.subprocess, "call", lambda _cmd: pytest.fail("it asked for the password"))
+    result = runner.invoke(app, ["service-user", "install", *dry_run])
+    said = " ".join(result.output.split())
+    assert result.exit_code == 5
+    assert "not on this Mac: proxyd-launch, force-flow-launch.sh, sanctum-memory-vault" in said
+    assert "Nothing was changed" in said
+    assert "a normal install does not need the service user" in said
+    monkeypatch.setattr(su.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(su, "materialize_assets", lambda *_a: pytest.fail("it began"))
+    with pytest.raises(ConfigError):
+        su.install_wave1_as_root()
+
+
+@pytest.fixture
+def after_the_old_install(monkeypatch, tmp_path):
+    """A normal Mac where somebody did what the doctor of 1.0.22 said."""
+    daemons = tmp_path / "LaunchDaemons"
+    daemons.mkdir()
+    for label in su.WAVE1_LABELS:
+        (daemons / f"{label}.plist").touch()
+    monkeypatch.setattr(su, "DAEMON_DIR", daemons)
+    monkeypatch.setattr(su, "haus_tier_present", lambda: True)
+    files = " ".join(str(daemons / f"{label}.plist") for label in su.WAVE1_LABELS)
+    return f"`sudo rm {files}`, then `sanctum haus install`"
+
+
+@pytest.mark.parametrize(
+    "command", [("check",), ("status",), ("install",), ("install", "--dry-run")]
+)
+def test_the_way_back_from_the_old_install_is_named(
+    runner, monkeypatch, after_the_old_install, command
+):
+    """The self-test named an install that refuses, so nothing on the screen helped."""
+    result = runner.invoke(app, ["service-user", *command])
+    assert after_the_old_install in " ".join(result.output.split())
+    assert "sudo sanctum service-user install" not in result.output
+
+
+@pytest.mark.parametrize("columns", ["80", "100", "120"])
+def test_the_checks_name_the_way_back_too(
+    runner, monkeypatch, capsys, after_the_old_install, columns
+):
+    """In 1 piece. Cut into lines, a copy of the command removed 1 file or none."""
+    from sanctum_cli.commands import doctor, self_test
+
+    monkeypatch.setenv("COLUMNS", columns)
+    probe = self_test.probe_service_user_wave1()
+    assert not probe.passed
+    assert probe.detail.endswith(f"Remove them: {after_the_old_install}")
+    monkeypatch.setattr(doctor, "haus_tier_present", lambda: True)
+    doctor._print_service_user_wave1()
+    said = capsys.readouterr().out
+    assert after_the_old_install in said
+    assert "service-user install" not in said
+    checks = [self_test.Probe("service user", self_test.probe_service_user_wave1)]
+    monkeypatch.setattr(self_test, "PROBES", checks)
+    assert after_the_old_install in runner.invoke(app, ["self-test"]).output
+
+
+@pytest.mark.parametrize("label", su.WAVE1_LABELS)
+def test_1_of_the_3_services_is_enough_for_the_self_test(monkeypatch, after_the_old_install, label):
+    """After the first line of a cut command the self-test said that all is well."""
+    from sanctum_cli.commands import haus_cmd, self_test
+
+    monkeypatch.setattr(self_test, "_is_user_rust_hub", lambda: True)
+    monkeypatch.setattr(haus_cmd, "is_rust_suite_installed", lambda: True)
+    left = su.DAEMON_DIR / f"{label}.plist"
+    for file in su.DAEMON_DIR.iterdir():
+        if file != left:
+            file.unlink()
+    probe = self_test.probe_service_user_wave1()
+    assert not probe.passed
+    assert f"`sudo rm {left}`" in probe.detail
+    left.unlink()
+    assert self_test.probe_service_user_wave1().not_applicable
+
+
+@pytest.mark.usefixtures("programs", "after_the_old_install")
+def test_services_that_can_start_stay():
+    assert su.way_back() == ""
+
+
+@pytest.mark.parametrize("has_the_programs", [True, False])
+def test_only_a_mac_with_the_programs_hears_how_to_declare_a_hub(
+    request, capsys, monkeypatch, tmp_path, has_the_programs
+):
+    from sanctum_cli.commands import onboard
+
+    monkeypatch.setattr(su, "DAEMON_DIR", tmp_path)  # the Mac of the maintainer is a hub
+    if has_the_programs:
+        request.getfixturevalue("programs")
+    assert onboard._run_service_user_install(yes=False) is False
+    assert ("declare it first" in capsys.readouterr().out) is has_the_programs
+
+
+def test_an_operator_hub_keeps_its_services(monkeypatch, after_the_old_install):
+    """There they belong to the system, also in the minute without 1 of their programs."""
+    from sanctum_cli.commands import haus_cmd
+
+    assert su.way_back() == after_the_old_install
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
+    assert su.way_back() == ""
+
+
+def test_an_operator_hub_hears_of_a_missing_program(monkeypatch, after_the_old_install, programs):
+    """The check said "a normal install does not need it", and that was its only sign."""
+    from sanctum_cli.commands import haus_cmd
+
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
+    for name, value in (("_plist_username", "sanctum"), ("_process_owner", "sanctum")):
+        monkeypatch.setattr(su, name, lambda _of, value=value: value)
+    monkeypatch.setattr(su, "service_user_exists", lambda *_a: True)
+    monkeypatch.setattr(su, "_http_status", lambda *_a, **_k: 200)
+    assert su.check_wave1().ok
+    (su.operator_home() / ".sanctum" / "bin" / "sanctum-memory-vault").unlink()
+    report = su.check_wave1()
+    assert report.applicable
+    [fault] = [item for item in report.items if not item.ok]
+    assert (fault.name, fault.detail) == ("programs", "not on this Mac: sanctum-memory-vault")
+
+
+def test_the_setup_does_not_offer_it_then(monkeypatch, capsys):
+    from sanctum_cli.commands import onboard
+
+    failing = su.Wave1Report(applicable=True, items=[su.CheckItem("sanctum user exists", False)])
+    monkeypatch.setattr(su, "check_wave1", lambda **_k: failing)
+    monkeypatch.setattr(onboard.typer, "confirm", lambda *_a, **_k: pytest.fail("it asked"))
+    assert onboard._run_service_user_install(yes=False) is False
+    assert "a normal install does not need it" in capsys.readouterr().out
+
+
+def test_install_dry_run(runner, monkeypatch, tmp_path, programs):
     result = runner.invoke(app, ["service-user", "install", "--dry-run"])
     assert result.exit_code == 0
     assert "dry-run" in result.output
-    assert not (tmp_path / ".sanctum/launchdaemons").exists()
-    assert not (tmp_path / ".sanctum/scripts/service-user/README.md").exists()
+    assert not (su.operator_home() / ".sanctum/launchdaemons").exists()
+    assert not (su.operator_home() / ".sanctum/scripts/service-user/README.md").exists()
 
 
 def test_materialize_expands_operator_home(tmp_path, monkeypatch):
@@ -107,7 +252,7 @@ def test_memory_vault_template_listens_on_loopback_only():
     assert pl["EnvironmentVariables"]["MEMORY_VAULT_HOST"] == "127.0.0.1"
 
 
-def test_run_install_uses_sudo_without_dash_e_and_python_dash_i(monkeypatch):
+def test_run_install_uses_sudo_without_dash_e_and_python_dash_i(monkeypatch, programs):
     import sys
 
     seen: list[list[str]] = []

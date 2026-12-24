@@ -3,7 +3,8 @@ encrypted bundle.
 
 Council-doctrine for the trust gate (uninstall + reinstall): operator can
 walk away cleanly because they have a portable, encrypted bundle of their
-credentials. Reinstall is a single ``sanctum keys restore <path>``.
+credentials. Reinstall is a single ``sanctum keys restore <path>``. The bundle
+also names the backup store, so that a new Mac opens the backups of a lost one.
 
 The bundle (v2):
   - is assembled strictly in-memory as a tar.gz (zero plaintext files on disk)
@@ -29,19 +30,23 @@ import sys
 import tarfile
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 
 import typer
+import yaml
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from pydantic import ValidationError
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
+from rich.text import Text
 
-from sanctum_cli import keychain
-from sanctum_cli.errors import LocalError
+from sanctum_cli import config, keychain
+from sanctum_cli.errors import ConfigError, LocalError
 
 console = Console()
 
@@ -78,6 +83,9 @@ KEYCHAIN_SERVICES = [
     ("sanctum-backup-key", "sanctum-backup"),  # restic passphrase — decrypts the backups
 ]
 BACKUP_KEY = "sanctum-backup-key"
+_STORE_KEYS = ("r2-", "b2-", BACKUP_KEY)  # they open the backup store; the others are for the AI
+_PASSWORD_IN_ADDRESS = re.compile(r"://[^/@]*:[^/@]*@")
+_ON_GOOGLE_DRIVE = "rclone:"
 
 
 def _read_keychain(service: str, account: str = "sanctum") -> str | None:
@@ -85,6 +93,64 @@ def _read_keychain(service: str, account: str = "sanctum") -> str | None:
         return keychain.read(account=account, service=service)
     except LocalError:
         return None
+
+
+def _addresses(store: config.CloudBackup | None) -> list[str]:
+    slots = (store.primary, store.secondary) if store else ()
+    return [slot.repo for slot in slots if slot]
+
+
+def _stop(exc: ConfigError) -> NoReturn:
+    """Nobody can read or change the settings: say why, and what to do."""
+    console.print(Text.assemble(("error:", "bold red"), f" {exc.message}"), soft_wrap=True)
+    if exc.fix:
+        console.print(Text.assemble(("fix:", "dim"), f" {exc.fix}"), soft_wrap=True)
+    raise typer.Exit(code=int(exc.exit_code)) from exc
+
+
+def _store_of_this_mac() -> config.CloudBackup | None:
+    """The backup store in the settings. A new Mac has none, and no settings at all."""
+    if not config.instance_path().exists():
+        return None
+    try:
+        store = config.load().cli.cloud_backup
+    except ConfigError as exc:
+        _stop(exc)
+    return store if _addresses(store) else None
+
+
+def _store_for_the_file() -> dict[str, Any]:
+    """The address of the store. On a new Mac the keys alone open nothing.
+
+    An address with a password in it stays out: the file gets no secret besides the keys."""
+    store = _store_of_this_mac()
+    settings = store.model_dump(exclude_none=True) if store else {}
+    return {k: v for k, v in settings.items() if not _PASSWORD_IN_ADDRESS.search(v.get("repo", ""))}
+
+
+def _store_in_the_file(manifest: dict[str, Any]) -> config.CloudBackup | None:
+    """The store that the key file names. A file from an older version names none."""
+    try:
+        store = config.CloudBackup.model_validate(manifest.get("cloud_backup"))
+    except ValidationError:
+        return None
+    return store if _addresses(store) else None
+
+
+def _give_this_mac(store: config.CloudBackup) -> None:
+    """Write the store into the settings. What is there already stays.
+
+    A store on Google Drive needs a login that is not in the file, so its setup writes it."""
+    path = config.instance_path()
+    config.ensure(path)
+    data = config.load_raw(path)
+    cli = data["cli"] = data.get("cli") or {}
+    there = cli["cloud_backup"] = cli.get("cloud_backup") or {}
+    for name, value in store.model_dump(exclude_none=True).items():
+        if not there.get(name) and not value.get("repo", "").startswith(_ON_GOOGLE_DRIVE):
+            there[name] = value
+    text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    config._replace_file(path, text.encode("utf-8"), backup=path.read_bytes())
 
 
 def _derive_key(passphrase: str, salt: bytes, iterations: int) -> bytes:
@@ -289,11 +355,13 @@ def keys_backup_command(
     if out.exists() or out.is_symlink():
         console.print(f"[red]refusing to overwrite[/] {out}")
         raise typer.Exit(code=1)
+    store = _store_for_the_file()
 
     console.print()
     console.print(Panel.fit(
         f"[bold]sanctum keys backup → {out}[/]\n\n"
         f"Will export up to {len(KEYCHAIN_SERVICES)} sanctum Keychain entries "
+        f"and the address of your backup store "
         f"into an AES-256-GCM-encrypted tar bundle. The bundle is portable: copy "
         f"it to another Mac, run [cyan]sanctum keys restore <path>[/], enter "
         f"the same passphrase.",
@@ -318,6 +386,7 @@ def keys_backup_command(
         "created": datetime.now(UTC).isoformat(),
         "host": os.uname().nodename,
         "services": [],
+        "cloud_backup": store,
     }
     bio = io.BytesIO()
     captured = 0
@@ -469,7 +538,10 @@ def keys_restore_command(
     ] = False,
 ) -> None:
     """Decrypt a `keys backup` bundle and write every entry back into this Mac's
-    Keychain, each under the (service, account) recorded in the manifest."""
+    Keychain, each under the (service, account) recorded in the manifest.
+
+    A Mac without a backup store gets the one that the file names. A Mac that has a store
+    keeps it, with its keys: another key would lock it for good."""
     if not path.is_file():
         console.print(f"[red]No such bundle:[/] {path}")
         raise typer.Exit(code=1)
@@ -517,7 +589,9 @@ def keys_restore_command(
         console.print("[red]Bundle MANIFEST.json has invalid structure[/] — cannot restore.")
         raise typer.Exit(code=1)
 
-    restored, failed = 0, []
+    mine = _store_of_this_mac()
+    theirs = _store_in_the_file(manifest) if is_v2 else None
+    restored, failed, kept = 0, [], []
     for entry in manifest["services"]:
         if not isinstance(entry, dict):
             console.print("[red]Bundle MANIFEST.json has invalid entry[/] — cannot restore.")
@@ -543,13 +617,64 @@ def keys_restore_command(
         except UnicodeDecodeError:
             failed.append(service)
             continue
-        if _write_keychain(service, account, value):
+        if (
+            mine
+            and service.startswith(_STORE_KEYS)
+            and _read_keychain(service, account) not in (None, value)
+        ):
+            kept.append(service)
+        elif _write_keychain(service, account, value):
             restored += 1
         else:
             failed.append(service)
+    if theirs and not mine:
+        try:
+            _give_this_mac(theirs)
+        except ConfigError as exc:
+            _stop(exc)
 
     console.print()
     body = f"[bold green]Restored {restored} key(s) into the Keychain.[/]"
     if failed:
         body += f"\n[yellow]{len(failed)} failed:[/] {', '.join(failed)}"
+    if kept:
+        body += (
+            "\n[yellow]Not changed, because the backup store of this Mac needs them:[/] "
+            + ", ".join(kept)
+        )
+    body += "\n\n" + _what_next(_addresses(mine), _addresses(theirs), path)
     console.print(Panel(body, border_style="green" if not failed else "yellow", padding=(1, 2)))
+
+
+def _what_next(mine: list[str], theirs: list[str], file: Path) -> str:
+    """How the files come back. They come first: after the next backup `latest` is a new one."""
+    if not mine and not theirs:
+        return (
+            "This file does not name a backup store. [cyan]sanctum onboard[/] looks for one in your "
+            "cloud account, and sets up the rest."
+        )
+    if mine and theirs and not set(mine) & set(theirs):
+        return (
+            "This Mac has its own backup store, and Sanctum did not change that. The file is for "
+            f"this one:\n  {escape(theirs[0])}\n\n"
+            "Do you want to use the store of the file on this Mac?\n"
+            "  1. Save the keys that this Mac has now:\n"
+            "     [cyan]sanctum keys backup ~/Desktop/keys-of-this-mac.enc[/]\n"
+            "  2. Remove the part [cyan]cloud_backup:[/] from ~/.sanctum/instance.yaml.\n"
+            f"  3. Run this again:\n     [cyan]sanctum keys restore {escape(str(file))}[/]"
+        )
+    login = ""
+    if not mine and any(address.startswith(_ON_GOOGLE_DRIVE) for address in theirs):
+        login = (
+            "Google Drive needs your login again. Do this first:\n"
+            "  [cyan]sanctum cloud setup --backend gdrive[/]\n\n"
+        )
+    return (
+        f"{login}Do you need your old files? Get them before you go on:\n"
+        "  [cyan]sanctum backup snapshots[/]\n"
+        "  [cyan]sanctum backup restore latest ~/Restored[/]\n"
+        "The first command shows your backups. The second brings back the files of the newest "
+        "one, into the folder Restored.\n\n"
+        "Then set up the rest:\n"
+        "  [cyan]sanctum onboard[/]"
+    )

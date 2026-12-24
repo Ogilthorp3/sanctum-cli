@@ -170,7 +170,7 @@ def test_persist_writes_secondary_slot(tmp_path: Path) -> None:
     target.write_text(
         "instance:\n  name: T\n  slug: t\n"
         "cli:\n  cloud_backup:\n    primary:\n      kind: restic\n"
-        "      repo: /Volumes/T9/sanctum-restic\n"
+        "      repo: /Volumes/MyDisk/sanctum-restic\n"
         "      keychain: { service: sanctum-backup-key, account: sanctum-backup }\n",
         encoding="utf-8",
     )
@@ -186,7 +186,7 @@ def test_persist_writes_secondary_slot(tmp_path: Path) -> None:
 
     parsed = _yaml.safe_load(target.read_text())
     # primary preserved, secondary added
-    assert parsed["cli"]["cloud_backup"]["primary"]["repo"] == "/Volumes/T9/sanctum-restic"
+    assert parsed["cli"]["cloud_backup"]["primary"]["repo"] == "/Volumes/MyDisk/sanctum-restic"
     assert parsed["cli"]["cloud_backup"]["secondary"]["repo"] == repo
 
 
@@ -249,6 +249,9 @@ def test_full_wizard_happy_path(
     assert result.exit_code == 0, result.stdout + (result.stderr or "")
     assert "done" in result.stdout.lower() or "cloud_backup" in result.stdout.lower()
     assert "r2.cloudflarestorage.com" in result.stdout
+    said = " ".join(result.stdout.split())
+    assert "Cloudflare first shows a checkout, also for the free 10 GB" in said
+    assert "it can ask for a payment card" in said
 
 
 def test_wizard_reports_a_file_that_broke_before_the_persist_step(

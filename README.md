@@ -11,7 +11,7 @@ Homebrew tap. A person who isn't the author can go from a fresh Mac to encrypted
 verified cloud backups in minutes with a single command. Try it and tell us what
 broke or what you missed: [open an issue](https://github.com/sanctum-haus/sanctum-cli/issues).
 
-The beta-safe command set runs on any Mac:
+These commands are in the beta:
 
 | Command | What it does | State |
 |---|---|---|
@@ -20,41 +20,44 @@ The beta-safe command set runs on any Mac:
 | `sanctum onboard` | recipe → cloud wizard → first backup → restore canary | ✅ |
 | `sanctum doctor` / `--ship` | Health probes + six-gate module ship bar | ✅ |
 | `sanctum self-test` | Honest, tier-aware health check | ✅ |
-| `sanctum backup` | Recipes (`family` / `operator` / `code`) over R2 / B2 / Google Drive | ✅ |
+| `sanctum backup` | Recipes (`family` / `operator` / `code`) over R2 / B2 / Google Drive, by hand or every day | ✅ |
 | `sanctum cloud setup` | Guided cloud-backend wizard | ✅ |
 | `sanctum net check / optimize / speedtest` | NAT/DMZ topology wizard + bandwidth probe | ✅ |
 | `sanctum config validate` | Schema-check `instance.yaml` with a precise pointer | ✅ |
 | `sanctum keychain` / `keys backup` | Inspect/rotate + export Keychain-only credentials | ✅ |
 | `sanctum module` / `logs` / `update` | Module manifests, log tail, unified one-command update (CLI + Dragon + Yoda/Signal) | ✅ |
-| `sanctum chat` | Ask the local brain a question. Needs `sanctum haus install` | ✅ |
+| `sanctum chat` | Ask a model a question: the local brain (`sanctum haus install`), or Claude or Gemini with your own API key (`sanctum onboard`) | ✅ |
 | `sanctum dragon install / chat / update` | Install, talk to, and update the local Apple Silicon Dragon (`dragon-3` on `Arete-27B` for 32 GB+, 9B tier on 16 GB). `sanctum haus start` starts it | ✅ |
 | `sanctum yoda setup / status / chat / update` | Guided Yoda on Signal (`signal-cli` + OpenClaw + `@openclaw/signal` + Dragon) | ✅ |
 | `sanctum haus install / start / status / seats` | For Apple Silicon with macOS 27.3 or newer and 16 GB of memory or more: full 31-binary Rust engine suite (`sanctum-mlx`, `proxyd`, `presidio`, `castellan`, Memory Vault) + `$0` flat-rate subscription seat proxies | ✅ |
+| `sanctum haus rollback` | Go back to the Rust suite from before the last update | ✅ |
+| `sanctum uninstall` / `--dry-run` | Remove Sanctum, and name what stays, with its size and the command that removes it | ✅ |
 | `sanctum ui` | Local zero-cloud web dashboard (`127.0.0.1:1119`): 12 Rust services, Castellan RAM gauge, `$0` seats, local Dragon/Council chat, Gold Sovereign Seal theme | ✅ |
 | `sanctum bug-report` | Secret- & PII-redacted diagnostic report copied to clipboard + pre-filled GitHub issue | ✅ |
 | `sanctum hive join / seal / leave / stats` | Opt-in zero-PII Hive counter + cryptographic Sovereign Seal (`Seed #1` & `Founding Circle #2–#10`) + local SVG crest | ✅ |
 | `sanctum hive swarm init / serve / submit / work / status / ledger / drill` | Collective Apple Silicon GPU/RAM Compute Grid: PQ `SLH-DSA+Ed25519` signed zero-RCE work packets, Byzantine 3-node quorum, DiLoCo federated LoRA aggregation, and BitTorrent-style reciprocal GPU-second credits | ✅ |
 | `sanctum hive tb5 status / bench / up / down / auto` | Thunderbolt 5 Apple Silicon Cluster Mode: pools heterogeneous Macs (e.g. 64 GB + 128 GB = 192 GB unified RAM) via `ds4` tandem (`DeepSeek-V4.1-Flash-1214`) or native Rust `sanctum-mlx` asymmetric pipeline / tensor sharding, zero-touch cable auto-dock (`sanctum hive tb5 auto on`), and safe local MLX RAM park/unpark | ✅ |
-| `sanctum bench seats / run / self-test / judge / history / status` | Canonical Real-IQ & Daily-Ops LLM benchmark norm (`sanctum-iq-bench`, 20 deterministic + blind-judged tasks, `--quick` 6-task smoke, `.sha256` sidecars, trend log) | ✅ |
+| `sanctum bench seats / run / self-test / judge / history / status` | **Needs a program that is not in the download yet.** Canonical Real-IQ & Daily-Ops LLM benchmark norm (`sanctum-iq-bench`, 20 deterministic + blind-judged tasks, `--quick` 6-task smoke, `.sha256` sidecars, trend log) | ✅ |
 | `sanctum pact templates / create / list / verify / fire / pause / revoke / kill / arm` | Lean 4 gated Ulysses Pacts CLI with reversible adapters (Firewalla Bridge MAC Slow Lane with self-MAC guard, Home Assistant Green discovery) | ✅ |
 | `sanctum safari open / status / ...` | Hive-aware multi-Mac Best-Screen Safari co-working over zsh-safe remote SSH | ✅ |
 | `sanctum crypto audit` | Live 4-scenario post-quantum & crypto-apocalypse audit (zero-RSA PKI, `X25519MLKEM768` TLS 1.3, hybrid vs classical tailnet handshake per peer, PQ SSH, FIPS 204/205 `ML-DSA` + `SLH-DSA`, S4 PSK & at-rest checks) | ✅ |
 | `sanctum linkedin export` | Zero-dependency 1st-degree LinkedIn connections -> styled `.xlsx` workbook (interactive local browser CDP or `--from-csv` `.zip`/`Connections.csv`) | ✅ |
 | `sanctum browser open / upload / status / audit / clean` | Door 1 isolated Portal Browser (`0` macOS TCC grants, `180` s idle auto-close, `*.ts.net` block, fail-closed public CSR `upload`, `0600` JSONL audit) | ✅ |
-| `sanctum hands status / arm / disarm / kill / audit / safari-off` | Door 2 Touch ID Accessibility broker client (`--host` exact-origin Safari lock, `safari-off` and `kill` 2am switches, `0600` JSONL audit) | ✅ |
+| `sanctum hands status / arm / disarm / kill / audit / safari-off` | **Needs a program that is not in the download yet.** Door 2 Touch ID Accessibility broker client (`--host` exact-origin Safari lock, `safari-off` and `kill` 2am switches, `0600` JSONL audit) | ✅ |
 | `sanctum apple doctor / devices / profiles / asc / apns / certs / screen-time` | Apple Developer, App Store Connect API, APNs JWT check, zero-picker `certs renew` (`Apple Development` + `Developer ID Application`), and `SanctumScreen` setup | ✅ |
-| `sanctum gtm lint / pulse / audit / campaign / stunt / welcome / brief / publish` | Go-To-Market Atelier: zero-dash/zero-slop copy linter, live Hive & Lean 4 telemetry verifier, docs funnel audit, 22s constitutional sabotage demo, X OAuth `publish`, and Founding Circle Boarding Passes | ✅ |
+| `sanctum gtm lint / pulse / audit / campaign / stunt / welcome / brief / publish` | **All but `lint` need a program that is not in the download yet.** Go-To-Market Atelier: zero-dash/zero-slop copy linter, live Hive & Lean 4 telemetry verifier, docs funnel audit, 22s constitutional sabotage demo, X OAuth `publish`, and Founding Circle Boarding Passes | ✅ |
 | Sigstore release signing | Keyless OIDC cosign bundles + SLSA build provenance (`release.yml`) | ✅ |
 
 Some commands need a **full Sanctum haus** (the Mini + Firewalla + council) and
-are not part of the beta: `brainstorm`, `council`, `code`, `bridge`,
+are not part of the beta: `brainstorm`, `council`, `bridge`,
 `proxy`, `agent`, `screen-time`, `devices`, `schedule`, `endocrine`. Running one
 without the haus prints a short banner and exits cleanly; it never half-runs. See
-[sanctum.run](https://sanctum.run) for the full setup. `sanctum chat` shows the same
-banner until `sanctum haus install` is done.
+[sanctum.run](https://sanctum.run) for the full setup. `sanctum code` asks Claude, so it
+needs your own API key.
 
 A satellite (`instance.role: satellite`) is not the hub: there `brainstorm`,
-`council`, `chat`, `code`, `endocrine` and `bridge` print the same banner, and a bare
+`council`, `endocrine` and `bridge` print the same banner, `chat` and `code` do so without
+an API key of your own, and a bare
 `sanctum` does not open the council chamber, even though the satellite has an
 mTLS CA of its own. On a satellite that can reach the hub's council and bridge,
 set `SANCTUM_HAUS_ON_SATELLITE=1` to use them.
@@ -89,12 +92,22 @@ Day to day:
 
 ```bash
 sanctum status                       # one-line health: backup age, disk, providers
-sanctum backup run --recipe family   # run a backup (they do not run by themselves yet)
+sanctum backup run --recipe family   # run a backup now
+sanctum backup schedule --on         # back up every day, and check the store every week
 sanctum keys backup ~/Desktop/k.enc  # copy the backup key, then keep the file elsewhere
 sanctum self-test                    # honest, tier-aware health check
 sanctum doctor --ship backup         # score a module against the six ship-bar gates
 sanctum link status                  # Wi-Fi link health + IDENTITY verdict (is this node quarantined?)
 sanctum link optimize                # audit Wi-Fi identity; --apply pins a stable MAC (servers), --verify confirms
+```
+
+You lost your Mac? On the new one, with the copy of the key:
+
+```bash
+sanctum keys restore k.enc                    # the key and the address of your backups
+sanctum backup snapshots                      # what is there, and from which Mac
+sanctum backup restore latest ~/Restored      # get the files back
+sanctum onboard                               # then set up the daily backup again
 ```
 
 ### Link Identity Guard — stay on Wi-Fi, unquarantined
@@ -176,7 +189,7 @@ cli:
   cloud_backup:
     primary:
       kind: restic
-      repo: /Volumes/T9/sanctum-restic
+      repo: /Volumes/MyDisk/sanctum-restic
       keychain:
         service: sanctum-backup-key
         account: sanctum-backup

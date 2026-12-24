@@ -17,21 +17,21 @@ import os
 import plistlib
 import re
 import shutil
-import ssl
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
-import httpx
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.commands import haus_cmd
+from sanctum_cli.errors import plain_text
 
 console = Console()
 app = typer.Typer(
@@ -599,7 +599,7 @@ def yoda_chat(
     message: Annotated[list[str], typer.Argument(help="Message to send to Yoda.")],
     voice: Annotated[bool, typer.Option("--voice", help="Speak the reply aloud with macOS say.")] = False,
 ) -> None:
-    text_in = " ".join(message).strip()
+    text_in = plain_text(" ".join(message).strip())
     if not text_in:
         console.print("[red]Message cannot be empty.[/]")
         raise typer.Exit(code=1)
@@ -607,16 +607,8 @@ def yoda_chat(
     ws_soul = Path.home() / f".openclaw-{YODA_PROFILE}" / "workspace-yoda" / "SOUL.md"
     soul = ws_soul.read_text(encoding="utf-8") if ws_soul.is_file() else YODA_SOUL_MD
 
-    ca_cert = Path.home() / ".sanctum" / "certs" / "ca.crt"
-    if haus_cmd.proxyd_health() and ca_cert.is_file():
-        url = "https://127.0.0.1:4040/v1/chat/completions"
-        model_id = "council-mlx"
-        verify: ssl.SSLContext | bool = ssl.create_default_context(cafile=str(ca_cert))
-    elif dragon_cmd._dragon_health() is not None:
-        url = f"http://127.0.0.1:{dragon_cmd.DEFAULT_DRAGON_PORT}/v1/chat/completions"
-        model_id = "sanctum-dragon"
-        verify = True
-    else:
+    model = dragon_cmd.local_model()
+    if model is None:
         console.print(
             "[yellow]No local Sanctum engine running.[/] "
             "Start with `sanctum haus start` (or `sanctum dragon start`)."
@@ -624,25 +616,12 @@ def yoda_chat(
         raise typer.Exit(code=1)
 
     try:
-        with httpx.Client(timeout=300.0, verify=verify) as client:
-            r = client.post(
-                url,
-                headers={"Authorization": "Bearer sanctum-local"},
-                json={
-                    "model": model_id,
-                    "messages": [
-                        {"role": "system", "content": soul},
-                        {"role": "user", "content": text_in},
-                    ],
-                },
-            )
-            r.raise_for_status()
-            reply = str(r.json()["choices"][0]["message"]["content"]).strip()
+        reply = dragon_cmd.whole_answer(model[0], soul, text_in)
     except Exception as exc:
-        console.print(f"[red]Yoda request failed:[/] {exc}")
+        console.print(f"[red]Yoda did not answer:[/] {escape(dragon_cmd.why_not(model[0], exc))}")
         raise typer.Exit(code=1) from exc
 
-    console.print(reply)
+    console.print(reply, markup=False)
     if voice and shutil.which("say"):
         subprocess.run(["say", "-r", "140", reply[:500]], check=False)
 

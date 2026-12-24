@@ -105,6 +105,29 @@ def test_a_full_disk_stops_the_install(mac: Any) -> None:
     assert _install("--skip-model")[0]
 
 
+@pytest.mark.parametrize(
+    ("error", "helps"),
+    [
+        (httpx.ConnectError("[Errno 61] Connection refused"), True),
+        (httpx.ReadTimeout("timed out"), True),
+        (ValueError("SHA-256 mismatch"), False),
+    ],
+)
+def test_a_download_without_a_connection_names_the_next_step(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, error: Exception, helps: bool
+) -> None:
+    """It said "Connection refused", and nothing else."""
+    mac()
+
+    def download(*_a: Any, **_k: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(haus_cmd, "download_and_install_rust_suite", download)
+    text = _install()[1]
+    assert str(error) in text
+    assert ("Check your internet connection, then run sanctum haus install again." in text) is helps
+
+
 def test_what_is_already_there_does_not_need_room_again(mac: Any) -> None:
     mac(ram_gb=32, free_gb=14)
     assert not _install()[0]
@@ -119,6 +142,19 @@ def test_the_variable_skips_the_check(mac: Any, monkeypatch: pytest.MonkeyPatch)
     mac(macos="15.0", ram_gb=8, free_gb=1)
     monkeypatch.setenv(SKIP, "1")
     assert _install()[0]
+
+
+def test_without_a_model_the_memory_does_not_matter(mac: Any) -> None:
+    mac(ram_gb=8)
+    assert not _install()[0]
+    assert _install("--skip-model")[0]
+    haus_cmd.save_rust_state({"release_tag": "rust-v1.0.12", "tar_sha256": "old"})
+    ok, said = haus_cmd.update_rust_suite_if_needed(dry_run=True, transport=_feed("rust-v99.0.0"))
+    assert ok, said
+    _with_a_model(release_tag="rust-v1.0.12", tar_sha256="old")
+    ok, said = haus_cmd.update_rust_suite_if_needed(dry_run=True, transport=_feed("rust-v99.0.0"))
+    assert not ok
+    assert "needs 16 GB of memory, and this Mac has 8 GB" in said
 
 
 def test_a_dry_run_tells_it_too(mac: Any) -> None:
@@ -158,8 +194,16 @@ def test_the_feed_can_change_the_oldest_macos(
         assert "You still have rust-v1.0.0." in message
 
 
+def _with_a_model(**state: str) -> None:
+    """The Mac has a Rust suite and the files of a model."""
+    folder = Path.home() / "models" / "mlx" / "a-model"
+    folder.mkdir(parents=True)
+    (folder / "model.safetensors").touch()
+    haus_cmd.save_rust_state({**state, "model_dir": str(folder)})
+
+
 def test_an_update_stops_before_the_download(mac: Any) -> None:
-    haus_cmd.save_rust_state({"release_tag": "rust-v1.0.0", "tar_sha256": "old"})
+    _with_a_model(release_tag="rust-v1.0.0", tar_sha256="old")
     for wrong in ({"macos": "26.0"}, {"ram_gb": 8}, {"free_gb": 1}):
         mac(**wrong)
         ok, message = haus_cmd.update_rust_suite_if_needed(transport=_feed("rust-v99.0.0"))

@@ -20,12 +20,14 @@ from typing import TYPE_CHECKING, Any, cast
 import httpx
 
 from sanctum_cli.providers.base import (
+    ENDED_EARLY,
     Capability,
     ChatOpts,
     HealthSnapshot,
     Message,
     Provider,
     Usage,
+    lines_of,
 )
 
 if TYPE_CHECKING:
@@ -34,14 +36,31 @@ if TYPE_CHECKING:
     from sanctum_cli.config import GeminiProvider as GeminiProviderConfig
 
 
-# Approximate 2.5 Pro pricing per 1M tokens (USD). Override per-config in v0.3.
-INPUT_USD_PER_M = Decimal("1.25")
-OUTPUT_USD_PER_M = Decimal("10.00")
+# Prices of Gemini 3.8 Flash per 1M tokens (USD), from January 1, 2027.
+INPUT_USD_PER_M = Decimal("1.50")
+OUTPUT_USD_PER_M = Decimal("7.50")
 DEFAULT_DIRECT_ENDPOINT = "https://generativelanguage.googleapis.com"
-DEFAULT_DIRECT_MODEL = "gemini-2.5-pro"
+#: Names of Google's own API. The first is the default, the second stood in older settings.
+DIRECT_MODELS = ("gemini-3.8-flash", "gemini-2.5-pro")
 DEFAULT_PROXY_URL = "http://127.0.0.1:6543"
 DEFAULT_PROXY_MODEL = "gemini-best-pro"
 HEALTH_TIMEOUT_S = 5.0
+# https://ai.google.dev/api/generate-content#FinishReason
+_REFUSED = frozenset({"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"})
+
+
+def _why_it_ended(answer: Any) -> str | None:
+    """``max_tokens`` or ``refusal`` when Google says so. A blocked question has no candidates."""
+    if getattr(getattr(answer, "prompt_feedback", None), "block_reason", None):
+        return "refusal"
+    for candidate in getattr(answer, "candidates", None) or []:
+        reason = getattr(candidate, "finish_reason", None)
+        name = str(getattr(reason, "name", reason))
+        if name == "MAX_TOKENS":
+            return "max_tokens"
+        if name in _REFUSED:
+            return "refusal"
+    return None
 
 
 class GeminiProvider(Provider):
@@ -79,7 +98,7 @@ class GeminiProvider(Provider):
         return cfg.proxy_url
 
     def _proxy_model(self) -> str:
-        if self._cfg.model == DEFAULT_DIRECT_MODEL:
+        if self._cfg.model in DIRECT_MODELS:
             return DEFAULT_PROXY_MODEL
         return self._cfg.model
 
@@ -143,11 +162,13 @@ class GeminiProvider(Provider):
         system, chat_msgs = self._split_system(messages)
         contents = self._to_contents(chat_msgs)
         config = self._build_config(system, opts)
+        self.stop_reason = None
 
         if opts.stream:
             for chunk in self._client.models.generate_content_stream(
                 model=self._cfg.model, contents=contents, config=cast("Any", config or None)
             ):
+                self.stop_reason = _why_it_ended(chunk) or self.stop_reason
                 text = getattr(chunk, "text", None)
                 if text:
                     yield text
@@ -156,17 +177,18 @@ class GeminiProvider(Provider):
         response = self._client.models.generate_content(
             model=self._cfg.model, contents=contents, config=cast("Any", config or None)
         )
+        self.stop_reason = _why_it_ended(response)
         text = getattr(response, "text", None)
         if text:
             yield text
 
-    @staticmethod
-    def _extract_completion_text(data: Any) -> Iterator[str]:
+    def _extract_completion_text(self, data: Any) -> Iterator[str]:
         if not isinstance(data, dict):
             return
         choices = data.get("choices") or []
         if not choices:
             return
+        self.stop_reason = ENDED_EARLY.get(choices[0].get("finish_reason"))
         msg = choices[0].get("message") or {}
         content = msg.get("content", "")
         if content:
@@ -183,6 +205,7 @@ class GeminiProvider(Provider):
             body["max_tokens"] = opts.max_tokens
         if opts.temperature is not None:
             body["temperature"] = opts.temperature
+        self.stop_reason = None
 
         if not opts.stream:
             response = self._http.post("/v1/chat/completions", json=body)
@@ -194,7 +217,7 @@ class GeminiProvider(Provider):
             response.raise_for_status()
             saw_sse = False
             non_sse_lines: list[str] = []
-            for line in response.iter_lines():
+            for line in lines_of(response):
                 stripped = line.strip()
                 if not stripped or stripped.startswith(":"):
                     continue
@@ -211,6 +234,8 @@ class GeminiProvider(Provider):
                     if not choices:
                         continue
                     first = choices[0]
+                    if ended := first.get("finish_reason"):
+                        self.stop_reason = ENDED_EARLY.get(ended)
                     delta = first.get("delta") or {}
                     text = delta.get("content")
                     if text is None:
@@ -284,11 +309,14 @@ class GeminiProvider(Provider):
             )
 
     def _health_direct(self) -> HealthSnapshot:
+        """Ask for the model that ``chat`` uses: a good key is not enough when that one is gone.
+
+        Google answers a question for the old name with the new model, so that one counts.
+        """
+        model = DIRECT_MODELS[0] if self._cfg.model in DIRECT_MODELS else self._cfg.model
         try:
             t0 = time.perf_counter_ns()
-            # Listing models is the cheapest auth probe Google exposes
-            iterator = self._client.models.list()
-            next(iter(iterator), None)
+            self._client.models.get(model=model)
             latency_ms = (time.perf_counter_ns() - t0) // 1_000_000
             return HealthSnapshot(
                 ok=True, latency_ms=int(latency_ms), quota_remaining=None, detail=None

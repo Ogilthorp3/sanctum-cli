@@ -71,8 +71,8 @@ def test_list_all_includes_overrides() -> None:
 
 
 def test_default_name_honors_config_then_falls_back_to_operator() -> None:
-    assert recipes.default_name(CliConfig()) == "operator"
-    assert recipes.default_name(CliConfig(default_recipe="family")) == "family"
+    assert recipes.default_name(CliConfig()) == "family"
+    assert recipes.default_name(CliConfig(default_recipe="code")) == "code"
 
 
 def test_expand_sources_drops_nonexistent(tmp_path: Path) -> None:

@@ -170,10 +170,10 @@ def test_children_sends_path_and_returns_listing():
     respx.post("https://bridge.test/sharepoint/children").mock(side_effect=handle)
     with httpx.Client() as http:
         c = _client_with(http)
-        res = c.children("Deals/Calder")
+        res = c.children("Deals/Example")
     assert res["truncated"] is False
     assert res["children"][0]["name"] == "Memos"
-    assert b'"path":"Deals/Calder"' in captured["body"]
+    assert b'"path":"Deals/Example"' in captured["body"]
 
 
 # --------------------------------------------------------------- download
@@ -199,10 +199,10 @@ def test_download_sends_path_and_extract_flag_default_false():
     respx.post("https://bridge.test/sharepoint/download").mock(side_effect=handle)
     with httpx.Client() as http:
         c = _client_with(http)
-        res = c.download("Deals/Calder/memo.txt")
+        res = c.download("Deals/Example/memo.txt")
     assert res["content_b64"] == "aGVsbG8="
     assert res["extracted"] is False
-    assert b'"path":"Deals/Calder/memo.txt"' in captured["body"]
+    assert b'"path":"Deals/Example/memo.txt"' in captured["body"]
     assert b'"extract_text":false' in captured["body"]
 
 
@@ -254,11 +254,11 @@ def test_rename_sends_path_and_new_name_and_returns_item():
     respx.post("https://bridge.test/sharepoint/rename").mock(side_effect=handle)
     with httpx.Client() as http:
         c = _client_with(http)
-        res = c.rename("Deals/Calder/memo.docx", "investment-memo.docx")
+        res = c.rename("Deals/Example/memo.docx", "investment-memo.docx")
     assert res["drive_item_id"] == "item-x"
     assert res["name"] == "investment-memo.docx"
     body = captured["body"]
-    assert b'"path":"Deals/Calder/memo.docx"' in body
+    assert b'"path":"Deals/Example/memo.docx"' in body
     assert b'"new_name":"investment-memo.docx"' in body
     assert captured["headers"]["x-sanctum-module"] == "sharepoint"
 
@@ -306,12 +306,12 @@ def test_search_sends_query_and_returns_results():
             json={
                 "results": [
                     {
-                        "name": "Calder",
+                        "name": "Example",
                         "drive_item_id": "F1",
                         "is_folder": True,
                         "is_file": False,
                         "size": 0,
-                        "web_url": "https://sp/Calder",
+                        "web_url": "https://sp/Example",
                         "parent_path": "Deals",
                     }
                 ],
@@ -322,11 +322,11 @@ def test_search_sends_query_and_returns_results():
     respx.post("https://bridge.test/sharepoint/search").mock(side_effect=handle)
     with httpx.Client() as http:
         c = _client_with(http)
-        res = c.search("Calder")
+        res = c.search("Example")
     assert res["truncated"] is False
-    assert res["results"][0]["name"] == "Calder"
+    assert res["results"][0]["name"] == "Example"
     body = captured["body"]
-    assert b'"query":"Calder"' in body
+    assert b'"query":"Example"' in body
     # Whole-drive search → folder_path is null on the wire.
     assert b'"folder_path":null' in body
     assert b'"top":25' in body
@@ -343,10 +343,10 @@ def test_search_scoped_with_top_sends_folder_and_top():
     respx.post("https://bridge.test/sharepoint/search").mock(side_effect=handle)
     with httpx.Client() as http:
         c = _client_with(http)
-        res = c.search("memo", folder_path="Deals/Calder", top=5)
+        res = c.search("memo", folder_path="Deals/Example", top=5)
     assert res["truncated"] is True
     body = captured["body"]
-    assert b'"folder_path":"Deals/Calder"' in body
+    assert b'"folder_path":"Deals/Example"' in body
     assert b'"top":5' in body
 
 
@@ -360,15 +360,15 @@ def test_delete_sends_path_and_returns_confirmation():
     def handle(request: httpx.Request) -> httpx.Response:
         captured["body"] = request.content
         captured["headers"] = dict(request.headers)
-        return httpx.Response(200, json={"deleted": True, "path": "Deals/Calder/old.docx"})
+        return httpx.Response(200, json={"deleted": True, "path": "Deals/Example/old.docx"})
 
     respx.post("https://bridge.test/sharepoint/delete").mock(side_effect=handle)
     with httpx.Client() as http:
         c = _client_with(http)
-        res = c.delete("Deals/Calder/old.docx")
+        res = c.delete("Deals/Example/old.docx")
     assert res["deleted"] is True
-    assert res["path"] == "Deals/Calder/old.docx"
-    assert b'"path":"Deals/Calder/old.docx"' in captured["body"]
+    assert res["path"] == "Deals/Example/old.docx"
+    assert b'"path":"Deals/Example/old.docx"' in captured["body"]
     assert captured["headers"]["x-sanctum-module"] == "sharepoint"
 
 
@@ -409,11 +409,11 @@ def test_move_sends_path_dest_and_returns_item():
     respx.post("https://bridge.test/sharepoint/move").mock(side_effect=handle)
     with httpx.Client() as http:
         c = _client_with(http)
-        res = c.move("Deals/Calder/memo.docx", "Deals/Archive")
+        res = c.move("Deals/Example/memo.docx", "Deals/Archive")
     assert res["drive_item_id"] == "src-id"
     assert res["parent_path"] == "Deals/Archive"
     body = captured["body"]
-    assert b'"path":"Deals/Calder/memo.docx"' in body
+    assert b'"path":"Deals/Example/memo.docx"' in body
     assert b'"dest_folder":"Deals/Archive"' in body
     assert b'"new_name":null' in body
 

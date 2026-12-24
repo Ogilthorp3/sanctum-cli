@@ -15,6 +15,7 @@ old ones.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -52,13 +53,24 @@ def _resolve_self_test_cmd() -> list[str]:
     return [*_program_on_disk(), "self-test"]
 
 
-def _start(cmd: list[str]) -> int:
+def _start(cmd: list[str], **settings: str) -> int:
     """Run ``cmd`` in this terminal and return its exit code."""
     try:
-        return subprocess.run(cmd, check=False).returncode
+        return subprocess.run(cmd, check=False, env={**os.environ, **settings}).returncode
     except OSError as exc:
         console.print(f"  [red]could not start {cmd[0]}:[/] {exc}")
         raise typer.Exit(code=1) from exc
+
+
+def _brew(*words: str) -> None:
+    """Run Homebrew, which speaks for itself: it can work for minutes, and only it knows an error."""
+    # Homebrew asks before it also upgrades a library. The user said yes with `sanctum update`.
+    if _start(["brew", *words], HOMEBREW_NO_ASK="1") != 0:
+        console.print(
+            f"\n[red]`brew {' '.join(words)}` failed.[/] Homebrew says above why. The version from "
+            "before is still there. Then run [cyan]sanctum update[/] again."
+        )
+        raise typer.Exit(code=1)
 
 
 def update_command(
@@ -92,30 +104,13 @@ def update_command(
     if dry_run:
         console.print("  [dim](dry-run, skipping)[/]")
     else:
-        r = subprocess.run(["brew", "update"], capture_output=True, text=True)
-        if r.returncode != 0:
-            console.print(f"  [red]failed:[/] {r.stderr.strip()[:200]}")
-            raise typer.Exit(code=1)
-        console.print("  ok")
+        _brew("update")
 
     console.print("[bold]Step 2.[/] brew upgrade sanctum-haus/sanctum/sanctum-cli")
     if dry_run:
         console.print("  [dim](dry-run, skipping)[/]")
     else:
-        r = subprocess.run(
-            ["brew", "upgrade", "sanctum-haus/sanctum/sanctum-cli"],
-            capture_output=True, text=True,
-        )
-        # `brew upgrade` exits 0 even if already up-to-date; useful messages
-        # land on stderr. Look for the "already installed" hint.
-        out = (r.stdout + r.stderr).strip()
-        if r.returncode != 0:
-            console.print(f"  [red]failed:[/] {out[-300:]}")
-            raise typer.Exit(code=1)
-        if "already installed" in out.lower():
-            console.print("  [dim]already up-to-date[/]")
-        else:
-            console.print("  upgraded")
+        _brew("upgrade", "sanctum-haus/sanctum/sanctum-cli")
 
     if dry_run:  # nothing changed on disk, so this program can say the rest itself
         _update_parts(dry_run=True, skip_self_test=skip_self_test, cli_only=cli_only)
@@ -134,6 +129,7 @@ def _update_parts(*, dry_run: bool, skip_self_test: bool, cli_only: bool) -> Non
     from sanctum_cli.commands import dragon as dragon_cmd
     from sanctum_cli.commands import haus_cmd
     from sanctum_cli.commands import yoda as yoda_cmd
+    from sanctum_cli.devices import ha_green
 
     extra_failed = False
     if not cli_only and haus_cmd.is_rust_suite_installed():
@@ -144,6 +140,15 @@ def _update_parts(*, dry_run: bool, skip_self_test: bool, cli_only: bool) -> Non
         else:
             console.print(f"  [red]{r_msg}[/]")
             extra_failed = True
+        if not dry_run and haus_cmd.has_daily_upkeep():
+            # Only an install writes the files of the jobs. This one also depends on the pairing.
+            haus_cmd.refresh_force_flow_agent(only_if_new=True)
+            paired = ha_green.pairing()
+            if paired and not paired.phone:
+                console.print(
+                    "  [yellow]Home Assistant is paired, but no phone gets alerts yet.[/] "
+                    "Choose one: `sanctum onboard`"
+                )
 
     if not cli_only and dragon_cmd.is_dragon_installed():
         console.print("[bold]Step 2b.[/] Sanctum Dragon champion + mlx-lm")
@@ -177,13 +182,13 @@ def _update_parts(*, dry_run: bool, skip_self_test: bool, cli_only: bool) -> Non
     self_test_rc = _start(_resolve_self_test_cmd())
     if self_test_rc != 0:
         console.print(Panel(
-            "[bold red]Update applied, but self-test failed.[/] Investigate before relying on the new version.",
+            "[bold red]Update applied, but self-test failed.[/] The red lines above say what to do.",
             border_style="red",
         ))
     elif extra_failed:
         console.print(Panel(
-            "[bold red]Update not complete.[/] The self-test passed, but 1 part was not updated. "
-            "Read the red line above, then run [bold]sanctum update[/] again.",
+            "[bold red]Update not complete.[/] The self-test passed, but not every part was updated. "
+            "Read the red lines above, then run [bold]sanctum update[/] again.",
             border_style="red",
         ))
     else:

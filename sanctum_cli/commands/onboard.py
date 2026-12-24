@@ -24,12 +24,15 @@ from __future__ import annotations
 import contextlib
 import enum
 import os
+import platform
 import re
 import shutil
+import socket
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
+from urllib.parse import urlsplit
 
 import typer
 import yaml
@@ -40,19 +43,24 @@ from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.text import Text
 
-from sanctum_cli import config, recipes
+from sanctum_cli import config, keychain, preflight, recipes, release_feed
 from sanctum_cli.backends import b2, gdrive, r2
 from sanctum_cli.commands import backup as backup_cmd
-from sanctum_cli.commands import keys_backup
+from sanctum_cli.commands import backup_schedule, chat, haus_cmd, keys_backup
 from sanctum_cli.commands import net as net_cmd
 from sanctum_cli.devices.base import NetContext as _NetContext
 from sanctum_cli.errors import ConfigError, LocalError, SanctumError, UserError
 from sanctum_cli.gear.scan import build_default_scan, discover_haus
+from sanctum_cli.keychain import KeychainEntryMissingError
+from sanctum_cli.mesh.metrics import detect_ram_gb
 from sanctum_cli.net import heal, link, system
 from sanctum_cli.onboard_experience import chapter_banner, green_check, recap_card
-from sanctum_cli.providers.base import HealthSnapshot
+from sanctum_cli.providers.base import HealthSnapshot, is_key_problem
+from sanctum_cli.restic import restic_env_for_repo
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from sanctum_cli.devices.base import DeviceProvider, NetContext
     from sanctum_cli.gear.types import HausInventory
 
@@ -76,11 +84,13 @@ class CanaryOutcome(enum.Enum):
     * ``FAILED`` — the canary RAN and the restore did NOT round-trip (restic restore
       errored, or the restored bytes differ from live): a real backup-integrity
       problem the operator must see, never papered over with a green check.
+    * ``NO_BACKUP`` — the setup went on without a backup: no cloud account yet, or no keys.
     """
 
     VERIFIED = "verified"
     SKIPPED = "skipped"
     FAILED = "failed"
+    NO_BACKUP = "no backup"
 
 
 def _canary_recap_status(outcome: CanaryOutcome) -> str:
@@ -95,6 +105,7 @@ def _canary_recap_status(outcome: CanaryOutcome) -> str:
         CanaryOutcome.VERIFIED: "backup + canary ✓",
         CanaryOutcome.SKIPPED: "backup ✓ · canary skipped",
         CanaryOutcome.FAILED: "FAILED — needs attention",
+        CanaryOutcome.NO_BACKUP: "no backup yet",
     }[outcome]
 
 
@@ -265,7 +276,7 @@ def _run_service_user_install(*, yes: bool) -> bool:
     if not report.applicable:
         reason = report.reason or "service principal not expected here"
         console.print(Text.assemble("  ", ("n/a", "dim"), f"  {reason}"))
-        if config.instance_role() is None:
+        if config.instance_role() is None and not su.missing_programs():
             console.print(
                 "  [dim]a new hub? declare it first: sanctum init --role hub, "
                 "then sanctum service-user install[/]"
@@ -274,6 +285,10 @@ def _run_service_user_install(*, yes: bool) -> bool:
     if report.ok:
         console.print("  [green]ok[/] wave-1 already running as sanctum")
         return True
+    if su.missing_programs():
+        reason = "a normal install does not need it"
+        console.print(Text.assemble("  ", ("n/a", "dim"), f"  {reason}"))
+        return False
     if yes:
         su.materialize_assets()
         console.print(
@@ -364,10 +379,12 @@ def _run_data_chapter(
     confirms (``proceed?`` / ``run the real backup now?``) still ``Exit(0)`` on a
     decline — the tool chapters above have already completed, so a user who stops
     here keeps their configured AI/network gear (forgiving, tools-before-data).
-    ``--yes`` skips both confirms.
+    ``--yes`` skips both confirms. Without a cloud account, or without the keys of the store,
+    there is no backup, and the other chapters still come.
     """
-    # Pre-flight estimate.
+    # Pre-flight estimate. Its first look into Documents waits for the answer of the user.
     console.print("\n  [bold]Pre-flight estimate[/]")
+    console.print("  Does macOS ask if this app may read your files? Click Allow: the backup needs it.")
     backup_cmd.backup_estimate(recipe=recipe, json_output=False)
 
     if not yes and not Confirm.ask("\nproceed?", default=True):
@@ -375,34 +392,34 @@ def _run_data_chapter(
         raise typer.Exit(code=0)
 
     # Cloud setup if needed.
-    cb = cfg.cli.cloud_backup
-    needs_setup = (
-        cb is None
-        or (rcp.target == "primary" and cb.primary is None)
-        or (rcp.target == "secondary" and cb.secondary is None)
-    )
-    if needs_setup:
-        console.print(f"\n  [bold]Cloud setup ({backend})[/]")
-        try:
+    store = _store(cfg, rcp)
+    try:
+        if store is None:
+            console.print(f"\n  [bold]Cloud setup ({backend})[/]")
             _dispatch_cloud_setup(backend, no_open=no_open)
-        except UserError as exc:
-            # Backups need `restic`; a fresh Mac often lacks it. Skip the whole chapter
-            # gracefully instead of hard-crashing mid-onboard — the beta user reaches the
-            # finish line, then adds backups later via `sanctum cloud setup`. (Only the
-            # missing-restic case is swallowed; every other setup error still surfaces.)
-            if "restic" in str(exc).lower():
-                console.print(
-                    "\n  [yellow]restic not installed — skipping the backup chapter.[/]"
-                    "\n  [dim]Install it later (brew install restic), then run "
-                    "`sanctum cloud setup` to enable backups.[/]"
-                )
-                return CanaryOutcome.SKIPPED
-            raise
-        key_copy.append(keys_backup.offer_a_copy(yes=yes))
-    else:
-        console.print(
-            f"\n  [bold]Cloud target already configured ({rcp.target})[/] — skipping setup."
-        )
+            key_copy.append(keys_backup.offer_a_copy(yes=yes))
+        else:
+            console.print(
+                f"\n  [bold]Cloud target already configured ({rcp.target})[/] — skipping setup."
+            )
+            if _keys_are_gone(store) and not _new_keys(store, no_open=no_open, yes=yes):
+                return CanaryOutcome.NO_BACKUP
+    except b2.NoAccountYetError:
+        console.print("\n  [yellow]No backup yet.[/] The setup goes on without it.")
+        return CanaryOutcome.NO_BACKUP
+    except UserError as exc:
+        # Backups need `restic`; a fresh Mac often lacks it. Skip the whole chapter
+        # gracefully instead of hard-crashing mid-onboard — the beta user reaches the
+        # finish line, then adds backups later via `sanctum cloud setup`. (Only the
+        # missing-restic case is swallowed; every other setup error still surfaces.)
+        if exc.message == "restic not installed":
+            console.print(
+                "\n  [yellow]restic not installed — skipping the backup chapter.[/]"
+                "\n  [dim]Install it later (brew install restic), then run "
+                "`sanctum cloud setup` to enable backups.[/]"
+            )
+            return CanaryOutcome.NO_BACKUP
+        raise
 
     # Dry-run for transparency.
     console.print("\n  [bold]Dry-run (no bytes written)[/]")
@@ -414,11 +431,88 @@ def _run_data_chapter(
 
     # First real backup.
     console.print("\n  [bold]First backup[/]")
-    backup_cmd.backup_run(recipe=recipe, script=None, dry_run=False)
+    try:
+        backup_cmd.backup_run(recipe=recipe, script=None, dry_run=False)
+    except backup_cmd.IncompleteBackupError as exc:  # the rest is saved, so the setup goes on
+        console.print(f"  {exc.message}. {exc.fix}", style="yellow", markup=False)
 
     # Restore canary.
     console.print("\n  [bold]Restore canary[/]")
-    return _run_canary()
+    outcome = _run_canary()
+    if outcome is not CanaryOutcome.FAILED:
+        _offer_daily_backup(recipe=recipe, yes=yes)
+    return outcome
+
+
+def _store(cfg: config.Config, rcp: config.Recipe) -> config.CloudBackupRepo | None:
+    """The place for the backups of this recipe. None before the cloud setup."""
+    return getattr(cfg.cli.cloud_backup, rcp.target, None)
+
+
+def _keys_are_gone(store: config.CloudBackupRepo) -> bool:
+    """`sanctum uninstall` takes the keys away and leaves the settings."""
+    try:
+        restic_env_for_repo(store)
+    except KeychainEntryMissingError:
+        return True
+    except LocalError:  # a locked Keychain, for example: the backup says that itself
+        return False
+    return False
+
+
+def _new_keys(store: config.CloudBackupRepo, *, no_open: bool, yes: bool) -> bool:
+    """Ask for new keys of a store that is in the settings. True when they are in the Keychain."""
+    console.print(
+        "\n  Your backup store is in the settings, but its keys are not on this Mac any more."
+    )
+    if yes:
+        return False
+    b2.stop_for_the_key_file()
+    if not keychain.exists(store.keychain.account, store.keychain.service):
+        console.print(
+            "  Nobody can open the store without its own key. For a new store, remove the part\n"
+            "  [cyan]cloud_backup:[/] from ~/.sanctum/instance.yaml, and run "
+            "[cyan]sanctum onboard[/] again."
+        )
+        return False
+    if store.repo.startswith("b2:"):
+        b2.renew_key(store.repo, auto_open=not no_open)
+    elif ".r2.cloudflarestorage.com" in store.repo:
+        r2.renew_token(store.repo, auto_open=not no_open)
+    else:
+        return False
+    console.print("  [green]✓[/] the new keys are in your Keychain")
+    return True
+
+
+def _no_backup_yet(*, has_store: bool) -> str:
+    """What the last screen says when the setup went on without a backup."""
+    if has_store:
+        return (
+            "No backup yet, because the keys of your backup store are not on this Mac. Bring them "
+            "back with `sanctum keys restore FILE`, or run `sanctum onboard` again."
+        )
+    if not shutil.which("restic"):
+        return "No backup yet. Run `brew install restic`, then `sanctum onboard` again."
+    return "No backup yet. Run `sanctum onboard` again when you have an account."
+
+
+def _offer_daily_backup(*, recipe: str, yes: bool) -> None:
+    """One backup gets old. Offer the job that repeats it, while the user is there to allow it."""
+    if not haus_cmd.has_daily_upkeep() or backup_schedule.load_schedule() is not None:
+        return
+    console.print("\n  [bold]Daily backup[/]")
+    if not yes and not Confirm.ask(
+        f"Back up by itself every day at {backup_schedule.DEFAULT_AT}?", default=True
+    ):
+        console.print(f"  [dim]later: {backup_schedule.on_command(recipe)}[/]")
+        return
+    try:
+        backup_schedule.switch_on(recipe=recipe)
+    except SanctumError as exc:
+        console.print(f"  [yellow]{exc.message}[/]")
+        if exc.fix:
+            console.print(f"  [dim]{exc.fix}[/]")
 
 
 # ── Surface polish ────────────────────────────────────────────────────
@@ -543,9 +637,18 @@ def onboard_command(
                 ("Backup canary FAILED — your restore did not round-trip", "red"),
             )
         )
-    else:  # SKIPPED
+    elif canary is CanaryOutcome.SKIPPED:
         console.print("  [dim]Backup canary skipped — nothing to round-trip[/]")
     recap_rows.append((title, _canary_recap_status(canary)))
+    has_backup = canary in (CanaryOutcome.VERIFIED, CanaryOutcome.SKIPPED)
+    if has_backup and not haus_cmd.is_operator_haus():
+        daily = backup_schedule.load_schedule()
+        recap_rows.append(
+            (
+                "Daily backup",
+                f"every day at {daily.at}" if daily else f"off: {backup_schedule.on_command(recipe)}",
+            )
+        )
     for saved in key_copy:
         recap_rows.append(("Backup key", "copy saved" if saved else "only on this Mac"))
 
@@ -572,16 +675,17 @@ def onboard_command(
 
     # ── You're Alive — recap card + the celebratory ending ──
     recap_rows.insert(0, ("Welcome", "ready"))
-    recap_rows.append(("Offline fallback", "always on (mlx_local)"))
     console.print(recap_card(recap_rows))
     if canary is CanaryOutcome.FAILED:
         # Honest finish: never claim "verified" over a recap that shows a failed
-        # backup canary. The Sanctum is alive (mlx_local floor), but say what's true.
+        # backup canary. The Sanctum is alive, but say what's true.
         console.print(
             "[yellow]Your Sanctum is alive — your backup canary needs attention (see above).[/]"
         )
-    else:
+    elif canary is CanaryOutcome.VERIFIED:
         console.print(green_check("Setup verified — your Sanctum is alive"))
+    else:
+        console.print(green_check("Your Sanctum is alive"))
 
     console.print()
     try:
@@ -591,27 +695,39 @@ def onboard_command(
 
     # The "verified the restore" boast is true ONLY on a clean round-trip — never
     # claim it over a failed/skipped canary (the panel must agree with the recap).
+    daily = backup_schedule.load_schedule()
     _tail = (
-        "Backups do not run by themselves yet. Make the next one with "
-        f"[cyan]sanctum backup run --recipe {escape(recipe)}[/].\n"
+        f"The next backups run by themselves, every day at {daily.at}.\n"
+        if daily
+        else "Backups do not run by themselves yet. Make the next one with "
+        f"[cyan]sanctum backup run --recipe {escape(recipe)}[/], or let your Mac make one every "
+        f"day with [cyan]{escape(backup_schedule.on_command(recipe))}[/].\n"
     )
     if canary is CanaryOutcome.VERIFIED:
         _intro = (
             "It just ran its first backup and verified the restore by round-"
             "tripping a known file through your cloud bucket. " + _tail
         )
+    elif canary is CanaryOutcome.NO_BACKUP:
+        _intro = _no_backup_yet(has_store=_store(cfg, rcp) is not None) + "\n"
     else:
         _intro = _tail
+    _try = (
+        "  [cyan]sanctum status[/]            the whole haus at a glance\n"
+        "  [cyan]sanctum doctor[/]            deep health check\n"
+    )
+    if canary is not CanaryOutcome.NO_BACKUP:
+        _try += "  [cyan]sanctum backup snapshots[/]  list your backup history\n"
+    no_brain = no_local_brain()
+    if no_brain:
+        _intro += f"\n{no_brain}\n"
+    if not no_brain or config.instance_value("cli.default_provider"):  # somebody answers
+        _try += "  [cyan]sanctum chat[/]              ask a question\n"
     body = Group(
         Text.from_markup(f"[bold green]Your Sanctum is alive, {who}.[/]\n"),
         Text.from_markup(_intro),
         Text.from_markup("[dim]A few things to try when you're curious:[/]"),
-        Text.from_markup(
-            "  [cyan]sanctum status[/]            the whole haus at a glance\n"
-            "  [cyan]sanctum doctor[/]            deep health check\n"
-            "  [cyan]sanctum backup snapshots[/]  list your backup history\n"
-            "  [cyan]sanctum chat[/]              talk to your local agents\n"
-        ),
+        Text.from_markup(_try),
         Text.from_markup("[dim italic]Welcome to your haus.[/]"),
     )
 
@@ -1061,27 +1177,97 @@ def _run_family_setup(*, yes: bool) -> bool:
 
 # ── AI-provider chapter ("Your AI") ──────────────────────────────────
 # The first chapter that connects the user's models. It reuses the P4 cred-capture
-# pattern (prompt → fail-closed Keychain → best-effort trifecta mirror → health-
-# probe → revoke-on-failure), generalized from device admin secrets to AI-provider
-# API keys. Claude is offered two ways, defaulting to the $0 Max/Pro subscription
-# (``via=proxy``, no Keychain write); the Anthropic-API-key path and Gemini both
-# capture a masked key into the Keychain and earn their persisted config ONLY on a
-# green health-probe — a rejected key REVOKES the entry and persists nothing
-# (fail-closed, mirroring _run_network_gear). Interactive by design, so ``--yes``
+# pattern (masked prompt → health-probe → Keychain → best-effort trifecta mirror),
+# generalized from device admin secrets to AI-provider API keys. Claude takes an Anthropic
+# API key. Only on a Mac where a program listens on the port of a local Claude proxy is that
+# proxy offered too (``via=proxy``, no Keychain write): it is not in the download, and
+# Anthropic does not let a product for other people offer a claude.ai login
+# (https://code.claude.com/docs/en/legal-and-compliance). A key is tried BEFORE it goes into
+# the Keychain, so a wrong one never replaces a good one, and only a key that works gets its
+# settings. Interactive by design, so ``--yes``
 # SKIPS the whole chapter (a scripted run against a closed stdin would hang). Every
 # external call — the claude-CLI presence/login probe, the proxy wiring, the
 # provider health() — is a module-level seam the tests monkeypatch, so no live API
 # call, no real ``claude`` shell-out, and no live network occurs in the suite.
 
-#: The Keychain (service, account) the Anthropic-API-key path captures the key
-#: under — the same pair ``cli.providers.claude.keychain`` defaults to, so the
-#: provider re-reads it at use time (registry.make_provider).
-_CLAUDE_KEYCHAIN = ("anthropic-api-key", "sanctum")
-#: The Keychain (service, account) for the Gemini key (matches the gemini default).
-_GEMINI_KEYCHAIN = ("google-ai-api-key", "sanctum")
+#: What Google says about a key without billing: https://aistudio.google.com/docs/terms
+GEMINI_FREE_KEY = (
+    "With a free key, Google can use your words to improve its products, and people can read "
+    "them. With a key that has billing, it does not."
+)
+
+
+@dataclass(frozen=True)
+class Cloud:
+    """A company whose model answers with the user's own API key."""
+
+    name: str
+    company: str
+    about: str
+    #: Service and account in the Keychain: the pair that ``cli.providers`` has as its default.
+    keychain: tuple[str, str]
+    #: What ``cli.providers`` gets. It names no model, so an update can bring a new one.
+    settings: dict[str, Any]
+    #: What settings without ``via`` mean.
+    default_via: str
+    #: Where the company listens.
+    address: str
+
+
+CLOUDS = {
+    "claude": Cloud(
+        "Claude",
+        "Anthropic",
+        "Claude takes your own Anthropic API key. Anthropic bills what you use.\n"
+        "  [dim]Make one at https://platform.claude.com/settings/keys[/]",
+        ("anthropic-api-key", "sanctum"),
+        {"via": "direct", "endpoint": "https://api.anthropic.com"},
+        config.ClaudeProvider.model_fields["via"].default,
+        "https://api.anthropic.com",
+    ),
+    "gemini": Cloud(
+        "Gemini",
+        "Google",
+        "Gemini takes your own Google AI key.\n"
+        f"  [dim]Make one at https://aistudio.google.com/apikey[/]\n  {GEMINI_FREE_KEY}",
+        ("google-ai-api-key", "sanctum"),
+        {"via": "direct"},
+        config.GeminiProvider.model_fields["via"].default,
+        config.GeminiProvider.model_fields["endpoint"].default,
+    ),
+}
+
+#: The setup wrote this name into the settings until 1.0.22. It was never a choice of the user.
+_OUR_OLD_MODEL = "gemini-2.5-pro"
+
+
+@dataclass(frozen=True)
+class Connection:
+    """How the try with 1 company went."""
+
+    problem: str = ""
+    #: What to write into the settings. ``None``: they are right as they are.
+    settings: dict[str, Any] | None = None
+    #: The user gave this key, or chose this proxy, just now.
+    is_new: bool = False
+
+
 #: The local claude-max-proxy endpoint the subscription path points the provider at
 #: (:3456; the old anthropic-proxy on :2001 was retired — see instance.yaml services).
 _CLAUDE_PROXY_ENDPOINT = "http://127.0.0.1:3456"
+#: The addresses that this setup wrote, now and before that change. Another one is the user's own.
+_OUR_CLAUDE_PROXIES = (_CLAUDE_PROXY_ENDPOINT, "http://127.0.0.1:2001")
+
+
+def _listens(url: str) -> bool:
+    """Read-only: does a program accept a connection at this address? A module-level seam."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        socket.create_connection((parts.hostname or "127.0.0.1", port), timeout=1.0).close()
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def _claude_logged_in() -> bool:
@@ -1143,20 +1329,19 @@ def _ensure_claude_proxy() -> None:
         agent.agent_restart(label)
 
 
-def _provider_health(kind: str, cfg: config.Config) -> HealthSnapshot:
+def _provider_health(kind: str, cfg: config.Config, key: str | None = None) -> HealthSnapshot:
     """Build provider ``kind`` from ``cfg`` and return its ``health()`` — a seam.
 
     Mirrors ``doctor._provider``: a provider that cannot even be constructed (a
     Keychain miss surfaces as ``LocalError`` at build time) OR whose ``health()``
     raises is reported as a non-ok snapshot rather than crashing onboarding. The
     tests monkeypatch THIS function so no provider is built and no live API/network
-    call fires; production builds the real provider, which re-reads the just-stored
-    key from the Keychain to authenticate the probe.
+    call fires. With ``key`` the provider takes that one, which is not in the Keychain yet.
     """
     from sanctum_cli.providers import make_provider
 
     try:
-        provider = make_provider(kind, cfg.cli.providers)
+        provider = make_provider(kind, cfg.cli.providers, key)
         return provider.health()
     except Exception as exc:  # build or health failure → fail-closed snapshot
         return HealthSnapshot(
@@ -1205,107 +1390,184 @@ def set_provider_config(
     target.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
 
 
-_CLAUDE_INSTALL_GUIDANCE = (
-    "[bold]Claude subscription not connected[/]\n\n"
-    "Sanctum routes your prompts to your Claude Max/Pro subscription through a "
-    "local proxy — no API charges. It needs the [cyan]claude[/] CLI installed and "
-    "logged in.\n\n"
-    "[bold]One next step:[/] install the Claude CLI, run [cyan]claude login[/], "
-    "then re-run [cyan]sanctum onboard[/].\n\n"
-    "[dim]Prefer an API key instead? Re-run and choose option 2 at the Claude "
-    "prompt.[/]"
-)
+def _uses_a_proxy(cfg: config.Config) -> bool:
+    """The settings send the questions for Claude through a proxy."""
+    providers = cfg.cli.providers
+    return "claude" in providers.model_fields_set and providers.claude.via == "proxy"
 
 
-def _run_claude_subscription() -> dict[str, Any] | None:
-    """Subscription (``via=proxy``) path — returns the claude config or None.
+def _run_claude_proxy() -> Connection | None:
+    """Connect a Claude proxy on this Mac. ``None`` when it does not answer.
 
-    Verifies the ``claude`` CLI is ready (installed + logged in); if not, shows the
-    calm install-guidance panel and returns None (persist NOTHING — no false
-    ``via=proxy``). If ready: wires the local proxy, health-probes it, and returns
-    the ``{via: proxy, endpoint}`` config ONLY on a green probe. A failing probe
-    surfaces the reason and returns None (nothing half-working persisted).
+    A proxy in the settings comes first. It can be another program, for example one that needs no
+    `claude` command. It also stays there when it does not answer now: the user chose it.
     """
-    if not _claude_cli_ready():
-        console.print(Panel.fit(_CLAUDE_INSTALL_GUIDANCE, border_style="yellow"))
-        return None
-    _ensure_claude_proxy()
-    claude_cfg: dict[str, Any] = {"via": "proxy", "endpoint": _CLAUDE_PROXY_ENDPOINT}
-    cfg = _config_with_provider_overrides(claude=claude_cfg)
-    health = _provider_health("claude", cfg)
+    cfg, found = config.ensure(), Connection()
+    address = cfg.cli.providers.claude.endpoint.rstrip("/") if _uses_a_proxy(cfg) else ""
+    if address:
+        health = _provider_health("claude", cfg)
+        if health.ok:
+            console.print("  [green]✓[/] Claude connected (as before)")
+            return found
+        why = f"{address}: {health.detail or 'no response'}"
+    if not address or address in _OUR_CLAUDE_PROXIES:
+        why = "the `claude` command is not on this Mac, or nobody is logged in"
+        if _claude_cli_ready():
+            _ensure_claude_proxy()
+            if address != _CLAUDE_PROXY_ENDPOINT:
+                settings = {"via": "proxy", "endpoint": _CLAUDE_PROXY_ENDPOINT}
+                cfg = _config_with_provider_overrides(claude=settings)
+                found = Connection(settings=settings, is_new=True)
+            health = _provider_health("claude", cfg)
+            if health.ok:
+                console.print("  [green]✓[/] Claude connected (the proxy on this Mac)")
+                return found
+            why = health.detail or "no response"
+    console.print(f"  [yellow]That proxy does not answer for Claude[/]: {escape(why)}.")
+    return None
+
+
+def key_on_this_mac(kind: str) -> str:
+    """The API key that the Keychain has already, or ""."""
+    service, account = CLOUDS[kind].keychain
+    try:
+        return keychain.read(account=account, service=service)
+    except LocalError:
+        return ""
+
+
+def _settings_for_a_key(kind: str) -> dict[str, Any]:
+    """The settings for a key: ours, and what the user chose, such as another model."""
+    chosen = config.instance_value(f"cli.providers.{kind}")
+    if not isinstance(chosen, dict) or chosen.get("via", CLOUDS[kind].default_via) != "direct":
+        return dict(CLOUDS[kind].settings)
+    not_ours = {name: value for name, value in chosen.items() if name != "keychain"}
+    if not_ours.get("model") == _OUR_OLD_MODEL:
+        del not_ours["model"]
+    return CLOUDS[kind].settings | not_ours
+
+
+#: What a company says about a model that it does not have.
+_NO_SUCH_MODEL = ("has no model", "retired the model", "NOT_FOUND", "NotFoundError")
+
+
+def _why_not(kind: str, problem: str, settings: dict[str, Any]) -> str:
+    """Why the try failed. It names a model or an address of the user when that can be the reason."""
+    company, address = CLOUDS[kind].company, str(settings.get("endpoint") or "").rstrip("/")
+    theirs = "" if address in ("", CLOUDS[kind].address) else address
+    who = theirs or company
+    if is_key_problem(problem):
+        wait = " (a new one can need 1 minute)" if who == "Google" else ""
+        why = f"{who} does not accept this key{wait}"
+    else:
+        why = f"no good answer from {who} ({problem or 'nothing came back'})"
+    there = f"that stands under `cli.providers.{kind}` in ~/.sanctum/instance.yaml"
+    if theirs:
+        return f"{why}. That address comes from your settings. To ask {company}, remove the `endpoint` {there}"
+    if "model" in settings and any(sign in problem for sign in _NO_SUCH_MODEL):
+        named = f"Your settings name the model {settings['model']}"
+        return f"{why}. {named}. To use the normal one, remove the `model` {there}"
+    return why
+
+
+def connect(kind: str, key: str, *, only_the_key: bool = False) -> Connection:
+    """Try ``key``, and store it when it works. "" means what is on this Mac already.
+
+    The try comes first. A key with a typo, or a Mac without a network, must not cost the user the
+    key that works: Anthropic shows a key only once.
+
+    Without a new key, settings that work stay as they are, with their proxy, if they have one
+    (not with ``only_the_key``). Settings that do not work, or that are not there after
+    `sanctum keys restore`, come back for the key that is on this Mac.
+    """
+    cloud, cfg = CLOUDS[kind], config.ensure()
+    as_it_is = not key and not only_the_key and kind in cfg.cli.providers.model_fields_set
+    if as_it_is and _provider_health(kind, cfg).ok:
+        return Connection()
+    settings = _settings_for_a_key(kind)
+    cfg = _config_with_provider_overrides(**{kind: settings})
+    health = _provider_health(kind, cfg, key or key_on_this_mac(kind))
     if not health.ok:
-        console.print(
-            f"  [yellow]Claude proxy not healthy[/] — {health.detail or 'no response'}. "
-            "Claude not configured; re-run after `claude login` or check "
-            "`sanctum proxy status`."
-        )
-        return None
-    console.print("  [green]✓[/] Claude connected (subscription, via proxy)")
-    return claude_cfg
+        return Connection(problem=_why_not(kind, health.detail or "", settings))
+    if key:
+        service, account = cloud.keychain
+        store_device_secret(service=service, account=account, secret=key)
+    return Connection(settings=settings, is_new=bool(key))
 
 
-def _run_claude_api_key() -> dict[str, Any] | None:
-    """API-key (``via=direct``) path — masked key → store → probe → revoke-or-config.
+def _keeps_the_questions(
+    kind: chat.ProviderName, found: dict[str, Connection], cfg: config.Config
+) -> bool:
+    """The one who gets the questions today keeps them, as long as it works.
 
-    Captures the masked Anthropic key into the Keychain FIRST (the provider re-reads
-    it from the Keychain to authenticate the health-probe — same ordering contract
-    as _run_network_gear), then probes. On a green probe returns the
-    ``{via: direct, endpoint}`` config; on a REJECTED key REVOKES the Keychain entry
-    and returns None (persist nothing — fail-closed). An empty key skips Claude.
+    The words may be private, and nobody asked for another company. Only a new key takes them from
+    the brain on this Mac. Without a new key, an outage of a company moves nothing: it is over
+    tomorrow. A key that the company refuses does.
     """
-    key = Prompt.ask("  Anthropic API key", password=True).strip()
-    if not key:
-        console.print("  [dim]no key entered — Claude skipped (add later)[/]")
-        return None
-    service, account = _CLAUDE_KEYCHAIN
-    store_device_secret(service=service, account=account, secret=key)
-    claude_cfg: dict[str, Any] = {"via": "direct", "endpoint": "https://api.anthropic.com"}
-    cfg = _config_with_provider_overrides(claude=claude_cfg)
-    health = _provider_health("claude", cfg)
-    if not health.ok:
-        _revoke_device_secret(service=service, account=account)
-        console.print(
-            f"  [red]✗[/] Claude not configured — the API key was rejected "
-            f"({health.detail or 'auth failed'}). Nothing written; re-run to retry."
-        )
-        return None
-    console.print("  [green]✓[/] Claude connected (API key)")
-    return claude_cfg
+    new = any(connection.is_new for connection in found.values())
+    if kind == "mlx_local":
+        return not new and chat.is_ready(kind, cfg.cli)
+    if kind in found:
+        return True
+    set_up = kind in cfg.cli.providers.model_fields_set
+    chosen = set_up or "default_provider" in cfg.cli.model_fields_set
+    if not chosen or not chat.is_ready(kind, cfg.cli):
+        return False  # the built-in default, or a name in the settings and nothing behind it
+    health = _provider_health(kind, cfg)
+    why = health.detail or ""
+    refused = is_key_problem(why) or "Keychain entry missing" in why
+    return health.ok or (set_up and not refused and not new)
 
 
-def _run_gemini() -> dict[str, Any] | None:
-    """Gemini API-key path — masked key → store → probe → revoke-or-config.
+def save_connections(found: dict[str, Connection]) -> str:
+    """Write what changed. Returns who gets the questions of ``sanctum chat`` now, in words.
 
-    Same fail-closed shape as the Claude API-key path: store the masked key FIRST,
-    probe, and persist the ``{model}`` config ONLY on a green probe; a rejected key
-    REVOKES the Keychain entry and returns None. An empty key skips Gemini.
+    The settings get another ``default_provider`` only when the one that they have loses the
+    questions. A choice for 1 shell, or a routing rule, is no choice for the settings.
     """
+    cfg = config.ensure()
+    before, usual = chat.who_answers(cfg.cli), chat.usual_provider(cfg.cli)
+    new = [kind for kind, connection in found.items() if connection.is_new]
+    keeps = _keeps_the_questions(usual, found, cfg)
+    choice = usual if keeps else (new or list(found))[0]
+    default = choice if new or not keeps or not chat.is_ready(usual, cfg.cli) else None
+    if "default_provider" in cfg.cli.model_fields_set and default == cfg.cli.default_provider:
+        default = None
+    settings = {kind: connection.settings for kind, connection in found.items()}
+    if default or any(settings.values()):
+        set_provider_config(
+            claude=settings.get("claude"), gemini=settings.get("gemini"), default_provider=default
+        )
+    answers = chat.who_answers(config.ensure().cli) or choice
+    return where_chat_goes(answers, found, moved=answers != before or answers in new)
+
+
+def _run_api_key(kind: str, *, only_the_key: bool = False) -> Connection | None:
+    """Ask for the API key. ``None`` when there is none, or when it does not work.
+
+    Enter keeps what is on this Mac.
+    """
+    cloud = CLOUDS[kind]
+    kept = key_on_this_mac(kind)
+    console.print(f"\n  {cloud.about}")
+    enter = "enter keeps the one on this Mac" if kept else "enter to skip"
     key = Prompt.ask(
-        "  Google AI / Gemini API key (enter to skip)",
-        password=True,
-        default="",
-        show_default=False,
+        f"  {cloud.name} API key ({enter})", password=True, default="", show_default=False
     ).strip()
-    if not key:
+    if not key and not kept:
+        console.print(f"  [dim]no key, so {cloud.name} is skipped[/]")
+        return None
+    found = connect(kind, key, only_the_key=only_the_key)
+    if found.problem:
+        stays = "The key on this Mac stays as it is" if kept else "Nothing was stored"
         console.print(
-            "  [dim]Gemini skipped — add later with "
-            "`sanctum onboard` or store the key in your Keychain[/]"
+            f"  [red]✗[/] {cloud.name} is not connected: {escape(found.problem)}. {stays}. "
+            "`sanctum onboard` asks again."
         )
         return None
-    service, account = _GEMINI_KEYCHAIN
-    store_device_secret(service=service, account=account, secret=key)
-    gemini_cfg: dict[str, Any] = {"model": "gemini-2.5-pro"}
-    cfg = _config_with_provider_overrides(gemini=gemini_cfg)
-    health = _provider_health("gemini", cfg)
-    if not health.ok:
-        _revoke_device_secret(service=service, account=account)
-        console.print(
-            f"  [red]✗[/] Gemini not configured — the API key was rejected "
-            f"({health.detail or 'auth failed'}). Nothing written; re-run to retry."
-        )
-        return None
-    console.print("  [green]✓[/] Gemini connected (API key)")
-    return gemini_cfg
+    how = "API key" if found.settings else "as before"
+    console.print(f"  [green]✓[/] {cloud.name} connected ({how})")
+    return found
 
 
 def _config_with_provider_overrides(
@@ -1314,42 +1576,81 @@ def _config_with_provider_overrides(
     """Build an in-memory Config whose claude/gemini sub-config reflects the choice.
 
     The health-probe builds the provider from a Config; before persisting we don't
-    yet have the new ``via``/``model`` on disk, so layer the chosen override onto a
-    fresh-loaded Config so ``make_provider`` constructs the RIGHT flavour
-    (``via=direct`` for the API-key probe, ``via=proxy`` for the subscription probe).
-    Reads the existing keychain refs from the schema defaults so the provider points
-    at the just-stored key. Never written — purely the probe's input.
+    yet have the new ``via``/``model`` on disk, so ``make_provider`` gets a config with
+    exactly the block that :func:`set_provider_config` will write: the probe then asks
+    for the model that ``sanctum chat`` will use.
+    Never written — purely the probe's input.
     """
     cfg = config.ensure()
     providers = cfg.cli.providers
     new_claude = (
-        providers.claude.model_copy(update=claude) if claude is not None else providers.claude
+        config.ClaudeProvider.model_validate(claude) if claude is not None else providers.claude
     )
     new_gemini = (
-        providers.gemini.model_copy(update=gemini) if gemini is not None else providers.gemini
+        config.GeminiProvider.model_validate(gemini) if gemini is not None else providers.gemini
     )
     new_providers = providers.model_copy(update={"claude": new_claude, "gemini": new_gemini})
     new_cli = cfg.cli.model_copy(update={"providers": new_providers})
     return cfg.model_copy(update={"cli": new_cli})
 
 
+def _brain_needs() -> str:
+    """Why this Mac cannot run the local brain, or "". `sanctum haus install` asks the same."""
+    ram_gb, macos = detect_ram_gb(), preflight.macos_version()
+    if platform.machine() != "arm64":
+        return "It needs a Mac with Apple Silicon (M1 or newer)."
+    if 0 < ram_gb < preflight.MIN_RAM_GB:
+        return f"It needs {preflight.MIN_RAM_GB} GB of memory, and this Mac has {ram_gb} GB."
+    if macos and release_feed.is_newer(haus_cmd.DEFAULT_RUST_MIN_MACOS, macos):
+        return (
+            f"It needs macOS {haus_cmd.DEFAULT_RUST_MIN_MACOS} or newer, "
+            f"and this Mac has macOS {macos}."
+        )
+    return ""
+
+
+def no_local_brain() -> str:
+    """What to say when there is no local brain on this Mac, else ""."""
+    if not haus_cmd.has_daily_upkeep():  # an operator hub or a satellite: it came another way
+        return ""
+    if haus_cmd.is_rust_suite_installed() and haus_cmd.has_local_model(haus_cmd.load_rust_state()):
+        return ""
+    if needs := _brain_needs():
+        return f"Local brain: not on this Mac. {needs}"
+    return "Local brain: not on this Mac yet. Run `sanctum haus install`."
+
+
+def where_chat_goes(answers: str, connected: Iterable[str], *, moved: bool) -> str:
+    """With a key, the questions leave this Mac. Say who gets them, and how to ask the others."""
+    how, here = "now" if moved else "still", answers == "mlx_local"
+    does = "asks your local model" if here else f"sends your questions to {answers.title()}"
+    lines = [f"`sanctum chat` {how} {does}."]
+    lines += [
+        f"`sanctum chat --provider {name}` asks {name.title()}."
+        for name in connected
+        if name != answers
+    ]
+    if not here and not _brain_needs():
+        first = "After `sanctum haus install`, " if no_local_brain() else ""
+        lines.append(f"{first}`sanctum chat --provider mlx_local` asks this Mac.")
+    return "\n".join(lines)
+
+
 def _run_ai_providers(*, yes: bool) -> bool:
-    """AI-provider chapter — connect Claude (sub/API) + Gemini, fail-closed.
+    """AI-provider chapter — connect Claude + Gemini, fail-closed.
 
     Returns True iff a provider was actually VERIFIED and persisted (so the chapter
     honestly reports "connected" vs "skipped"); an interactive run where the user
     enters no key / a rejected key configures nothing and returns False — never a
     false "connected" (design spec §2/§11). Interactive by design, so ``--yes``
     SKIPS (a scripted run against a closed stdin would hang) and returns False.
-    Claude is offered two ways, defaulting to the $0 Max/Pro subscription; both the
-    Anthropic-API-key and the Gemini paths capture a masked key into the Keychain
-    and earn their persisted config ONLY on a green health-probe — a rejected key
-    REVOKES the entry and persists nothing. Each provider is independent: a
+    Claude takes an API key; a local Claude proxy is offered only where one may answer. A key
+    is tried first, and goes into the Keychain and the settings only when it works. Each
+    provider is independent: a
     failed/declined one never blocks the other. On success the verified
     ``cli.providers.{claude,gemini}`` blocks + ``cli.default_provider`` are written
-    atomically (siblings preserved); ``mlx_local`` always remains as the offline
-    floor, so the chapter is fully skippable. Non-blocking: the backup already
-    succeeded, so a provider miss never fails the run.
+    atomically (siblings preserved). The chapter is fully skippable. Non-blocking: the
+    backup already succeeded, so a provider miss never fails the run.
     """
     if yes:
         console.print(
@@ -1358,45 +1659,36 @@ def _run_ai_providers(*, yes: bool) -> bool:
         )
         return False
 
-    console.print(
-        "  [dim]Sanctum routes your prompts to the best model — let's connect "
-        "yours. (Your local offline model always stays as a fallback.)[/]"
-    )
-
     # ── Claude ──
-    console.print(
-        "\n  How do you want to connect Claude?\n"
-        "    [bold]1[/] Claude Max/Pro subscription (free — recommended)\n"
-        "    [bold]2[/] Anthropic API key"
-    )
-    choice = Prompt.ask("  choose", choices=["1", "2"], default="1")
-    claude_cfg = _run_claude_subscription() if choice == "1" else _run_claude_api_key()
+    claude = None
+    uses_a_proxy = _uses_a_proxy(config.ensure())
+    not_the_proxy = False
+    if _listens(_CLAUDE_PROXY_ENDPOINT):
+        console.print(
+            "\n  How do you want to connect Claude?\n"
+            f"    [bold]1[/] a Claude proxy, if that is what runs at {_CLAUDE_PROXY_ENDPOINT}\n"
+            "    [bold]2[/] Anthropic API key"
+        )
+        usual = "1" if uses_a_proxy else "2"
+        if Prompt.ask("  choose", choices=["1", "2"], default=usual) == "1":
+            claude = _run_claude_proxy()
+        else:
+            not_the_proxy = uses_a_proxy
+    claude = claude or _run_api_key("claude", only_the_key=not_the_proxy)
 
     # ── Gemini ──
-    gemini_cfg = _run_gemini()
+    gemini = _run_api_key("gemini")
 
     # ── Persist what was verified (each independent) ──
-    if claude_cfg is None and gemini_cfg is None:
-        console.print(
-            "  [dim]no cloud providers configured — your local offline model "
-            "(mlx_local) remains the default[/]"
-        )
+    found = {name: how for name, how in (("claude", claude), ("gemini", gemini)) if how}
+    if not found:
+        console.print("  [dim]no AI provider was added[/]")
         return False
-
-    # Default to Claude when it configured, else Gemini — the verified provider the
-    # user most likely wants first; mlx_local stays the floor regardless.
-    default_provider = "claude" if claude_cfg is not None else "gemini"
-    set_provider_config(claude=claude_cfg, gemini=gemini_cfg, default_provider=default_provider)
-    summary = " · ".join(
-        bit
-        for bit in (
-            "Claude ✓" if claude_cfg is not None else "",
-            "Gemini ✓" if gemini_cfg is not None else "",
-            "offline fallback ✓",
-        )
-        if bit
-    )
-    console.print(f"  [green]✓[/] AI configured — {summary}")
+    where = save_connections(found)
+    names = " · ".join(f"{name.title()} ✓" for name in found)
+    console.print(f"  [green]✓[/] AI configured: {names}")
+    for line in where.splitlines():
+        console.print(f"  {line}")
     return True
 
 
@@ -1525,8 +1817,8 @@ def _run_firewalla_pairing(*, yes: bool) -> bool:
     """Interactive Firewalla bridge pairing — fail-closed.
 
     Returns True ONLY on a genuine authenticated 200 that persisted the pairing;
-    returns False when ``--yes`` skips, the operator declines, or every attempt is
-    rejected — so the recap reads "skipped" rather than a false "paired" (design
+    returns False when ``--yes`` skips, no bridge answers, the operator declines, or every
+    attempt is rejected — so the recap reads "skipped" rather than a false "paired" (design
     spec §2/§11). Collects the bridge URL/token + device IP/MAC, runs an
     AUTHENTICATED probe (:func:`screen_time.validate_firewalla_pairing`), and
     persists the pairing ONLY on a genuine authenticated 200. A wrong token, an
@@ -1536,6 +1828,7 @@ def _run_firewalla_pairing(*, yes: bool) -> bool:
     bedtime. ``--yes`` skips (interactive); re-run later via the same gate.
     """
     from sanctum_cli.commands import screen_time
+    from sanctum_cli.devices import firewalla
 
     if yes:
         console.print(
@@ -1543,11 +1836,18 @@ def _run_firewalla_pairing(*, yes: bool) -> bool:
             "--yes to pair the Firewalla bridge"
         )
         return False
+    url = firewalla._bridge_url()
+    if not _listens(url):
+        console.print(
+            f"  [dim]skipped — no Firewalla bridge answers at {url}. The download does not "
+            "contain that bridge yet, so there is nothing to pair[/]"
+        )
+        return False
     if not Confirm.ask("  pair the Firewalla screen-time bridge now?", default=True):
         console.print("  [dim]skipped — curfews stay inert until the bridge is paired[/]")
         return False
 
-    url = Prompt.ask("  bridge URL", default="http://127.0.0.1:1984").strip()
+    url = Prompt.ask("  bridge URL", default=url).strip()
     for attempt in range(3):
         token = Prompt.ask("  bridge token", password=True).strip()
         result = screen_time.validate_firewalla_pairing(url, token)
@@ -1644,12 +1944,15 @@ def set_ha_green(
     port: int,
     device_mac: str,
     tailnet_node: str,
+    url: str = "",
+    phone: str = "",
     path: Path | None = None,
     token_file: Path | None = None,
 ) -> None:
     """Persist a VERIFIED HA Green pairing — mirrors :func:`set_firewalla_bridge`.
 
-    Writes ``services.ha_green`` (enabled + host + port + device_mac + tailnet_node)
+    Writes ``services.ha_green`` (enabled + host + port + device_mac + tailnet_node, and
+    the ``url`` and ``phone`` that the local engine gets, see :func:`ha_green.pairing`)
     into instance.yaml via raw read-modify-write (sibling blocks preserved, a
     ``<file>.bak`` written first), and — when a ``token`` is given — the owner token
     into the mode-600 secrets file (``~/.sanctum/secrets/ha-token`` by default, the
@@ -1668,6 +1971,8 @@ def set_ha_green(
         "port": port,
         "device_mac": device_mac,
         "tailnet_node": tailnet_node,
+        **({"url": url} if url else {}),
+        **({"phone": phone} if phone else {}),
     }
     if target.exists():
         backup = target.parent / (target.name + ".bak")
@@ -1711,17 +2016,89 @@ def _report_ha_remote_access(node_present: bool) -> None:
         )
 
 
-def _persist_ha_green(*, token: str | None) -> None:
+def _persist_ha_green(*, token: str | None, phone: str) -> None:
     """Record the verified HA Green pairing (services block + optional token)."""
     from sanctum_cli.devices import ha_green
 
-    host, port = ha_green._url_host_port()
+    url = ha_green._ha_url()
+    host, port = ha_green._url_host_port(url)
     set_ha_green(
         token=token,
         host=host,
         port=port,
         device_mac=_HA_GREEN_MAC,
         tailnet_node=ha_green._TAILNET_NODE,
+        url=url,
+        phone=phone,
+    )
+
+
+def phone_without_asking(phones: list[str]) -> str | None:
+    """The phone for alerts when nobody has to choose one, else ``None``.
+
+    That is the phone of the last pairing, as long as Home Assistant still knows it or
+    gives no list at all.
+    """
+    from sanctum_cli.devices import ha_green
+
+    paired = ha_green.pairing()
+    before = paired.phone if paired else ""
+    if not phones or before in phones:
+        return before
+    return None
+
+
+def _choose_ha_phone(*, token: str | None) -> str:
+    """Which phone gets Sanctum's alerts, through the Home Assistant app. "" means none."""
+    from sanctum_cli.devices import ha_green
+
+    phones = ha_green.phone_services(token=token)
+    known = phone_without_asking(phones)
+    # The way to another phone, and to no phone: Google or Apple can read what an alert says.
+    if known and len(phones) > 0 and Confirm.ask(
+        f"  Alerts go to {known}. Change that?", default=False
+    ):
+        known = None
+    if known is not None:
+        if not known:
+            console.print(
+                "  [dim]no phone with the Home Assistant app found, so no phone gets alerts "
+                "(install the app on it, then run `sanctum onboard` again)[/]"
+            )
+        return known
+    console.print("  Which phone gets Sanctum's alerts?\n    [bold]0[/] none")
+    for number, name in enumerate(phones, 1):
+        console.print(f"    [bold]{number}[/] {name}")
+    choices = [str(number) for number in range(len(phones) + 1)]
+    # One phone is the likely answer. With more, a default would pick somebody's phone.
+    choice = (
+        Prompt.ask("  choose", choices=choices, default="1")
+        if len(phones) == 1
+        else Prompt.ask("  choose", choices=choices)
+    )
+    return "" if choice == "0" else phones[int(choice) - 1]
+
+
+def _give_ha_to_engine(phone: str) -> None:
+    """Let the local engine use the pairing, and say what it really reaches."""
+    if not haus_cmd.refresh_force_flow_agent():
+        if phone and not haus_cmd.is_operator_haus():
+            console.print(
+                f"  [dim]alerts will go to {phone} once the local engine runs "
+                "(`sanctum haus install`)[/]"
+            )
+        return
+    if not phone:
+        return
+    if haus_cmd.force_flow_reaches_phone():
+        console.print(
+            f"  [green]✓[/] the local engine reaches Home Assistant — its alerts go to [bold]{phone}[/]"
+        )
+        return
+    console.print(
+        "  [yellow]the local engine does not reach Home Assistant yet[/], so no alert gets to "
+        f"{phone}. If macOS asked whether sanctum-force-flow may find devices on your local "
+        "network, allow it: System Settings > Privacy & Security > Local Network"
     )
 
 
@@ -1758,7 +2135,8 @@ def _run_ha_green(*, yes: bool) -> bool:
     if not ha_green.lan_reachable():
         console.print(
             f"  [dim]no HA Green detected at {host}:{port} — nothing to verify "
-            "(re-run `sanctum onboard` after powering it on)[/]"
+            "(re-run `sanctum onboard` after powering it on. At another address: "
+            "HA_GREEN_URL=http://address:8123 sanctum onboard)[/]"
         )
         return False
 
@@ -1767,12 +2145,14 @@ def _run_ha_green(*, yes: bool) -> bool:
     # Already verified by the token on disk → record + report, no prompt.
     if ha_green.api_running():
         version = ha_green.ha_version()
-        _persist_ha_green(token=None)
         console.print(
             f"  [green]✓[/] HA Core verified — API running"
             f"{f' (version {version})' if version else ''}"
         )
+        phone = _choose_ha_phone(token=None)
+        _persist_ha_green(token=None, phone=phone)
         _report_ha_remote_access(ha_green.tailscale_node_present())
+        _give_ha_to_engine(phone)
         return True
 
     # Reachable but not verified → offer to capture the owner token.
@@ -1789,12 +2169,14 @@ def _run_ha_green(*, yes: bool) -> bool:
             return False
         if ha_green.api_running(token=token):
             version = ha_green.ha_version(token=token)
-            _persist_ha_green(token=token)
+            phone = _choose_ha_phone(token=token)
+            _persist_ha_green(token=token, phone=phone)
             console.print(
                 f"  [green]✓[/] HA Green verified + recorded — API running"
                 f"{f' (version {version})' if version else ''}"
             )
             _report_ha_remote_access(ha_green.tailscale_node_present())
+            _give_ha_to_engine(phone)
             return True
         console.print(
             "  [red]✗[/] not verified — GET /api/ did not return the running marker "
@@ -2713,13 +3095,11 @@ def _run_haus_scan(*, yes: bool) -> bool:
         if not service or not account:
             console.print(f"  [yellow]skipped {dev.kind}[/] — no Keychain reference")
             continue
-        password = Prompt.ask(f"  {dev.kind} admin password", password=True).strip()
-        store_device_secret(service=service, account=account, secret=password)
         provider = _provider_for(dev.kind, dev.ip)
         probe_net = _NetContext(gateway_ip=dev.ip, runner=system.real_runner)
-        if not _probe_device(provider, net=probe_net, account=account, service=service, secret=password):
-            _revoke_device_secret(service=service, account=account)
-            console.print(f"  [red]✗[/] {dev.kind} not paired — the admin password was rejected")
+        if not _takes_the_password(
+            provider, net=probe_net, service=service, account=account, label=dev.kind
+        ):
             continue
         set_device_reference(
             kind=dev.kind,
@@ -2788,30 +3168,9 @@ def _run_network_gear(*, yes: bool) -> bool:
             )
             continue
 
-        password = Prompt.ask(f"  {label} admin password", password=True).strip()
-
-        # Order matters for a faithful auth-probe. The REAL providers'
-        # ``connect()`` re-read the admin password FROM THE KEYCHAIN under the
-        # resolved (service, account) — they deliberately ignore ``creds.secret``
-        # (base.Creds docstring; sagemcom/orbi.connect). So the probe can only
-        # authenticate with the just-typed password if that password is ALREADY in
-        # the Keychain. We therefore write it FIRST, then probe. This is NOT a
-        # device mutation (the guardrail's "no mutation" is about device state):
-        # connect() opens an authenticated session and changes nothing on the box.
-        # If the probe then FAILS (wrong password / unreachable box), we REVOKE the
-        # Keychain entry we just wrote and persist NO devices block — so a failed
-        # pairing leaves nothing usable behind (a false "paired" is worse than an
-        # honest "not paired", mirroring _run_firewalla_pairing's fail-closed
-        # stance). The keychain write is guarded; the trifecta mirror is
-        # best-effort and never blocks.
-        store_device_secret(service=service, account=account, secret=password)
-        if not _probe_device(provider, net=net, account=account, service=service, secret=password):
-            # Roll back the keychain write so a rejected probe persists nothing.
-            _revoke_device_secret(service=service, account=account)
-            console.print(
-                f"  [red]✗[/] {kind} not paired — the admin password was rejected or the "
-                f"box was unreachable. Nothing written; re-run `sanctum onboard` to retry."
-            )
+        if not _takes_the_password(
+            provider, net=net, service=service, account=account, label=label
+        ):
             continue
 
         # Genuine success → persist the devices.<kind> reference block. The secret
@@ -2838,6 +3197,47 @@ def _run_network_gear(*, yes: bool) -> bool:
         console.print(f"  [green]✓[/] {label} paired — {brand_pin} ({kind})")
         paired_any = True
     return paired_any
+
+
+def _takes_the_password(
+    provider: DeviceProvider, *, net: NetContext, service: str, account: str, label: str
+) -> bool:
+    """Ask for the admin password of a device, and keep it only when the device takes it.
+
+    The providers read the password from the Keychain, so a new one goes in there before the try.
+    When the try fails, the password from before comes back: a typo, Enter, or a router that is
+    off must not cost the user a password that works. Nothing changes on the device.
+    """
+    try:
+        before = keychain.read(account=account, service=service)
+    except KeychainEntryMissingError:
+        before = ""
+    enter = "enter keeps the one on this Mac" if before else "enter to skip"
+    typed = Prompt.ask(
+        f"  {label} admin password ({enter})", password=True, default="", show_default=False
+    ).strip()
+    if not typed and not before:
+        console.print(f"  [dim]no password, so {label} is skipped[/]")
+        return False
+    password = typed or before
+    works = False
+    try:
+        if password != before:
+            store_device_secret(service=service, account=account, secret=password)
+        works = _probe_device(provider, net=net, account=account, service=service, secret=password)
+    finally:  # also when the user stops it with Control-C
+        if not works and password != before:
+            if before:
+                store_device_secret(service=service, account=account, secret=before)
+            else:
+                _revoke_device_secret(service=service, account=account)
+    if not works:
+        stays = "The password on this Mac stays as it is" if before else "Nothing was stored"
+        console.print(
+            f"  [red]✗[/] {label} not paired — it did not take the password, or it did not answer. "
+            f"{stays}. `sanctum onboard` asks again."
+        )
+    return works
 
 
 def _probe_device(

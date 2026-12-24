@@ -14,15 +14,32 @@ is exercised against a stub — never a live proxyd.
 
 from __future__ import annotations
 
+import json
+import subprocess
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+import httpx
 import pytest
 
 from sanctum_cli.commands import council as cc
+from sanctum_cli.commands import haus_cmd
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def test_an_answer_keeps_its_line_separators(monkeypatch: pytest.MonkeyPatch) -> None:
+    """httpx also ends a line at U+2028, and a model can write it. That piece was lost."""
+    event = {"type": "content_block_delta", "delta": {"text": "1\u20282"}}
+    sse = f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode()
+    client = httpx.Client
+    transport = httpx.MockTransport(lambda _r: httpx.Response(200, content=sse))
+    monkeypatch.setattr(cc.httpx, "Client", lambda **_kw: client(transport=transport))
+    monkeypatch.setattr(cc.proxyd, "verify", lambda: True)
+    monkeypatch.setattr(cc, "_proxy_key", lambda: "test")
+    said = [{"role": "user", "content": "count"}]
+    assert list(cc._stream(cc.SEATS["yoda"], said, system="")) == ["1\u20282"]
 
 
 class TestSeats:
@@ -908,7 +925,7 @@ class TestSayTurn:
         assert msgs[-1]["content"] == "[/bad][red]x hello"
 
     def test_streaming_error_with_markup_message_does_not_raise(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """An exception raised from the streaming path whose message contains
         Rich markup (e.g. ``[/bad]``) must be printed safely — the error
@@ -928,6 +945,9 @@ class TestSayTurn:
         # The error path adds a placeholder to the transcript
         assert msgs[-1]["role"] == "assistant"
         assert msgs[-1]["content"] == "(seat unavailable)"
+        said = capsys.readouterr().out
+        assert "network error: [/bad] in response" in said
+        assert "What to do next" not in said  # a fault of the program: a new start does not help
 
     def test_gather_then_voice_opus_voices_gemini_findings(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -1217,6 +1237,19 @@ class TestProxyKeyFallback:
 
         monkeypatch.setattr(cc.subprocess, "run", lambda *a, **k: _Miss())
         assert cc.proxy_key_provisioned() is False
+
+    def test_the_file_of_the_install_has_the_key_when_the_keychain_is_locked(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """macOS keeps the Keychain locked over ssh. So an install there leaves the key in a file."""
+        monkeypatch.delenv(cc.PROXYD_KEY_ENV, raising=False)
+        locked = subprocess.CompletedProcess(["security"], 36, stdout="", stderr="")
+        monkeypatch.setattr(cc.subprocess, "run", lambda *_a, **_k: locked)
+        secrets = haus_cmd.sanctum_root() / "secrets"
+        haus_cmd.ensure_local_tokens(secrets, sync_keychain=True)
+
+        assert cc.proxy_key_provisioned() is True
+        assert cc._proxy_key() == (secrets / "proxyd-api-key").read_text(encoding="utf-8").strip()
 
     def test_proxy_key_warns_once_on_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """CLI-7: when the key is unresolved the resolver returns the non-secret

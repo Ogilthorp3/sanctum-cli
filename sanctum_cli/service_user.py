@@ -19,6 +19,7 @@ Status / check (no sudo)::
 from __future__ import annotations
 
 import os
+import plistlib
 import pwd
 import subprocess
 from dataclasses import dataclass, field
@@ -190,6 +191,8 @@ def check_wave1(*, require_user: bool = True) -> Wave1Report:
     On a satellite or a CLI-only install (no haus markers), returns
     ``applicable=False``.
     """
+    from sanctum_cli.commands import haus_cmd
+
     if not haus_tier_present():
         reason = (
             "satellite — the wave-1 hub daemons run on the hub, not here"
@@ -197,8 +200,16 @@ def check_wave1(*, require_user: bool = True) -> Wave1Report:
             else "CLI-only install — service principal not expected"
         )
         return Wave1Report(applicable=False, reason=reason)
+    if step := way_back():
+        why = f"their programs are not on this Mac. Remove them: {step}"
+        return Wave1Report(applicable=True, items=[CheckItem("services of the system", False, why)])
+    missing = missing_programs()
+    if missing and haus_cmd.has_daily_upkeep():
+        return Wave1Report(applicable=False, reason="a normal install does not need it")
 
     items: list[CheckItem] = []
+    if missing:
+        items.append(CheckItem("programs", False, f"not on this Mac: {', '.join(missing)}"))
 
     if require_user:
         if service_user_exists():
@@ -256,7 +267,7 @@ def check_wave1(*, require_user: bool = True) -> Wave1Report:
         items.append(CheckItem("force-flow /health", False, f"HTTP {ff}"))
 
     # proxyd — any response means alive
-    px = _http_status("https://127.0.0.1:4040/v1/models", tls=True)
+    px = _http_status("https://127.0.0.1:4040/health", tls=True)
     if px != 0:
         items.append(CheckItem("proxyd TLS", True, f"HTTP {px}"))
     else:
@@ -664,12 +675,55 @@ def refuse_on_a_satellite() -> None:
     )
 
 
+def missing_programs() -> list[str]:
+    """The programs of the 3 system services that are not on this Mac.
+
+    ``sanctum haus install`` starts the same services in another way, and its download has none of
+    these programs. There this install would stop 3 services that work, for 3 that cannot start.
+    """
+    home = str(operator_home())
+    programs = []
+    for label in WAVE1_LABELS:
+        text = _package_asset(f"{label}.plist").replace("@OPERATOR_HOME@", home)
+        programs.append(Path(plistlib.loads(text.encode("utf-8"))["ProgramArguments"][0]))
+    return [program.name for program in programs if not program.is_file()]
+
+
+def way_back() -> str:
+    """The steps for a Mac with system services that cannot start. Else "".
+
+    The doctor of 1.0.22 named ``sanctum service-user install`` on every normal Mac, and that
+    command put them there, in place of 3 services that work. On an operator hub they belong
+    there, also when 1 of their programs is missing.
+    """
+    from sanctum_cli.commands import haus_cmd
+
+    files = [DAEMON_DIR / f"{label}.plist" for label in WAVE1_LABELS]
+    left = " ".join(str(file) for file in files if file.is_file())
+    if not left or not missing_programs() or not haus_cmd.has_daily_upkeep():
+        return ""
+    return f"`sudo rm {left}`, then `sanctum haus install`"
+
+
+def refuse_without_the_programs() -> None:
+    """Raise ``ConfigError`` when a system service could not start."""
+    if missing := missing_programs():
+        msg = (
+            f"the service user needs programs that are not on this Mac: {', '.join(missing)}. "
+            "The download of `sanctum haus install` does not have them. Nothing was changed"
+        )
+        nothing = "nothing to do: a normal install does not need the service user"
+        raise ConfigError(msg, fix=way_back() or nothing)
+
+
 def install_wave1_as_root() -> int:
     """Full greenfield wave-1 install. Must run as root. Returns 0 on success.
 
-    Refuses on a declared satellite (``ConfigError``) before writing anything.
+    Refuses on a declared satellite (``ConfigError``) before writing anything, and on a Mac
+    without the programs.
     """
     refuse_on_a_satellite()
+    refuse_without_the_programs()
     if os.geteuid() != 0:
         raise PermissionError("install_wave1_as_root requires root")
     op_home = operator_home()
@@ -691,6 +745,7 @@ def run_install(*, dry_run: bool = False) -> int:
     Returns the subprocess / install exit code.
     """
     refuse_on_a_satellite()
+    refuse_without_the_programs()
     if dry_run:
         # Validate packaged assets load cleanly without writing anything to disk.
         for name in (

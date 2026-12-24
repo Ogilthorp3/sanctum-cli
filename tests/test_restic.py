@@ -79,8 +79,8 @@ def test_restic_env_for_repo_generic_s3_falls_back_to_base_env() -> None:
 def test_restic_env_for_repo_local_and_cache_dedup() -> None:
     cache: dict[tuple[str, str], str] = {}
     with patch("sanctum_cli.keychain.read", return_value="local-pw") as kc:
-        env1 = restic_env_for_repo(_repo("/Volumes/T9/restic"), base_env={}, cache=cache)
-        env2 = restic_env_for_repo(_repo("/Volumes/T9/restic"), base_env={}, cache=cache)
+        env1 = restic_env_for_repo(_repo("/Volumes/MyDisk/restic"), base_env={}, cache=cache)
+        env2 = restic_env_for_repo(_repo("/Volumes/MyDisk/restic"), base_env={}, cache=cache)
 
     kc.assert_called_once_with(account="acct", service="svc")
     assert env1["RESTIC_PASSWORD"] == "local-pw"

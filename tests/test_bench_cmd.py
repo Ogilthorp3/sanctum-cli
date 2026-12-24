@@ -121,3 +121,14 @@ def test_missing_binary_exits_nonzero(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setattr(bench_cmd.shutil, "which", lambda _name: None)
     res = runner.invoke(app, ["bench", "self-test"])
     assert res.exit_code == 2
+
+
+def test_without_the_program_it_says_so(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """It named a private repository."""
+    monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    res = runner.invoke(app, ["bench", "run", "--quick"])
+    assert res.exit_code == 2
+    text = " ".join(res.output.split())
+    assert "sanctum-iq-bench program, which is not in the download yet" in text
+    assert "sanctum-config" not in text

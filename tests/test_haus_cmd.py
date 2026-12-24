@@ -8,7 +8,7 @@ import plistlib
 import stat
 import subprocess
 import tarfile
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import httpx
 import pytest
@@ -16,9 +16,6 @@ import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec
 from typer.testing import CliRunner
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 from sanctum_cli.cli import app
 from sanctum_cli.commands import haus_cmd
@@ -162,6 +159,37 @@ def test_rust_suite_download_verify_extract_and_update(
     assert "already up-to-date" in msg_again
 
 
+@pytest.mark.parametrize(
+    ("settings", "localtime", "zone"),
+    [
+        ("", "/var/db/timezone/zoneinfo/Europe/Paris", "Europe/Paris"),
+        ("instance:\n  timezone: UTC\n", "/var/db/timezone/zoneinfo/Europe/Paris", "UTC"),
+        ("", None, ""),  # then the engine takes the clock of the Mac
+    ],
+)
+def test_quiet_hours_are_in_the_time_zone_of_this_mac(
+    settings: str, localtime: str | None, zone: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (Path.home() / ".sanctum" / "instance.yaml").write_text(settings, encoding="utf-8")
+
+    def readlink(self: Path) -> Path:
+        assert str(self) == "/etc/localtime"
+        if localtime is None:
+            raise OSError(22, "Invalid argument")
+        return Path(localtime)
+
+    monkeypatch.setattr(Path, "readlink", readlink)
+    file = tmp_path / "msg-bus" / "config.yaml"
+    haus_cmd.write_portable_msg_bus_config(file)
+    quiet = {"start": "22:00", "end": "08:00", "tz": zone}
+    assert yaml.safe_load(file.read_text(encoding="utf-8"))["quiet_hours"] == quiet
+
+    # The next install leaves the zone alone that somebody wrote into the file.
+    file.write_text("quiet_hours: {tz: Asia/Tokyo}\n", encoding="utf-8")
+    haus_cmd.write_portable_msg_bus_config(file)
+    assert file.read_text(encoding="utf-8") == "quiet_hours: {tz: Asia/Tokyo}\n"
+
+
 def test_portable_configs_and_launchagents_ram_tiers(tmp_path: Path) -> None:
     certs_dir = tmp_path / ".sanctum" / "certs"
     proxy_cfg = tmp_path / ".sanctum" / "sanctum-proxy" / "config.yaml"
@@ -196,7 +224,7 @@ def test_portable_configs_and_launchagents_ram_tiers(tmp_path: Path) -> None:
     inst_parsed = yaml.safe_load(inst_cfg.read_text(encoding="utf-8"))
     assert inst_parsed["instance"]["role"] == "hub"
 
-    # Build LaunchAgent specs for 64GB M4 Pro (full hub parity: 2 cathedrals + ablation + prewarm + memory + pressure-valve + endocrine + r2d2)
+    # Build LaunchAgent specs for 64GB M4 Pro (full hub parity: 2 cathedrals + ablation + prewarm + memory + endocrine + r2d2)
     adapter_dir = tmp_path / "models" / "adapters" / "champ"
     adapter_dir.mkdir(parents=True)
     (adapter_dir / "adapters.safetensors").write_bytes(b"TENSORS")
@@ -225,7 +253,7 @@ def test_portable_configs_and_launchagents_ram_tiers(tmp_path: Path) -> None:
     assert len(specs_64) == len(haus_cmd.CORE_LAUNCHAGENTS)
     assert "haus.sanctum.mlx-coder" in specs_64
     assert "haus.sanctum.memory-vault" in specs_64
-    assert "haus.sanctum.pressure-valve" in specs_64
+    assert not set(haus_cmd.RETIRED_LAUNCHAGENTS) & set(specs_64)
     assert "haus.sanctum.endocrine-gland" in specs_64
     assert specs_64["haus.sanctum.endocrine-gland"]["ProgramArguments"] == [
         "/opt/homebrew/bin/sanctum",
@@ -474,7 +502,8 @@ def test_first_breath_greeting_happy_and_warming_up(tmp_path: Path) -> None:
 
     def ok_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/health":
-            return httpx.Response(200, json={"status": "ok"})
+            # The proxy still counts the errors from the time when the brain was loading.
+            return httpx.Response(503 if request.url.port == 4040 else 200)
         if request.url.path == "/v1/chat/completions":
             return httpx.Response(
                 200,

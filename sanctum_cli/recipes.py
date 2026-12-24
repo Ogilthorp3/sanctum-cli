@@ -145,11 +145,12 @@ def list_all(cfg: CliConfig) -> dict[str, Recipe]:
     return merged
 
 
+DEFAULT_NAME = "family"
+
+
 def default_name(cfg: CliConfig) -> str:
-    """Pick the active recipe name. Honors cli.default_recipe; else 'operator'."""
-    if cfg.default_recipe:
-        return cfg.default_recipe
-    return "operator"
+    """The recipe when the user names none: cli.default_recipe, else family."""
+    return cfg.default_recipe or DEFAULT_NAME
 
 
 # ─── Helpers ────────────────────────────────────────────────────────

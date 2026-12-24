@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 from sanctum_cli import cli, haus
 from sanctum_cli.cli import app
 from sanctum_cli.commands import council as council_cmd
+from sanctum_cli.commands import haus_cmd
 from sanctum_cli.errors import ExitCode
 
 runner = CliRunner()
@@ -81,12 +82,22 @@ def test_absent_exit_is_not_an_error_code() -> None:
 # ── presence → proceed silently ────────────────────────────────────────
 
 
-def test_council_present_via_ca(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("own_tools", "suite", "present"),
+    [(True, False, True), (False, True, True), (False, False, False)],
+)
+def test_council_present_via_ca(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, own_tools: bool, suite: bool, present: bool
+) -> None:
+    """On a Mac with only the public suite, an uninstall leaves the certificates there."""
     ca = tmp_path / "ca.crt"
     ca.write_text("x", encoding="utf-8")
     monkeypatch.setattr(haus, "_CA_CERT", ca)
-    assert haus.is_present("council") is True
-    assert haus.haus_required("council") is None  # no raise
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: own_tools)
+    monkeypatch.setattr(haus_cmd, "is_rust_suite_installed", lambda: suite)
+    assert haus.is_present("council") is present
+    if present:
+        assert haus.haus_required("council") is None  # no raise
 
 
 def test_council_present_via_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -178,8 +189,6 @@ def _force_present(monkeypatch: pytest.MonkeyPatch) -> None:
     [
         ["brainstorm", "hello"],
         ["council", "hello"],
-        ["chat", "hello"],
-        ["code", "hello"],
         ["devices"],
         ["schedule"],
         ["bridge", "health"],

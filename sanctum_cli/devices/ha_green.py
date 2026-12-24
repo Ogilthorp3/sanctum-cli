@@ -48,9 +48,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -58,6 +60,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from sanctum_cli import config
 from sanctum_cli.devices import registry
 from sanctum_cli.devices.base import (
     Capability,
@@ -68,6 +71,7 @@ from sanctum_cli.devices.base import (
     OpResult,
     Snapshot,
 )
+from sanctum_cli.errors import ConfigError
 
 if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet
@@ -93,6 +97,11 @@ _PORT_PROBE_TIMEOUT_S = 1.0
 # REST read paths this surface reasons over.
 _API_PATH = "/api/"
 _CONFIG_PATH = "/api/config"
+_SERVICES_PATH = "/api/services"
+
+# The Home Assistant app on a phone makes one notify service per phone. The name goes
+# into a URL path of the local engine, so nothing else is taken for a phone.
+_PHONE_SERVICE = re.compile(r"mobile_app_[A-Za-z0-9_]+")
 
 # The exact marker ``GET /api/`` returns when Core is up AND the token is good.
 # The honest "HA is actually running" oracle — never inferred from "the request
@@ -175,8 +184,41 @@ _HTTP_TIMEOUT_S = 15
 _PATH_SAFE = "/:@!$&'()*+,;=~-._"
 
 
+@dataclass(frozen=True)
+class Pairing:
+    """The Home Assistant that a verified pairing recorded in instance.yaml."""
+
+    url: str
+    phone: str = ""
+
+
+def pairing() -> Pairing | None:
+    """``services.ha_green`` as a pairing; ``None`` without one, or when the file is unusable."""
+    try:
+        services = config.load_raw_if_present().get("services")
+    except ConfigError:
+        return None
+    block = services.get("ha_green") if isinstance(services, dict) else None
+    if not isinstance(block, dict) or block.get("enabled") is not True:
+        return None
+    url = _validated_base_url(str(block.get("url") or "") or _old_pairing_url(block))
+    if url is None:
+        return None
+    phone = str(block.get("phone") or "")
+    return Pairing(url, phone if _PHONE_SERVICE.fullmatch(phone) else "")
+
+
+def _old_pairing_url(block: dict[str, Any]) -> str:
+    """The address of a pairing by 1.0.23 or older, which recorded only host and port."""
+    host = str(block.get("host") or "").strip()
+    if not host:
+        return ""
+    port = block.get("port") or _HA_PORT
+    return f"{'https' if port == 443 else 'http'}://{f'[{host}]' if ':' in host else host}:{port}"
+
+
 def _ha_url() -> str:
-    """Resolve the HA base URL: env override -> endpoints.json -> LAN mDNS default."""
+    """Resolve the HA base URL: env override -> endpoints.json -> the pairing -> mDNS default."""
     env = os.environ.get(_HA_URL_ENV, "").strip()
     if env:
         return env
@@ -189,7 +231,8 @@ def _ha_url() -> str:
                 valid = _validated_base_url(raw_url)
                 if valid:
                     return valid
-    return _DEFAULT_HA_URL
+    paired = pairing()
+    return paired.url if paired else _DEFAULT_HA_URL
 
 
 def _encode_path(path: str) -> str:
@@ -250,10 +293,16 @@ def _validated_base_url(raw_url: str) -> str | None:
 def _fetch_api_json(
     path: str, *, url: str | None = None, token: str | None = None
 ) -> dict[str, Any] | None:
+    """:func:`_fetch_api` for the endpoints that answer with an object; ``None`` for the rest."""
+    data = _fetch_api(path, url=url, token=token)
+    return data if isinstance(data, dict) else None
+
+
+def _fetch_api(path: str, *, url: str | None = None, token: str | None = None) -> Any:
     """GET a REST endpoint with the Bearer owner token; ``None`` on any failure.
 
-    Fail-soft by design (mirrors the Firewalla bridge fetch): a non-200, non-JSON,
-    non-dict body, missing token, or transport error all return ``None`` so a
+    Fail-soft by design (mirrors the Firewalla bridge fetch): a non-200, non-JSON
+    body, missing token, or transport error all return ``None`` so a
     caller treats an unreachable / unauthorized HA as "no data", never a crash.
     This is the seam tests monkeypatch so no socket is opened, and the seam the
     best-effort callers (``detect`` / ``connect`` / ``_refine_brand`` /
@@ -278,10 +327,7 @@ def _fetch_api_json(
                 f"{base}{safe_path}",
                 headers={"Authorization": f"Bearer {bearer}"},
             )
-        if resp.status_code != 200:
-            return None
-        data = resp.json()
-        return data if isinstance(data, dict) else None
+        return resp.json() if resp.status_code == 200 else None
     except (httpx.HTTPError, ValueError):
         return None
 
@@ -364,9 +410,9 @@ def _url_host_port(url: str | None = None) -> tuple[str, int]:
     URL — a parse miss yields the default ``homeassistant.local:8123``.
     """
     parts = urlsplit(url if url is not None else _ha_url())
-    host = parts.hostname or _HA_HOST
-    port = parts.port or _HA_PORT
-    return host, port
+    if not parts.hostname:
+        return _HA_HOST, _HA_PORT
+    return parts.hostname, parts.port or (443 if parts.scheme.lower() == "https" else 80)
 
 
 def _port_open() -> bool:
@@ -423,6 +469,20 @@ def ha_version(*, url: str | None = None, token: str | None = None) -> str | Non
         return None
     version = body.get("version")
     return str(version) if version is not None else None
+
+
+def phone_services(*, url: str | None = None, token: str | None = None) -> list[str]:
+    """The phones with the Home Assistant app: its ``notify.mobile_app_*`` services.
+
+    Fail-soft like the other reads: no answer is an empty list.
+    """
+    body = _fetch_api(_SERVICES_PATH, url=url, token=token)
+    names: set[str] = set()
+    for entry in body if isinstance(body, list) else []:
+        if isinstance(entry, dict) and entry.get("domain") == "notify":
+            services = entry.get("services")
+            names.update(services if isinstance(services, dict) else ())
+    return sorted(name for name in names if _PHONE_SERVICE.fullmatch(name))
 
 
 def _tailscale_status_text() -> str:

@@ -79,12 +79,11 @@ def resolve_iq_bench_bin() -> Path:
         if cand.is_file() and os.access(cand, os.X_OK):
             return cand
     err_console.print(
-        "[red]error:[/red] sanctum-iq-bench not found at "
-        f"{sanctum_home() / 'bin' / 'sanctum-iq-bench'} or in PATH."
+        "[red]error:[/red] this command needs the sanctum-iq-bench program, "
+        "which is not in the download yet"
     )
     err_console.print(
-        "[yellow]fix:[/yellow] Sync sanctum-config (`git -C ~/.sanctum pull`) so "
-        "~/.sanctum/bin/sanctum-iq-bench is present."
+        f"[yellow]fix:[/yellow] put your copy of it at {sanctum_home() / 'bin' / 'sanctum-iq-bench'}"
     )
     raise typer.Exit(code=2)
 

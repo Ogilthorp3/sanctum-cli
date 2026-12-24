@@ -1,34 +1,27 @@
 """Top-level Typer app + global error trap.
 
-Every subcommand is registered here. Uncaught exceptions are caught at
-this boundary and translated to the right exit code (per
-``sanctum_cli.errors.ExitCode``); structured ``SanctumError`` instances
-print a one-liner with their suggested fix, generic exceptions get a
-backtrace under ``--traceback``.
+Every subcommand is registered here. A ``SanctumError`` that a subcommand
+does not catch is caught at this boundary (:class:`_ErrorsInWords`): it
+prints a one-liner with its suggested fix and ends with its exit code (per
+``sanctum_cli.errors.ExitCode``).
 """
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path  # noqa: TC003 - Typer evaluates the annotation at decoration time
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 from rich.console import Console
 from rich.text import Text
+from typer.core import TyperGroup
 
 from sanctum_cli import __version__, haus
 from sanctum_cli.commands import agent as agent_cmd
 from sanctum_cli.commands import backup as backup_cmd
-from sanctum_cli.commands import brainstorm as brainstorm_cmd
-from sanctum_cli.commands import bridge as bridge_cmd
 from sanctum_cli.commands import (
-    bug_report as bug_report_cmd,
-)
-from sanctum_cli.commands import chat as chat_cmd
-from sanctum_cli.commands import cloud as cloud_cmd
-from sanctum_cli.commands import code as code_cmd
-from sanctum_cli.commands import (
+    backup_schedule,
     config_cmd,
     doctor,
     endocrine_cmd,
@@ -40,6 +33,14 @@ from sanctum_cli.commands import (
     ui_cmd,
     vault_armor_cmd,
 )
+from sanctum_cli.commands import brainstorm as brainstorm_cmd
+from sanctum_cli.commands import bridge as bridge_cmd
+from sanctum_cli.commands import (
+    bug_report as bug_report_cmd,
+)
+from sanctum_cli.commands import chat as chat_cmd
+from sanctum_cli.commands import cloud as cloud_cmd
+from sanctum_cli.commands import code as code_cmd
 from sanctum_cli.commands import council as council_cmd
 from sanctum_cli.commands import deadman as deadman_cmd
 from sanctum_cli.commands import devices as devices_cmd
@@ -80,12 +81,31 @@ from sanctum_cli.commands.node import node_app
 from sanctum_cli.commands.pact_cmd import pact_app
 from sanctum_cli.commands.safari_cmd import safari_app
 from sanctum_cli.commands.tailnet import tailnet_app
-from sanctum_cli.errors import ExitCode, SanctumError
+from sanctum_cli.errors import ExitCode, SanctumError, UserError
 from sanctum_cli.haus import haus_required
 from sanctum_cli.install_path import InstallPathError, enforce_install_path
 
+if TYPE_CHECKING:
+    import click
+
+
+class _ErrorsInWords(TyperGroup):
+    """No command ends in 200 lines of Python for an error that has its own words.
+
+    ``sys.excepthook`` is no place for this: Typer puts its own hook there at each start.
+    """
+
+    def invoke(self, ctx: click.Context) -> Any:
+        try:
+            return super().invoke(ctx)
+        except SanctumError as exc:
+            _report(exc)
+            raise typer.Exit(code=int(exc.exit_code)) from exc
+
+
 app = typer.Typer(
     name="sanctum",
+    cls=_ErrorsInWords,
     help="Unified terminal binary for Sanctum hosts — router, wizard, doctor.",
     no_args_is_help=False,
     rich_markup_mode="rich",
@@ -205,14 +225,14 @@ def status_top(
 @app.command("chat", help="Send a prompt to the router-chosen provider; stream the response.")
 def chat_top(
     prompt: Annotated[
-        str | None, typer.Argument(help="Prompt text. Omit to read from stdin.")
+        str | None, typer.Argument(help="Your question. Text from a pipe goes along with it.")
     ] = None,
     provider: Annotated[
         str | None,
         typer.Option("--provider", "-p", help="Force provider: claude | gemini | mlx_local."),
     ] = None,
     file: Annotated[
-        Path | None, typer.Option("--file", "-f", help="Read prompt from a file.")
+        Path | None, typer.Option("--file", "-f", help="Send this text, and no text from a pipe.")
     ] = None,
     no_stream: Annotated[
         bool, typer.Option("--no-stream", help="Wait for full response before printing.")
@@ -518,9 +538,13 @@ def upgrade_top(
 
 @app.command("uninstall", help="Remove sanctum from this machine. Preserves data by default.")
 def uninstall_top(
-    purge: Annotated[bool, typer.Option("--purge")] = False,
-    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
-    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    purge: Annotated[
+        bool, typer.Option("--purge", help="Also give ~/.sanctum another name. It is not deleted.")
+    ] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask.")] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Show what goes and what stays. Change nothing.")
+    ] = False,
 ) -> None:
     uninstall_cmd.uninstall_command(purge=purge, yes=yes, dry_run=dry_run)
 
@@ -792,10 +816,10 @@ def keys_restore_top(
 @app.command("code", help="Forced Claude routing — coding-oriented prompt.")
 def code_top(
     prompt: Annotated[
-        str | None, typer.Argument(help="Prompt text. Omit to read from stdin.")
+        str | None, typer.Argument(help="Your question. Text from a pipe goes along with it.")
     ] = None,
     file: Annotated[
-        Path | None, typer.Option("--file", "-f", help="Read prompt from a file.")
+        Path | None, typer.Option("--file", "-f", help="Send this text, and no text from a pipe.")
     ] = None,
     no_stream: Annotated[
         bool, typer.Option("--no-stream", help="Wait for full response before printing.")
@@ -910,9 +934,66 @@ def backup_restore_top(
     snapshot: Annotated[str, typer.Argument(help="Snapshot id (short or full).")],
     target: Annotated[Path, typer.Argument(help="Directory to restore into.")],
     repo: Annotated[str, typer.Option("--repo", help="primary | secondary.")] = "primary",
+    include: Annotated[
+        list[str] | None,
+        typer.Option("--include", help="Only this file or folder. Give its full path."),
+    ] = None,
 ) -> None:
     try:
-        backup_cmd.backup_restore(snapshot=snapshot, target=target, repo=repo)
+        backup_cmd.backup_restore(snapshot=snapshot, target=target, repo=repo, include=include)
+    except SanctumError as exc:
+        _report(exc)
+        raise typer.Exit(code=int(exc.exit_code)) from exc
+
+
+@backup_app.command(
+    "schedule",
+    help="The backup that runs by itself every day: show it, or switch it on or off.",
+)
+def backup_schedule_top(
+    on: Annotated[bool, typer.Option("--on", help="Back up every day from now on.")] = False,
+    off: Annotated[
+        bool, typer.Option("--off", help="Stop the daily backup. The store keeps its backups.")
+    ] = False,
+    recipe: Annotated[
+        str | None, typer.Option("--recipe", "-r", help="What to back up (with --on).")
+    ] = None,
+    at: Annotated[
+        str | None, typer.Option("--at", help="Time of day, for example 02:00 (with --on).")
+    ] = None,
+    keep_all: Annotated[
+        bool | None,
+        typer.Option("--keep-all/--no-keep-all", help="Never remove old backups (with --on)."),
+    ] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+) -> None:
+    try:
+        if on and off:
+            msg = "--on and --off cannot be used together"
+            raise UserError(msg)
+        if not on and (recipe or at or keep_all is not None):
+            msg = "--recipe, --at and --keep-all change the daily backup only together with --on"
+            raise UserError(msg)
+        if on:
+            backup_schedule.switch_on(recipe=recipe, at=at, keep_all=keep_all)
+        elif off:
+            backup_schedule.switch_off()
+        elif not backup_schedule.show(json_output=json_output):
+            raise typer.Exit(code=1)
+    except SanctumError as exc:
+        _report(exc)
+        raise typer.Exit(code=int(exc.exit_code)) from exc
+
+
+@backup_app.command("tick", hidden=True, help="One run of the daily backup. launchd starts it.")
+def backup_tick_top(
+    recipe: Annotated[str, typer.Option("--recipe")],
+    at: Annotated[str, typer.Option("--at")],
+    keep_all: Annotated[bool, typer.Option("--keep-all")] = False,
+) -> None:
+    try:
+        if not backup_schedule.tick(recipe=recipe, at=at, keep_all=keep_all):
+            raise typer.Exit(code=1)
     except SanctumError as exc:
         _report(exc)
         raise typer.Exit(code=int(exc.exit_code)) from exc
@@ -1110,7 +1191,7 @@ def _agent_gate() -> None:
     haus_required("launchagents")
 
 
-@agent_app.command("list", help="List loaded haus.sanctum.* LaunchAgents.")
+@agent_app.command("list", help="List the haus.sanctum.* LaunchAgents, also the stopped ones.")
 def agent_list_top(
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
@@ -1327,7 +1408,7 @@ def bridge_manifest_top(
 
 @bridge_app.command("folder", help="Look up a SharePoint folder by tenant-relative path.")
 def bridge_folder_top(
-    path: Annotated[str, typer.Argument(help="e.g. Deals/Calder/Memos")],
+    path: Annotated[str, typer.Argument(help="e.g. Deals/Example/Memos")],
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     try:
@@ -1339,7 +1420,7 @@ def bridge_folder_top(
 
 @bridge_app.command("children", help="List the children of a SharePoint folder (read).")
 def bridge_children_top(
-    path: Annotated[str, typer.Argument(help="e.g. Deals/Calder/Memos")],
+    path: Annotated[str, typer.Argument(help="e.g. Deals/Example/Memos")],
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     try:
@@ -1354,7 +1435,7 @@ def bridge_children_top(
 )
 def bridge_download_top(
     path: Annotated[
-        str, typer.Argument(help="Tenant-relative file path, e.g. Deals/Calder/memo.docx")
+        str, typer.Argument(help="Tenant-relative file path, e.g. Deals/Example/memo.docx")
     ],
     out: Annotated[
         Path | None,
@@ -1398,7 +1479,7 @@ def bridge_doctor_top(
 @bridge_app.command("upload", help="Upload a file to a SharePoint folder via the bridge.")
 def bridge_upload_top(
     file: Annotated[Path, typer.Argument(exists=True, dir_okay=False, readable=True)],
-    folder: Annotated[str, typer.Argument(help="Tenant-relative path, e.g. Deals/Calder/Memos")],
+    folder: Annotated[str, typer.Argument(help="Tenant-relative path, e.g. Deals/Example/Memos")],
     if_exists: Annotated[
         str,
         typer.Option(
@@ -1442,7 +1523,7 @@ def bridge_upload_top(
 def bridge_rename_top(
     path: Annotated[
         str,
-        typer.Argument(help="Tenant-relative item path, e.g. Deals/Calder/Memos/draft.docx"),
+        typer.Argument(help="Tenant-relative item path, e.g. Deals/Example/Memos/draft.docx"),
     ],
     new_name: Annotated[
         str,
@@ -1459,7 +1540,7 @@ def bridge_rename_top(
 
 @bridge_app.command("search", help="Search SharePoint for items matching a query (read).")
 def bridge_search_top(
-    query: Annotated[str, typer.Argument(help="Free-text query, e.g. Calder")],
+    query: Annotated[str, typer.Argument(help="Free-text query, e.g. Example")],
     folder: Annotated[
         str | None,
         typer.Option("--folder", help="Scope the search to this tenant-relative folder."),
@@ -1481,11 +1562,11 @@ def bridge_search_top(
 def bridge_move_top(
     path: Annotated[
         str,
-        typer.Argument(help="Source item path, e.g. Deals/Calder/Memos/draft.docx"),
+        typer.Argument(help="Source item path, e.g. Deals/Example/Memos/draft.docx"),
     ],
     dest_folder: Annotated[
         str,
-        typer.Argument(help="Destination folder, e.g. Deals/Calder/Final"),
+        typer.Argument(help="Destination folder, e.g. Deals/Example/Final"),
     ],
     new_name: Annotated[
         str | None,
@@ -1506,7 +1587,7 @@ def bridge_move_top(
 def bridge_delete_top(
     path: Annotated[
         str,
-        typer.Argument(help="Tenant-relative item path, e.g. Deals/Calder/Memos/obsolete.docx"),
+        typer.Argument(help="Tenant-relative item path, e.g. Deals/Example/Memos/obsolete.docx"),
     ],
     yes: Annotated[
         bool,

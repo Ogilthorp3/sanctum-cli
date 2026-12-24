@@ -12,10 +12,16 @@ import pytest
 
 from sanctum_cli.commands import onboard
 from sanctum_cli.gear.types import DiscoveredDevice, HausInventory
+from sanctum_cli.keychain import KeychainEntryMissingError
+
+
+def _empty_keychain(account: str, service: str) -> str:
+    raise KeychainEntryMissingError(f"no {service} for {account}")
 
 
 @pytest.fixture(autouse=True)
 def _no_side_effects(monkeypatch):
+    monkeypatch.setattr("sanctum_cli.keychain.read", _empty_keychain)
     monkeypatch.setattr(onboard, "store_device_secret", lambda **k: None)
     monkeypatch.setattr(onboard, "_revoke_device_secret", lambda **k: None)
     recorded = {}

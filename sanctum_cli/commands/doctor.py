@@ -20,7 +20,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from sanctum_cli import config
+from sanctum_cli import brain, config, service_user, upkeep
 from sanctum_cli.errors import LocalError
 from sanctum_cli.providers import Provider, make_provider
 from sanctum_cli.providers.base import HealthSnapshot
@@ -125,8 +125,23 @@ class Report:
 # ─── Probes ─────────────────────────────────────────────────────────
 
 
+def _resting() -> list[str]:
+    """The services that are away on purpose: the user stopped them, or they make room."""
+    from sanctum_cli.commands import haus_cmd
+
+    return haus_cmd.services_away()[1] if haus_cmd.has_daily_upkeep() else []
+
+
+def _expected_services() -> list[str]:
+    """What must run in a haus. A service that the user stopped is no fault."""
+    if not haus_tier_present():
+        return []
+    resting = _resting()
+    return [label for label in ("haus.sanctum.force-flow",) if label not in resting]
+
+
 def _agents() -> list[AgentRow]:
-    expected_labels = ["haus.sanctum.force-flow"] if haus_tier_present() else []
+    expected_labels = _expected_services()
     if not shutil.which("launchctl"):
         return []
     try:
@@ -222,7 +237,33 @@ def _provider(name: str, p: Provider) -> ProviderRow:
 
 
 def _providers(cfg: config.Config) -> list[ProviderRow]:
-    """Probe all three providers in parallel, bounded by per-call timeouts."""
+    """Probe all three providers in parallel, bounded by per-call timeouts.
+
+    A provider that nobody set up is no fault: most people have 1 of the 3.
+    """
+    from sanctum_cli.commands import chat, haus_cmd
+
+    in_use = {*cfg.cli.providers.model_fields_set, chat.who_answers(cfg.cli)}
+    if haus_cmd.is_rust_suite_installed() and haus_cmd.has_local_model(haus_cmd.load_rust_state()):
+        in_use.add("mlx_local")
+    resting = [label for label in _resting() if label in (brain.SERVICE, upkeep.PROXY)]
+    is_ours = chat._goes_through_the_proxy("mlx_local", cfg.cli)
+
+    def no_fault(name: str) -> str:
+        """Why it is no fault that this provider does not answer. Else ""."""
+        if name == "mlx_local" and is_ours and resting:
+            return haus_cmd.why_they_rest(resting)
+        return "" if name in in_use else "not set up"
+
+    return [
+        replace(row, status="REPORTING", detail=why)
+        if row.status != "OPERATIONAL" and (why := no_fault(row.name))
+        else row
+        for row in _probe_providers(cfg)
+    ]
+
+
+def _probe_providers(cfg: config.Config) -> list[ProviderRow]:
     names = ("claude", "gemini", "mlx_local")
     rows: list[ProviderRow] = []
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
@@ -460,23 +501,26 @@ def collect(cfg: config.Config) -> Report:
 
 
 def _print_service_user_wave1() -> None:
-    """Haus-tier: show whether wave-1 control plane runs as UserName=sanctum."""
-    try:
-        from sanctum_cli import service_user as su
-    except Exception:
+    """Haus-tier: show whether wave-1 control plane runs as UserName=sanctum.
+
+    The self-test decides. A normal install runs in the account of the user, and the separate
+    user is an extra there: no fault when it is missing.
+    """
+    from sanctum_cli.commands import self_test
+
+    if not haus_tier_present():
         return
-    if not su.haus_tier_present():
+    result = self_test.probe_service_user_wave1()
+    if result.not_applicable:
         return
-    report = su.check_wave1()
-    if not report.applicable:
-        return
-    status: Status = "OPERATIONAL" if report.ok else "FAILED"
+    status: Status = "OPERATIONAL" if result.passed else "FAILED"
     detail = (
         "proxyd/force-flow/memory-vault as sanctum"
-        if report.ok
-        else "run: sanctum service-user install"
+        if result.passed
+        else service_user.way_back() or "run: sanctum service-user install"
     )
-    console.print(f"[bold]Service principal (wave-1)[/]  {_color(status)}  {detail}")
+    line = f"[bold]Service principal (wave-1)[/]  {_color(status)}  {detail}"
+    console.print(line, soft_wrap=True)  # the way back is a command for copy and paste
     console.print()
 
 
