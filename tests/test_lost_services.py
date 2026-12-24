@@ -19,7 +19,7 @@ from typer.testing import CliRunner
 
 from sanctum_cli import config, service_user, upkeep
 from sanctum_cli.cli import app
-from sanctum_cli.commands import agent, doctor, haus_cmd, self_test
+from sanctum_cli.commands import agent, doctor, dragon, haus_cmd, self_test
 from sanctum_cli.hive import tb5_cluster
 
 runner = CliRunner()
@@ -620,6 +620,42 @@ def test_an_install_removes_the_valve_and_ends_the_stop(launchd: Launchd, starts
     assert code == 0, output
     assert not launchd.has_a_job_for(VALVE)
     assert agent.stopped_by_user() == (set() if starts_them else {BRAIN})
+
+
+CODER = "haus.sanctum.mlx-coder"
+
+
+@pytest.mark.usefixtures("nothing_to_download")
+@pytest.mark.parametrize("with_a_model", [False, True])
+@pytest.mark.parametrize("its_own_tools", [False, True])
+def test_a_brain_without_a_model_gets_no_job(
+    launchd: Launchd, monkeypatch: pytest.MonkeyPatch, with_a_model: bool, its_own_tools: bool
+) -> None:
+    """It ended at once, and macOS started it again every 15 seconds, for good."""
+    launchd.install(BRAIN, CODER)
+    monkeypatch.setattr(haus_cmd, "detect_ram_gb", lambda: 64)
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: its_own_tools)
+    jobs: list[str] = []
+    monkeypatch.setattr(
+        haus_cmd,
+        "write_and_bootstrap_launchagents",
+        lambda specs, **_k: jobs.extend(spec["Label"] for spec in specs) or [],
+    )
+    if with_a_model:
+        for model in (dragon.MODEL_27B, dragon.MODEL_9B):
+            folder = Path.home() / "models" / "mlx" / model.split("/")[-1]
+            folder.mkdir(parents=True)
+            (folder / "model.safetensors").touch()
+    code, output = said_by("haus", "install", "--skip-model", "--force")
+    assert code == 0, output
+    assert "haus.sanctum.proxyd" in jobs
+    assert [label for label in jobs if label in (BRAIN, CODER)] == ([BRAIN, CODER] if with_a_model else [])
+    stays = with_a_model or its_own_tools
+    assert [launchd.has_a_job_for(label) for label in (BRAIN, CODER)] == [stays, stays]
+    assert ("sanctum-mlx=no model yet" in output) is not with_a_model
+    if not its_own_tools:
+        reason = self_test.probe_coder_cathedral().reason
+        assert ("there is no model on this Mac yet" in reason) is not with_a_model
 
 
 @pytest.mark.parametrize("who", ["is_operator_haus", "is_fleet_satellite_or_pinned"])

@@ -391,9 +391,19 @@ def download_and_install_rust_suite(
 
 # In the state of the suite, while nobody has seen its programs work since they changed.
 NO_ANSWER_YET = "no_answer_yet"
-TRY_THE_DOWNLOAD_AGAIN = (
-    "Check your internet connection, then run [cyan]sanctum haus install[/] again."
-)
+
+
+def _after_a_failed_download(exc: Exception) -> str:
+    """The next step. Empty when the error names it already."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return (
+            "The server answered with an error, so your connection works. Run "
+            "[cyan]sanctum haus install[/] again later. When that does not help, run "
+            "[cyan]sanctum bug-report[/]."
+        )
+    if isinstance(exc, httpx.HTTPError):
+        return "Check your internet connection, then run [cyan]sanctum haus install[/] again."
+    return ""
 
 
 def kept_suite_dir() -> Path:
@@ -574,10 +584,14 @@ def _remove_retired_services() -> None:
     if now := suite_files(load_rust_state()):
         _remove_programs_that_left(RETIRED_PROGRAMS, now)
     for label in RETIRED_LAUNCHAGENTS:
-        plist_path = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
-        if plist_path.is_file():
-            _launchctl("bootout", f"gui/{os.getuid()}/{label}")
-            plist_path.unlink(missing_ok=True)  # the heartbeat can do the same at this moment
+        _remove_job(label)
+
+
+def _remove_job(label: str) -> None:
+    plist_path = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
+    if plist_path.is_file():
+        _launchctl("bootout", f"gui/{os.getuid()}/{label}")
+        plist_path.unlink(missing_ok=True)  # the heartbeat can do the same at this moment
 
 
 def services_in_launchd() -> dict[str, bool]:
@@ -2201,8 +2215,8 @@ def haus_install(
             )
         except Exception as exc:
             console.print(f"[red]Rust suite install failed:[/] {exc}{_undo_half_an_update()}")
-            if isinstance(exc, httpx.HTTPError):
-                console.print(TRY_THE_DOWNLOAD_AGAIN)
+            if next_step := _after_a_failed_download(exc):
+                console.print(next_step)
             raise typer.Exit(code=1) from exc
         console.print(f"  [green]✓[/] Installed {len(binaries)} signed Rust artifacts into {bin_dir}")
 
@@ -2227,8 +2241,8 @@ def haus_install(
             download_hf_snapshot(hf_repo, model_dir)
         except Exception as exc:
             console.print(f"[red]Model download failed:[/] {exc}")
-            if isinstance(exc, httpx.HTTPError):
-                console.print(f"{TRY_THE_DOWNLOAD_AGAIN} It keeps each file that is complete.")
+            if next_step := _after_a_failed_download(exc):
+                console.print(f"{next_step} It keeps each file that is complete.")
             raise typer.Exit(code=1) from exc
         if adapter_dir is not None:
             console.print(f"  Installing Dragon champion LoRA ({dragon_rel['dragon_tag']})…")
@@ -2312,6 +2326,12 @@ def haus_install(
         ablation_path=ablation_path,
         prewarm_path=prewarm_path,
     )
+    folders = {upkeep.BRAIN: model_dir, "haus.sanctum.mlx-coder": coder_model_dir}
+    empty = [label for label in folders if skip_model and not has_local_model(folders, label)]
+    # A brain without a model ends at once, and macOS would start it again every 15 seconds.
+    specs = [spec for spec in specs if spec["Label"] not in empty]
+    for label in empty if has_daily_upkeep() else ():
+        _remove_job(label)
     if not skip_boot:
         agent.save_stopped(set())
     written = write_and_bootstrap_launchagents(
@@ -2369,7 +2389,7 @@ def haus_install(
             f"\n  Live probes: presidio={'[green]UP[/]' if presidio_ok else '[yellow]starting[/]'} · "
             f"memory={'[green]UP[/]' if mem_ok else '[yellow]starting[/]'} · "
             f"proxyd={'[green]UP[/]' if proxyd_ok else '[yellow]starting[/]'} · "
-            f"sanctum-mlx={'[green]UP[/]' if mlx_ok else '[yellow]loading GPU weights[/]'}"
+            f"sanctum-mlx={'[green]UP[/]' if mlx_ok else '[dim]no model yet[/]' if upkeep.BRAIN in empty else '[yellow]loading GPU weights[/]'}"
         )
 
         if not skip_model:

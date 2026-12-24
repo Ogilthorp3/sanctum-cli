@@ -345,16 +345,16 @@ def probe_coder_cathedral() -> ProbeResult:
     ok = _tcp_reachable("127.0.0.1", 3301, 1.5)
     if ok:
         return ProbeResult(True, "port reachable")
+    if skipped := _no_model_yet("coder_model_dir"):
+        return skipped
     if not haus_cmd.uses_a_coder():
         return ProbeResult(
             True,
             not_applicable=True,
             reason="single-cathedral tier (<60 GB RAM): coder runs on primary :1337",
         )
-    return (
-        _no_model_yet("coder_model_dir")
-        or _rests("haus.sanctum.mlx-coder")
-        or ProbeResult(False, f"no response on :3301{_start_it()}")
+    return _rests("haus.sanctum.mlx-coder") or ProbeResult(
+        False, f"no response on :3301{_start_it()}"
     )
 
 

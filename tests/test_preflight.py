@@ -105,18 +105,29 @@ def test_a_full_disk_stops_the_install(mac: Any) -> None:
     assert _install("--skip-model")[0]
 
 
+NO_CONNECTION = "Check your internet connection, then run sanctum haus install again."
+NO_FAULT_OF_YOURS = "The server answered with an error, so your connection works."
+
+
+def _from_the_server(status: int) -> httpx.HTTPStatusError:
+    there = httpx.Request("GET", "https://github.com/suite.tar.gz")
+    return httpx.HTTPStatusError(f"{status}", request=there, response=httpx.Response(status))
+
+
 @pytest.mark.parametrize(
-    ("error", "helps"),
+    ("error", "step"),
     [
-        (httpx.ConnectError("[Errno 61] Connection refused"), True),
-        (httpx.ReadTimeout("timed out"), True),
-        (ValueError("SHA-256 mismatch"), False),
+        (httpx.ConnectError("[Errno 61] Connection refused"), NO_CONNECTION),
+        (httpx.ReadTimeout("timed out"), NO_CONNECTION),
+        (_from_the_server(404), NO_FAULT_OF_YOURS),
+        (_from_the_server(503), NO_FAULT_OF_YOURS),
+        (ValueError("SHA-256 mismatch"), ""),
     ],
 )
-def test_a_download_without_a_connection_names_the_next_step(
-    mac: Any, monkeypatch: pytest.MonkeyPatch, error: Exception, helps: bool
+def test_a_failed_download_names_the_next_step(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, error: Exception, step: str
 ) -> None:
-    """It said "Connection refused", and nothing else."""
+    """It said "Connection refused", and nothing else. Later, each error was the connection."""
     mac()
 
     def download(*_a: Any, **_k: Any) -> None:
@@ -125,7 +136,15 @@ def test_a_download_without_a_connection_names_the_next_step(
     monkeypatch.setattr(haus_cmd, "download_and_install_rust_suite", download)
     text = _install()[1]
     assert str(error) in text
-    assert ("Check your internet connection, then run sanctum haus install again." in text) is helps
+    assert [s for s in (NO_CONNECTION, NO_FAULT_OF_YOURS) if s in text] == ([step] if step else [])
+
+    monkeypatch.setattr(haus_cmd, "download_and_install_rust_suite", lambda *_a, **_k: ("a" * 64, []))
+    monkeypatch.setattr(haus_cmd, "ensure_local_tokens", lambda *_a, **_k: None)
+    monkeypatch.setattr(haus_cmd, "download_hf_snapshot", download)
+    text = _install()[1]
+    assert "Model download failed" in text
+    assert [s for s in (NO_CONNECTION, NO_FAULT_OF_YOURS) if s in text] == ([step] if step else [])
+    assert ("It keeps each file that is complete." in text) is bool(step)
 
 
 def test_what_is_already_there_does_not_need_room_again(mac: Any) -> None:

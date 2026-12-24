@@ -202,8 +202,10 @@ Updates and services:
 - **The self-test names the command that helps.** A Mac without a model, or without Node, is no fault.
   `sanctum haus start` without a Rust suite is one, and says so. After an uninstall, or after an install
   that stopped halfway, `sanctum chat` names `sanctum haus install`.
-- **An engine download without a connection names the next step.** Before, it said only "Connection
-  refused".
+- **An engine download that fails names the next step,** and whether your connection or the server is the
+  reason. Before, it said only "Connection refused".
+- **Without a model, the brain gets no job.** After `sanctum haus install --skip-model`, macOS started it
+  again every 15 seconds.
 - **`sanctum haus seats --enable` tells you when a seat stays silent,** and what to do.
 - **`sanctum logs` finds the logs of a normal install.** Before, it looked in the folder of an older
   setup.
