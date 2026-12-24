@@ -357,7 +357,7 @@ def test_a_long_list_of_errors_is_cut(haus: Haus, capsys: pytest.CaptureFixture[
     _restic_says(haus, *["operation not permitted"] * 40)
     assert not haus.tick()
     assert "saved without 40 files" in daily.load_state().problem
-    out = capsys.readouterr().out
+    out = " ".join(capsys.readouterr().out.split())  # a long folder name breaks the lines
     assert out.count("operation not permitted") == backup.ERROR_LINES_SHOWN
     assert "and 30 more files" in out
 
