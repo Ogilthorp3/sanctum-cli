@@ -507,7 +507,8 @@ def tailnet_apply(
         )
     token, source = _resolve_token()
     if token is None:
-        keychain.must_be_open()
+        if source == "none":
+            keychain.must_be_open()
         _fail(LocalError("no working Tailscale API credential", fix="run: sanctum tailnet creds"))
 
     # Validate (non-mutating server-side; safe in dry-run).

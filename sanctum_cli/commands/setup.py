@@ -685,6 +685,7 @@ def _act_provider(kind: str, key: str) -> dict[str, Any]:
         return {"ok": False, "detail": "unknown provider"}
     key = key.strip()
     if not key and not onboard.key_on_this_mac(kind):
+        keychain.must_be_open()  # nobody can look into a locked one: a key can be there
         return {"ok": False, "detail": "enter an API key, or skip this step"}
     try:
         found = onboard.connect(kind, key)

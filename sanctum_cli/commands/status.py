@@ -130,6 +130,7 @@ def probe_backup(repo: str, password_env: dict[str, str]) -> BackupInfo:
             timeout=RESTIC_TIMEOUT_S,
             check=False,
             env=password_env,
+            stdin=subprocess.DEVNULL,  # else restic waits for a password that nobody sees it ask for
         )
     except subprocess.TimeoutExpired:
         return BackupInfo(repo, None, None, None, "UNKNOWN", "restic timed out")
@@ -242,6 +243,16 @@ def _repo_password_env(
         return dict(base_env)
 
 
+def _probe(repo: str, env: dict[str, str], locked: str) -> BackupInfo:
+    """``locked``: why nobody could read the password. Then a failure is no fault of the store."""
+    # The user can give the password in the environment, and a log knows the backups on a disk.
+    if not locked or repo.startswith("/Volumes/") or any("RESTIC_PASSWORD" in name for name in env):
+        row = probe_backup(repo, env)
+        if not locked or row.last_snapshot_iso or row.snapshot_count == 0:
+            return row
+    return BackupInfo(repo, None, None, None, "UNKNOWN", locked)
+
+
 # ─── Aggregator ─────────────────────────────────────────────────────
 
 
@@ -252,11 +263,11 @@ def collect_backups(cfg: config.Config) -> list[BackupInfo]:
     backups: list[BackupInfo] = []
     cb = cfg.cli.cloud_backup
     if cb is not None:
+        locked = ""
         try:
-            keychain.must_be_open()  # without the password, a good backup looks like a broken one
+            keychain.must_be_open()
         except KeychainLockedError as exc:
-            repos = [repo.repo for repo in (cb.primary, cb.secondary) if repo is not None]
-            return [BackupInfo(repo, None, None, None, "UNKNOWN", exc.words) for repo in repos]
+            locked = exc.words
         base_env = dict(_os.environ)
         cache: dict[tuple[str, str], str] = {}
         targets: list[tuple[str, dict[str, str]]] = []
@@ -265,10 +276,10 @@ def collect_backups(cfg: config.Config) -> list[BackupInfo]:
         if cb.secondary is not None:
             targets.append((cb.secondary.repo, _repo_password_env(cb.secondary, base_env, cache)))
         if len(targets) == 1:
-            backups.append(probe_backup(*targets[0]))
+            backups.append(_probe(*targets[0], locked))
         elif len(targets) > 1:
             with ThreadPoolExecutor(max_workers=len(targets)) as pool:
-                futures = [pool.submit(probe_backup, repo, env) for repo, env in targets]
+                futures = [pool.submit(_probe, repo, env, locked) for repo, env in targets]
                 backups.extend(f.result() for f in futures)
     return backups
 

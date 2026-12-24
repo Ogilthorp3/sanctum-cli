@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import shutil
+import subprocess
 import webbrowser
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -13,7 +16,7 @@ from typer.testing import CliRunner
 
 from sanctum_cli import apple_dev, config, keychain
 from sanctum_cli.cli import app
-from sanctum_cli.commands import doctor, module, status, tailnet
+from sanctum_cli.commands import doctor, module, onboard, self_test, setup, status, tailnet
 from sanctum_cli.errors import ExitCode
 from sanctum_cli.modules.manifest import ManifestError
 
@@ -38,7 +41,6 @@ def _a_locked_keychain(monkeypatch: pytest.MonkeyPatch) -> None:
         "cloud setup --backend gdrive",
         "tailnet creds",
         "onboard",
-        "onboard --yes",
         "keychain test",
     ],
 )
@@ -94,16 +96,97 @@ def test_tailnet_apply_does_not_send_the_user_for_a_new_credential(
     assert "tailnet creds" not in result.output
 
 
-def test_a_good_backup_does_not_look_broken() -> None:
+def _stores(*repos: str) -> config.Config:
     key = {"service": "sanctum-backup-key", "account": "sanctum-backup"}
-    stores = {slot: {"repo": f"/Volumes/{slot}", "keychain": key} for slot in ("primary", "secondary")}
+    slots = zip(("primary", "secondary"), repos, strict=False)
     cfg = config.load()
-    cfg.cli.cloud_backup = config.CloudBackup.model_validate(stores)
+    cfg.cli.cloud_backup = config.CloudBackup.model_validate(
+        {slot: {"repo": repo, "keychain": key} for slot, repo in slots}
+    )
+    return cfg
+
+
+def test_a_good_backup_does_not_look_broken(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a password, restic says no. That is no fault of the store."""
+    asked: list[str] = []
+
+    def no(cmd: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        asked.append(cmd[2])
+        assert kw["stdin"] is subprocess.DEVNULL, "restic waits for a password from the keyboard"
+        return subprocess.CompletedProcess(cmd, 1, "", "an empty password is not allowed")
+
+    monkeypatch.setattr(subprocess, "run", no)
+    cfg = _stores("b2:mine", "/Volumes/Disk/store")
     seen = [(row.repo, row.status, row.detail) for row in status.collect_backups(cfg)]
-    assert seen == [(f"/Volumes/{slot}", "UNKNOWN", UNLOCK) for slot in stores]
+    assert seen == [(repo, "UNKNOWN", UNLOCK) for repo in ("b2:mine", "/Volumes/Disk/store")]
+    assert asked == ["/Volumes/Disk/store"], "a cloud store lets the user wait for nothing"
     assert [(row.repo, row.status, row.detail) for row in doctor._repos(cfg)] == seen
+
+
+@pytest.mark.parametrize(
+    ("snapshots", "answer"),
+    [([{"time": datetime.now(tz=UTC).isoformat()}], "OPERATIONAL"), ([], "DEGRADED")],
+)
+def test_a_password_from_the_environment_is_enough(
+    snapshots: list[dict[str, str]], answer: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RESTIC_PASSWORD_FILE", "/a/file")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, json.dumps(snapshots), ""),
+    )
+    assert [row.status for row in status.collect_backups(_stores("b2:mine"))] == [answer]
+
+
+def test_the_log_still_knows_the_backups_on_a_disk(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime.now(tz=UTC).isoformat()
+    row = status.BackupInfo("/Volumes/Disk/store", now, "0s", None, "OPERATIONAL", "from the log")
+    monkeypatch.setattr(status, "probe_backup", lambda *_a: row)
+    assert status.collect_backups(_stores("/Volumes/Disk/store")) == [row]
+
+
+def test_the_self_test_does_not_say_that_there_is_no_backup(monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _stores("b2:mine")
+    monkeypatch.setattr(config, "load", lambda: cfg)
+    monkeypatch.setattr(self_test, "_nothing_set_up_yet", lambda: False)
+    result = self_test.probe_backup_recent()
+    assert not result.passed
+    assert result.detail == f"the backup could not be checked: {UNLOCK}"
 
 
 def test_a_module_that_needs_a_secret_names_the_command() -> None:
     with pytest.raises(ManifestError, match=UNLOCK):
         module._real_keychain_mint("sanctum", "a-key")
+
+
+def test_the_setup_page_does_not_say_that_there_is_no_key() -> None:
+    """With an empty field, which means the key that is on this Mac."""
+    with pytest.raises(keychain.KeychainLockedError):
+        setup._act_provider("gemini", "")
+
+
+def test_tailnet_apply_does_not_blame_the_keychain_for_a_credential_from_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TS_OAUTH_CLIENT_ID", "id")
+    monkeypatch.setenv("TS_OAUTH_SECRET", "too old")
+    monkeypatch.setattr(tailnet, "_mint_oauth_token", lambda *_a: None)
+    policy = tmp_path / "acl.hujson"
+    policy.write_text("{}", encoding="utf-8")
+    result = CliRunner().invoke(app, ["tailnet", "apply", "--acl", str(policy)])
+    assert result.exit_code == ExitCode.LOCAL_ERROR
+    assert "no working Tailscale API credential" in result.output
+
+
+def test_onboard_with_yes_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody types a key there. The setup of a store looks at the Keychain itself."""
+    monkeypatch.setattr(onboard, "_run_data_chapter", lambda **_kw: onboard.CanaryOutcome.NO_BACKUP)
+    result = CliRunner().invoke(app, ["onboard", "--yes"])
+    assert result.exit_code == 0, result.output
+
+
+def test_a_refused_onboard_writes_nothing() -> None:
+    config.instance_path().unlink()
+    assert CliRunner().invoke(app, ["onboard"]).exit_code == ExitCode.LOCAL_ERROR
+    assert not config.instance_path().exists()
