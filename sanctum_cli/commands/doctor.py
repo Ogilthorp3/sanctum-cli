@@ -229,7 +229,7 @@ def _providers(cfg: config.Config) -> list[ProviderRow]:
     from sanctum_cli.commands import chat, haus_cmd
 
     in_use = {*cfg.cli.providers.model_fields_set, chat.who_answers(cfg.cli)}
-    if haus_cmd.is_rust_suite_installed():
+    if haus_cmd.is_rust_suite_installed() and haus_cmd.has_local_model(haus_cmd.load_rust_state()):
         in_use.add("mlx_local")
     return [
         row

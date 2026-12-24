@@ -22,6 +22,8 @@ if TYPE_CHECKING:
     from decimal import Decimal
     from pathlib import Path
 
+    import httpx
+
 
 class Capability(Flag):
     """What a provider can do. Combined as bitflags."""
@@ -91,6 +93,36 @@ class ChatOpts:
     temperature: float | None = None
 
 
+#: Why an answer ended early: in the words of the OpenAI API, and in the words that we use.
+ENDED_EARLY = {"length": "max_tokens", "content_filter": "refusal"}
+
+_WRONG_KEY = (
+    "AuthenticationError",
+    "authentication_error",
+    "API key not valid",
+    "API key expired",
+    "PERMISSION_DENIED",
+)
+
+
+def is_key_problem(problem: str) -> bool:
+    """Anthropic or Google does not accept the API key."""
+    return any(sign in problem for sign in _WRONG_KEY)
+
+
+def lines_of(response: httpx.Response) -> Iterator[str]:
+    """The lines of a streamed answer.
+
+    ``httpx.Response.iter_lines`` also ends a line at U+2028 or U+0085. A model can write these
+    characters, and then that piece of its answer was lost.
+    """
+    rest = b""
+    for piece in response.iter_bytes():
+        *lines, rest = (rest + piece).split(b"\n")
+        yield from (line.decode("utf-8", "replace").rstrip("\r") for line in lines)
+    yield rest.decode("utf-8", "replace").rstrip("\r")
+
+
 class Provider(ABC):
     """Interface every provider must implement.
 
@@ -101,6 +133,8 @@ class Provider(ABC):
 
     name: str
     capabilities: Capability
+    #: Why the last answer ended early: ``max_tokens``, ``refusal``, or another word of the server.
+    stop_reason: str | None = None
 
     @abstractmethod
     def chat(self, messages: list[Message], opts: ChatOpts) -> Iterator[str]:

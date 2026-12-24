@@ -20,7 +20,7 @@ from sanctum_cli import brain, config, haus, proxyd, telemetry
 from sanctum_cli.commands import haus_cmd
 from sanctum_cli.errors import LocalError, ProviderError, UserError
 from sanctum_cli.keychain import KeychainEntryMissingError
-from sanctum_cli.providers import ChatOpts, Message, make_provider
+from sanctum_cli.providers import ChatOpts, Message, is_key_problem, make_provider
 from sanctum_cli.router import Decision, Flags, Intent, route
 
 ProviderName = Literal["claude", "gemini", "mlx_local"]
@@ -101,10 +101,13 @@ def chat_command(
         except Exception as exc:
             msg = f"{decision.provider} call failed: {type(exc).__name__}: {exc}"
             raise ProviderError(msg, fix=_next_step(decision.provider, msg, cfg.cli)) from exc
-        ended = getattr(p, "stop_reason", None)
+        ended = p.stop_reason
         if ended == "refusal":
             msg = f"{decision.provider} declined to answer this question"
             raise ProviderError(msg, fix="ask it in other words, or ask another model")
+        if ended == "max_tokens" and not said_something:
+            msg = f"{decision.provider} reached the limit while it was still thinking"
+            raise ProviderError(msg, fix="give a higher `--max-tokens`, or leave it out")
         if not said_something:
             msg = f"{decision.provider} gave an empty answer"
             raise ProviderError(msg, fix=_next_step(decision.provider, msg, cfg.cli))
@@ -162,7 +165,7 @@ def _no_model(wanted: ProviderName | None) -> UserError:
 def _next_step(provider: ProviderName, problem: str, cfg: config.CliConfig) -> str:
     """What the user can do about ``problem``."""
     if provider in _SET_UP:
-        no_key = any(sign in problem for sign in ("Keychain entry missing", "AuthenticationError"))
+        no_key = "Keychain entry missing" in problem or is_key_problem(problem)
         if provider not in cfg.providers.model_fields_set or no_key:
             return _SET_UP[provider][1]
         if "NotFoundError" in problem:
@@ -172,13 +175,21 @@ def _next_step(provider: ProviderName, problem: str, cfg: config.CliConfig) -> s
             )
         if "temperature" in problem:
             return "leave `--temperature` out: this model does not take it"
+        if "credit balance" in problem:
+            return "add credit to your account: https://platform.claude.com/settings/billing"
         return "run `sanctum doctor` to probe provider health"
-    if not _goes_through_the_proxy(provider, cfg):
+    named_by_the_user = haus_cmd.has_daily_upkeep() and not haus_cmd.is_rust_suite_installed()
+    if named_by_the_user or not _goes_through_the_proxy(provider, cfg):
         return f"check that the server at {cfg.providers.mlx_local.endpoint} runs"
-    if haus_cmd.has_daily_upkeep() and not haus_cmd.is_rust_suite_installed():
-        return "`sanctum haus install` brings the local brain back"  # it was here once
     if haus_cmd.is_rust_suite_installed() and not haus_cmd.has_local_model(haus_cmd.load_rust_state()):
         return "there is no model on this Mac yet, and `sanctum haus install` downloads it"
+    if "'413 " in problem:
+        return (
+            "this text is too long for the model on this Mac, which takes about 24,000 words. "
+            "Give it a shorter one, or ask Claude or Gemini with your own key"
+        )
+    if "no answer within" in problem:  # a start would stop the load, and begin again
+        return "the model may still be loading. Ask again in some minutes"
     if "CERTIFICATE_VERIFY_FAILED" not in problem:
         return (
             "start the local brain with `sanctum haus start`, "
@@ -199,6 +210,9 @@ def _resolve_prompt(prompt: str | None, file: Path | None) -> str:
     if file is not None:
         try:
             return file.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            msg = f"{file} is not a text file"
+            raise UserError(msg, fix="`--file` takes plain text. Save the file as text first") from exc
         except OSError as exc:
             msg = f"cannot read --file {file}: {exc}"
             raise UserError(msg, fix="check the path and permissions") from exc

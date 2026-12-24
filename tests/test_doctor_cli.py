@@ -199,18 +199,25 @@ def test_doctor_failed_provider_degrades_overall(
         (True, "cli:\n  default_provider: claude\n  providers: {claude: {via: direct}}\n",
          {"claude", "mlx_local"}),
         (True, "", {"mlx_local"}),
+        # `sanctum haus install --skip-model`, with a key: nobody asks for a local answer.
+        ("no model", "cli:\n  default_provider: claude\n  providers: {claude: {via: direct}}\n",
+         {"claude"}),
     ],
 )
 def test_a_provider_that_nobody_set_up_is_no_fault(
     minimal_instance_yaml: Path,
     monkeypatch: pytest.MonkeyPatch,
-    engine: bool,
+    engine: bool | str,
     cli: str,
     faults: set[str],
 ) -> None:
     minimal_instance_yaml.write_text(minimal_instance_yaml.read_text() + cli, encoding="utf-8")
-    monkeypatch.setattr("sanctum_cli.haus.is_present", lambda _component: engine)
-    monkeypatch.setattr("sanctum_cli.commands.haus_cmd.is_rust_suite_installed", lambda: engine)
+    there = bool(engine)
+    monkeypatch.setattr("sanctum_cli.haus.is_present", lambda _component: there)
+    monkeypatch.setattr("sanctum_cli.commands.haus_cmd.is_rust_suite_installed", lambda: there)
+    monkeypatch.setattr(
+        "sanctum_cli.commands.haus_cmd.has_local_model", lambda _state: engine is True
+    )
     cfg = config.load(minimal_instance_yaml)
     down = _Fake(ok=False, detail="connection refused")
     with patch("sanctum_cli.commands.doctor.make_provider", return_value=down):

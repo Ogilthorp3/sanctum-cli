@@ -132,6 +132,19 @@ def _satellite_without_override() -> bool:
     return config.instance_role() == "satellite"
 
 
+def _engine_is_here() -> bool:
+    """The certificates are the sign of a hub that its own tools look after.
+
+    With the public suite they are no sign: an uninstall leaves them there, and so does an
+    install that stopped in the middle.
+    """
+    from sanctum_cli.commands import haus_cmd
+
+    if haus_cmd.has_daily_upkeep():
+        return haus_cmd.is_rust_suite_installed()
+    return _CA_CERT.is_file()
+
+
 def is_present(component: Component) -> bool:
     """Cheap, non-blocking check of whether *component*'s infra is here.
 
@@ -145,7 +158,7 @@ def is_present(component: Component) -> bool:
     if component in _HUB_COMPONENTS and _satellite_without_override():
         return False
     if component == "council":
-        return any(_env_set(e) for e in _COUNCIL_ENVS) or _CA_CERT.is_file()
+        return any(_env_set(e) for e in _COUNCIL_ENVS) or _engine_is_here()
     if component == "bridge":
         if _env_set(_BRIDGE_ENV) or _CA_CERT.is_file():
             return True

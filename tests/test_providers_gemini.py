@@ -5,6 +5,8 @@ from __future__ import annotations
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from sanctum_cli.config import GeminiProvider as GeminiProviderConfig
 from sanctum_cli.config import KeychainRef
 from sanctum_cli.providers.base import ChatOpts, Message, Usage
@@ -108,18 +110,28 @@ def test_chat_passes_max_tokens_and_temperature() -> None:
     assert config_arg["temperature"] == 0.5
 
 
-def test_health_ok() -> None:
+@pytest.mark.parametrize(
+    ("model", "asked"),
+    [
+        ("gemini-3.8-flash", "gemini-3.8-flash"),
+        ("gemini-2.5-pro", "gemini-3.8-flash"),  # Google answers the old name with the new model
+        ("a-model-of-the-user", "a-model-of-the-user"),
+    ],
+)
+def test_health_asks_for_the_model_of_the_chat(model: str, asked: str) -> None:
+    """Google can accept a key, and still not have the model for it."""
     client = MagicMock()
-    client.models.list.return_value = iter([MagicMock()])
     p = _make(client)
+    p._cfg = GeminiProviderConfig(model=model)
     snap = p.health()
     assert snap.ok is True
     assert snap.latency_ms is not None
+    client.models.get.assert_called_once_with(model=asked)
 
 
 def test_health_failure_carries_detail() -> None:
     client = MagicMock()
-    client.models.list.side_effect = RuntimeError("blocked")
+    client.models.get.side_effect = RuntimeError("blocked")
     p = _make(client)
     snap = p.health()
     assert snap.ok is False

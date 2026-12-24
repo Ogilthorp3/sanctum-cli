@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, cast
 import httpx
 
 from sanctum_cli.providers.base import (
+    ENDED_EARLY,
     Capability,
     ChatOpts,
     HealthSnapshot,
@@ -50,8 +51,6 @@ class ClaudeProvider(Provider):
     def __init__(self, cfg: ClaudeProviderConfig, api_key: str | None) -> None:
         self._cfg = cfg
         self._api_key = api_key
-        #: Why the last answer ended, for example ``refusal`` or ``max_tokens``. Only ``direct``.
-        self.stop_reason: str | None = None
         if cfg.via == "direct":
             from anthropic import Anthropic
 
@@ -130,6 +129,7 @@ class ClaudeProvider(Provider):
         choices = data.get("choices") or []
         if not choices:
             return
+        self.stop_reason = ENDED_EARLY.get(choices[0].get("finish_reason"))
         content = choices[0].get("message", {}).get("content", "")
         if content:
             yield content

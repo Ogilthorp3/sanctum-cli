@@ -16,10 +16,10 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from sanctum_cli import brain, haus, proxyd
+from sanctum_cli import brain, config, haus, proxyd
 from sanctum_cli.cli import app
+from sanctum_cli.commands import doctor, haus_cmd
 from sanctum_cli.commands import dragon as dragon_cmd
-from sanctum_cli.commands import haus_cmd
 from sanctum_cli.keychain import KeychainEntryMissingError
 
 if TYPE_CHECKING:
@@ -196,21 +196,56 @@ def test_a_question_does_not_wait_for_a_proxy_that_nobody_started(
     assert "sanctum haus start" in res.output
 
 
-@pytest.mark.parametrize("own_engine", [False, True])
-def test_chat_after_an_uninstall_names_the_way_back(
-    monkeypatch: pytest.MonkeyPatch, own_engine: bool
-) -> None:
-    """``sanctum uninstall`` keeps the settings and the certificates, so chat still looks for the
-    local brain. There is nothing to start any more. An operator hub never had a suite of the CLI."""
-    haus_cmd.ensure_hub_instance_yaml(Path.home() / ".sanctum" / "instance.yaml")
-    haus_cmd.mint_local_pki(Path.home() / ".sanctum" / "certs")
+@pytest.fixture
+def certificates_stay(monkeypatch: pytest.MonkeyPatch) -> None:
+    """All that an uninstall leaves of the engine, and an install that stopped in the download."""
+    for name in haus._COUNCIL_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    certs = haus_cmd.mint_local_pki(Path.home() / ".sanctum" / "certs")
+    monkeypatch.setattr(haus, "_CA_CERT", Path(certs["ca_cert"]))
     monkeypatch.setattr(proxyd, "DEFAULT_URL", "https://127.0.0.1:9")  # nobody listens there
-    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: own_engine)
+
+
+@pytest.mark.no_haus_stub
+@pytest.mark.usefixtures("certificates_stay")
+@pytest.mark.parametrize("onboarding_first", [False, True])
+def test_the_certificates_alone_are_no_engine(onboarding_first: bool) -> None:
+    """With the onboarding first, chat went to Claude, and named a port that nobody knows."""
+    if onboarding_first:
+        _write_settings({})
+    haus_cmd.ensure_hub_instance_yaml(Path.home() / SETTINGS)
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 1, res.output
+    text = " ".join(res.output.split())
+    assert "there is no model on this Mac yet" in text
+    assert "sanctum haus install" in text
+    shown = runner.invoke(app, ["status", "--json"])
+    assert json.loads(shown.stdout)["default_provider"] is None
+    rows = doctor._providers(config.load())
+    assert {(row.status, row.detail) for row in rows} == {("REPORTING", "not set up")}
+
+
+@pytest.mark.no_haus_stub
+@pytest.mark.usefixtures("certificates_stay")
+def test_a_hub_with_its_own_tools_never_had_the_suite(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
+    _write_settings({"default_provider": "mlx_local"})
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    assert "sanctum haus start" in " ".join(res.output.split())
+
+
+@pytest.mark.no_haus_stub
+@pytest.mark.usefixtures("certificates_stay")
+def test_a_proxy_that_the_user_names_needs_no_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The brain of another Mac. An install on this one does not repair it."""
+    monkeypatch.setenv(haus._COUNCIL_ENVS[0], "https://127.0.0.1:9")
+    _write_settings({"default_provider": "mlx_local"})
     res = runner.invoke(app, ["chat", "hello"])
     assert res.exit_code == 2, res.output
     text = " ".join(res.output.split())
-    assert ("`sanctum haus install` brings the local brain back" in text) is not own_engine
-    assert ("sanctum haus start" in text) is own_engine
+    assert "check that the server at https://127.0.0.1:9 runs" in text
+    assert "sanctum haus install" not in text
 
 
 @pytest.mark.parametrize("on_a_screen", [True, False])

@@ -16,12 +16,14 @@ import httpx
 
 from sanctum_cli import brain, proxyd
 from sanctum_cli.providers.base import (
+    ENDED_EARLY,
     Capability,
     ChatOpts,
     HealthSnapshot,
     Message,
     Provider,
     Usage,
+    lines_of,
 )
 
 if TYPE_CHECKING:
@@ -33,6 +35,10 @@ if TYPE_CHECKING:
 
 HEALTH_TIMEOUT_S = 2.0
 HEALTH_ANSWER_TIMEOUT_S = 10.0
+# Without a limit in the question, the local brain stops after 2,048 tokens, about 1,500 words.
+MAX_TOKENS = 8192
+# The proxy waits 300 seconds for an answer in 1 piece. A small Mac writes 15 tokens per second.
+MAX_TOKENS_IN_1_PIECE = 4096
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
@@ -96,16 +102,19 @@ class MlxLocalProvider(Provider):
         }
         if opts.max_tokens is not None:
             body["max_tokens"] = opts.max_tokens
+        elif self._is_proxy:
+            body["max_tokens"] = MAX_TOKENS if opts.stream else MAX_TOKENS_IN_1_PIECE
         if opts.temperature is not None:
             body["temperature"] = opts.temperature
         return body
 
     def chat(self, messages: list[Message], opts: ChatOpts) -> Iterator[str]:
         body = self._body(messages, opts)
+        self.stop_reason = None
         if opts.stream:
             with self._client.stream("POST", "/v1/chat/completions", json=body) as response:
                 response.raise_for_status()
-                for line in response.iter_lines():
+                for line in lines_of(response):
                     if not line.startswith("data:"):
                         continue
                     payload = line[len("data:"):].strip()
@@ -118,6 +127,8 @@ class MlxLocalProvider(Provider):
                     choices = obj.get("choices") or []
                     if not choices:
                         continue
+                    if ended := choices[0].get("finish_reason"):
+                        self.stop_reason = ENDED_EARLY.get(ended)
                     delta = choices[0].get("delta") or {}
                     text = delta.get("content")
                     if text:
@@ -129,6 +140,7 @@ class MlxLocalProvider(Provider):
         data = response.json()
         choices = data.get("choices") or []
         if choices:
+            self.stop_reason = ENDED_EARLY.get(choices[0].get("finish_reason"))
             content = choices[0].get("message", {}).get("content", "")
             if content:
                 yield content
