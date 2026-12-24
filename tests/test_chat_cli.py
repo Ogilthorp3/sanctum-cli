@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
+import sys
+import threading
+import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -10,10 +16,13 @@ import pytest
 from typer.testing import CliRunner
 
 from sanctum_cli.cli import app
+from sanctum_cli.commands import chat
+from sanctum_cli.errors import UserError
 from sanctum_cli.providers.base import HealthSnapshot, Provider
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Iterator
+    from typing import BinaryIO
 
 runner = CliRunner()
 
@@ -165,3 +174,113 @@ def test_a_text_with_another_encoding_gets_the_step_that_helps(
     text = " ".join(result.output.split())
     assert "is not plain text in UTF-8" in text
     assert "encoding Unicode (UTF-8)" in text
+
+
+@pytest.mark.parametrize("command", [["chat", "-p", "mlx_local"], ["code"]])
+def test_a_file_and_a_question_go_together(
+    full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: list[str]
+) -> None:
+    """The program refused the 2 together, and SPEC.md promises them."""
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
+    note = tmp_path / "note.txt"
+    note.write_text("Milk, eggs, bread.\n", encoding="utf-8")
+    fake = _FakeProvider(["ok"])
+    asked: list[str] = []
+    monkeypatch.setattr(fake, "chat", lambda m, _o: asked.append(m[0].content) or iter(["ok"]))
+    with patch("sanctum_cli.commands.chat.make_provider", return_value=fake):
+        result = runner.invoke(app, [*command, "-f", str(note), "What do I buy?"])
+    assert result.exit_code == 0, result.output
+    assert asked == ["Milk, eggs, bread.\n\n\nWhat do I buy?"]
+
+
+@pytest.fixture
+def pipe(monkeypatch: pytest.MonkeyPatch) -> Iterator[BinaryIO]:
+    """A real pipe as stdin of the program. The test writes into the other end."""
+    out, into = os.pipe()
+    monkeypatch.setattr(chat, "_PIPE_WAIT_S", 0.2)
+    with os.fdopen(out, encoding="utf-8") as reader, os.fdopen(into, "wb", buffering=0) as writer:
+        monkeypatch.setattr(sys, "stdin", reader)
+        yield writer
+
+
+def test_a_text_from_a_pipe_goes_along_with_the_question(pipe: BinaryIO) -> None:
+    """`cat notes.txt | sanctum chat "Sum this up"` left the text out, without a word."""
+    pipe.write("Lait, œufs, pain.".encode())
+    pipe.close()
+    assert chat._resolve_prompt("What do I buy?", None) == "Lait, œufs, pain.\n\nWhat do I buy?"
+
+
+def test_a_slow_command_in_front_of_the_pipe_gets_time(
+    pipe: BinaryIO, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`curl -s https://example.com | sanctum chat "Sum this up"`."""
+    monkeypatch.setattr(chat, "_PIPE_WAIT_S", 30)
+
+    def answer_later() -> None:
+        time.sleep(0.05)
+        pipe.write(b"the page")
+        pipe.close()
+
+    server = threading.Thread(target=answer_later)
+    server.start()
+    assert chat._resolve_prompt("Sum this up", None) == "the page\n\nSum this up"
+    server.join()
+
+
+@pytest.mark.usefixtures("pipe")
+def test_a_silent_pipe_does_not_stop_the_question(capsys: pytest.CaptureFixture[str]) -> None:
+    """Over ssh, stdin is a pipe that stays open. The program must not wait for ever."""
+    assert chat._resolve_prompt("hello", None) == "hello"
+    said = capsys.readouterr()
+    assert "Nothing came through the pipe" in said.err
+    assert said.out == ""
+
+
+def test_a_pipe_that_ends_without_a_word_is_no_text(
+    pipe: BinaryIO, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pipe.close()
+    assert chat._resolve_prompt("hello", None) == "hello"
+    assert capsys.readouterr().err == ""
+
+
+def test_the_list_of_a_loop_stays_with_the_loop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`while read -r line; do sanctum chat "$line"; done < list.txt` asks each line."""
+    names = tmp_path / "list.txt"
+    names.write_text("first\nsecond\nthird\n", encoding="utf-8")
+    with names.open(encoding="utf-8") as reader:
+        monkeypatch.setattr(sys, "stdin", reader)
+        assert chat._resolve_prompt("all", None) == "first\nsecond\nthird\n\n\nall"
+    with names.open(encoding="utf-8") as reader:
+        os.lseek(reader.fileno(), len("first\n"), os.SEEK_SET)  # the loop took its first line
+        monkeypatch.setattr(sys, "stdin", reader)
+        assert chat._resolve_prompt("first", None) == "first"
+        assert os.lseek(reader.fileno(), 0, os.SEEK_CUR) == len("first\n")
+
+
+@pytest.mark.usefixtures("pipe")
+def test_in_a_terminal_nothing_waits_for_a_text(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The normal way to ask. The silent pipe stands in for a terminal: it is open, and no pipe."""
+    monkeypatch.setattr(stat, "S_ISFIFO", lambda _mode: False)
+    assert chat._resolve_prompt("hello", None) == "hello"
+    assert capsys.readouterr().err == ""
+
+
+def test_a_program_without_stdin_asks_the_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+    assert chat._resolve_prompt("hello", None) == "hello"
+    with Path(os.devnull).open(encoding="utf-8") as nothing:
+        monkeypatch.setattr(sys, "stdin", nothing)
+        assert chat._resolve_prompt("hello", None) == "hello"
+
+
+@pytest.mark.parametrize("prompt", ["", "  ", None])
+def test_an_empty_question_is_not_sent(pipe: BinaryIO, prompt: str | None) -> None:
+    pipe.write(b"\n")
+    pipe.close()
+    with pytest.raises(UserError, match="no prompt provided"):
+        chat._resolve_prompt(prompt, None)

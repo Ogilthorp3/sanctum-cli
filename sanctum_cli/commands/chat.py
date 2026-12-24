@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+import select
+import stat
 import sys
 from pathlib import Path  # noqa: TC003 - Typer evaluates the annotation at decoration time
 from typing import TYPE_CHECKING, Annotated, Literal, cast
@@ -46,6 +48,8 @@ _TOO_LONG = (
     "request_too_large",
     "exceeds the maximum number of tokens",  # Google
 )
+#: So long can a slow command in front of the pipe need for its first word.
+_PIPE_WAIT_S = 3.0
 
 
 def chat_command(
@@ -254,26 +258,52 @@ def _next_step(provider: ProviderName, problem: str, cfg: config.CliConfig) -> s
 
 
 def _resolve_prompt(prompt: str | None, file: Path | None) -> str:
-    if prompt and file:
-        msg = "pass either a positional prompt or --file, not both"
-        raise UserError(msg)
+    """The text of ``--file`` or of a pipe, and after it the question."""
+    text = ""
     if file is not None:
+        text = _text_of(file)
+    elif (prompt is None and not sys.stdin.isatty()) or _text_comes_along():
         try:
-            return file.read_text(encoding="utf-8")
+            text = sys.stdin.read()
         except UnicodeDecodeError as exc:
-            raise _not_plain_text(str(file)) from exc
-        except OSError as exc:
-            msg = f"cannot read --file {file}: {exc}"
-            raise UserError(msg, fix="check the path and permissions") from exc
-    if prompt is not None:
-        return prompt
-    if sys.stdin.isatty():
+            raise _not_plain_text("the text from the pipe") from exc
+    whole = "\n\n".join(part for part in (text, prompt) if part)
+    if not whole.strip():
         msg = "no prompt provided"
         raise UserError(msg, fix='pass a prompt: sanctum chat "..."  (or pipe text on stdin)')
+    return whole
+
+
+def _text_of(file: Path) -> str:
     try:
-        return sys.stdin.read()
+        return file.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
-        raise _not_plain_text("the text from the pipe") from exc
+        raise _not_plain_text(str(file)) from exc
+    except OSError as exc:
+        msg = f"cannot read --file {file}: {exc}"
+        raise UserError(msg, fix="check the path and permissions") from exc
+
+
+def _text_comes_along() -> bool:
+    """True for ``cat notes.txt | sanctum chat "Sum this up"``.
+
+    A pipe can stay open and silent: over ssh, or in a script. That is no text. And the list of
+    ``while read -r line; do sanctum chat "$line"; done < list.txt`` belongs to the loop.
+    """
+    try:
+        stdin = sys.stdin.fileno()
+        mode = os.fstat(stdin).st_mode
+        if stat.S_ISREG(mode):
+            return os.lseek(stdin, 0, os.SEEK_CUR) == 0
+        if not stat.S_ISFIFO(mode):
+            return False
+        ready, _, _ = select.select([stdin], [], [], _PIPE_WAIT_S)
+    except (AttributeError, OSError, ValueError):  # a program without stdin
+        return False
+    if not ready:
+        note = f"Nothing came through the pipe in {_PIPE_WAIT_S:.0f} seconds. The question goes without it."
+        typer.echo(note, err=True)
+    return bool(ready)
 
 
 def _not_plain_text(what: str) -> UserError:

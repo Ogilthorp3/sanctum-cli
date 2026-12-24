@@ -97,6 +97,9 @@ The chat:
 - **A question with your own API key gets an answer.** Before, the setup said that Claude is connected,
   but the chat asked for a model that Anthropic does not have. Now it asks `claude-opus-5-6`, and for
   Google `gemini-3.8-flash`. The setup tries your key with the same model.
+- **A question and a text go together:** `cat notes.txt | sanctum chat "Sum this up"`, or
+  `sanctum chat -f notes.txt "Sum this up"`. Before, the text from the pipe was left out, and nothing
+  said so. With `-f` the program refused the question.
 - **`sanctum chat` waits for the brain.** After a start or an update the brain reads its model first.
   Before, the chat stopped with "connection refused". Now it tells you that it waits.
 - **Long answers are complete.** The brain on your Mac stopped after about 1,500 words, and nothing said

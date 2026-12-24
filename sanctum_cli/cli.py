@@ -206,14 +206,14 @@ def status_top(
 @app.command("chat", help="Send a prompt to the router-chosen provider; stream the response.")
 def chat_top(
     prompt: Annotated[
-        str | None, typer.Argument(help="Prompt text. Omit to read from stdin.")
+        str | None, typer.Argument(help="Your question. Text from a pipe goes along with it.")
     ] = None,
     provider: Annotated[
         str | None,
         typer.Option("--provider", "-p", help="Force provider: claude | gemini | mlx_local."),
     ] = None,
     file: Annotated[
-        Path | None, typer.Option("--file", "-f", help="Read prompt from a file.")
+        Path | None, typer.Option("--file", "-f", help="Send this text, with or without a question.")
     ] = None,
     no_stream: Annotated[
         bool, typer.Option("--no-stream", help="Wait for full response before printing.")
@@ -797,10 +797,10 @@ def keys_restore_top(
 @app.command("code", help="Forced Claude routing — coding-oriented prompt.")
 def code_top(
     prompt: Annotated[
-        str | None, typer.Argument(help="Prompt text. Omit to read from stdin.")
+        str | None, typer.Argument(help="Your question. Text from a pipe goes along with it.")
     ] = None,
     file: Annotated[
-        Path | None, typer.Option("--file", "-f", help="Read prompt from a file.")
+        Path | None, typer.Option("--file", "-f", help="Send this text, with or without a question.")
     ] = None,
     no_stream: Annotated[
         bool, typer.Option("--no-stream", help="Wait for full response before printing.")

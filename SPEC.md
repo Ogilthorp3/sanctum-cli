@@ -77,7 +77,8 @@ sanctum status [--json]              # detailed health snapshot
 # Conversational dispatch
 sanctum chat "..."                   # router decides; default Claude
 sanctum chat -p gemini "..."         # force provider
-sanctum chat -f file.txt "..."       # attach file (auto-detects type)
+sanctum chat -f file.txt "..."       # a text file and a question
+cat file.txt | sanctum chat "..."    # the same, through a pipe
 sanctum vision <image|video> "..."   # forced spatial → Gemini
 sanctum code "..."                   # forced code → Claude
 sanctum local "..."                  # forced MLX-local fallback
