@@ -222,6 +222,8 @@ def _agent_status(pid: str, last_exit: str, label: str = "") -> Status:
 
 
 def _provider(name: str, p: Provider) -> ProviderRow:
+    from sanctum_cli.commands.bug_report import redact_keys
+
     snap: HealthSnapshot
     try:
         snap = p.health()
@@ -234,7 +236,9 @@ def _provider(name: str, p: Provider) -> ProviderRow:
         # pooled connection to GC (surfaces as a ResourceWarning under pytest).
         p.close()
     status: Status = "OPERATIONAL" if snap.ok else "FAILED"
-    return ProviderRow(name=name, status=status, latency_ms=snap.latency_ms, detail=snap.detail)
+    # The error of a provider can quote the key, and people paste this report into an issue.
+    detail = redact_keys(snap.detail) if snap.detail else snap.detail
+    return ProviderRow(name=name, status=status, latency_ms=snap.latency_ms, detail=detail)
 
 
 def _providers(cfg: config.Config) -> list[ProviderRow]:

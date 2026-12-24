@@ -143,6 +143,7 @@ def _update_parts(*, dry_run: bool, skip_self_test: bool, cli_only: bool) -> Non
         if not dry_run and haus_cmd.has_daily_upkeep():
             # Only an install writes the files of the jobs. This one also depends on the pairing.
             haus_cmd.refresh_force_flow_agent(only_if_new=True)
+            haus_cmd.name_every_seat()
             paired = ha_green.pairing()
             if paired and not paired.phone:
                 console.print(

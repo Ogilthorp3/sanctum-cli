@@ -32,8 +32,8 @@ FEEDBACK_FORM_URL = "https://github.com/sanctum-haus/sanctum-cli/issues/new?temp
 # The self-test gives a silent brain 1 minute. Its other checks need some seconds too.
 SELF_TEST_TIMEOUT_S = brain.SELF_TEST_TIMEOUT_S + 60
 
-# Patterns scrubbed unconditionally before any diagnostic leaves the machine.
-_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+# Keys and tokens. No report ever needs them.
+_KEY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{12,}\b"), "<REDACTED_ANTHROPIC_KEY>"),
     (re.compile(r"\bsk-or-v1-[A-Za-z0-9_\-]{12,}\b"), "<REDACTED_OPENROUTER_KEY>"),
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}\b"), "<REDACTED_API_KEY>"),
@@ -42,6 +42,11 @@ _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:AIzaSy|AQ\.)[A-Za-z0-9_\-]{20,}"), "<REDACTED_GOOGLE_KEY>"),
     (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._\-]{12,}"), r"\1<REDACTED_TOKEN>"),
     (re.compile(r"(?i)((?:api[_-]?key|token|secret|password)\s*[:=]\s*['\"]?)[A-Za-z0-9._\-/+]{12,}"), r"\1<REDACTED>"),
+)
+
+# Patterns scrubbed unconditionally before any diagnostic leaves the machine.
+_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    *_KEY_PATTERNS,
     (re.compile(r"\b[a-f0-9]{48,64}\b", re.IGNORECASE), "<REDACTED_HEX>"),
     (re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"), "<REDACTED_EMAIL>"),
     (re.compile(r"(?<!\d)\+[1-9]\d{7,14}\b"), "<REDACTED_PHONE>"),
@@ -55,10 +60,18 @@ _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 def redact_text(raw: str) -> str:
     """Scrub secrets, PII, usernames, and private network addresses from text."""
-    out = raw
-    for pattern, repl in _REDACTION_PATTERNS:
-        out = pattern.sub(repl, out)
-    return out
+    return _without(_REDACTION_PATTERNS, raw)
+
+
+def redact_keys(raw: str) -> str:
+    """Scrub keys and tokens only. For a report that its user reads: names and addresses stay."""
+    return _without(_KEY_PATTERNS, raw)
+
+
+def _without(patterns: tuple[tuple[re.Pattern[str], str], ...], text: str) -> str:
+    for pattern, repl in patterns:
+        text = pattern.sub(repl, text)
+    return text
 
 
 def _run_json_subcommand(

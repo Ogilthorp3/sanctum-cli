@@ -107,6 +107,7 @@ def _tls_ok(host: str, port: int = 443, timeout: float = 6.0) -> bool:
         raw = socket.create_connection((host, port), timeout=timeout)
         raw.settimeout(timeout)
         ctx = ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ss = ctx.wrap_socket(raw, server_hostname=host)
         ss.close()
         return True

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Windu, Cilghal and Jocasta start with their answer.** Before, the first line of their answer was a
+  technical one: `[sanctum-proxy] ROUTE council-secure → council-mlx`. `sanctum update` repairs an
+  install that you already have. The daily upkeep does it too.
+- **`sanctum doctor` hides a key that an error quotes.** Google names the key when it blocks one, and
+  many people paste this report into an issue.
+
 ## [1.0.24] - 2026-12-24
 
 This release makes the first hour work: the install, the first chat and the first backup. After that,

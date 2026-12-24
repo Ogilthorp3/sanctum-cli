@@ -21,6 +21,18 @@ if TYPE_CHECKING:
 runner = CliRunner()
 
 
+def test_the_report_hides_a_key_that_an_error_quotes() -> None:
+    """Google names the key when it blocks one, and the form for a bug asks for this report."""
+    key = "AIza" + "Sy" + "x7" * 16
+    quoted = f"403 Consumer 'api_key:{key}' has been suspended, from 192.168.1.20"
+    row = doctor._provider("gemini", _Fake(ok=False, detail=quoted))
+    assert row.detail is not None
+    assert key[:12] not in row.detail
+    assert row.detail.startswith("403 Consumer")
+    assert row.detail.endswith("has been suspended, from 192.168.1.20"), "only the key goes"
+    assert doctor._provider("gemini", _Fake(ok=True)).detail is None
+
+
 @pytest.fixture(autouse=True)
 def _daemon_probes_are_hermetic():  # type: ignore[no-untyped-def]
     """``doctor`` probes force-flow/thalamus over local HTTP. Pin the probe so these

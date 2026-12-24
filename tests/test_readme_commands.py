@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import click
 import pytest
+from typer.core import TyperGroup
 from typer.main import get_command
 
 from sanctum_cli.cli import app
@@ -20,17 +20,17 @@ def problem(line: str, *, to_run: bool = False) -> str | None:
     """What is wrong with a command line, or None. ``<name>`` stands for a value."""
     words = PLACEHOLDER.sub("VALUE", line).replace("[", " ").replace("]", " ").split()
     assert words[0] == "sanctum", line
-    command: click.Command = get_command(app)
+    command = get_command(app)
     for word in words[1:]:
         if word.startswith("-"):
             options = {o for p in command.params for o in (*p.opts, *p.secondary_opts)}
             if word.split("=")[0] not in options | {"--help"}:
                 return f"`{line}`: {command.name} has no option {word}"
-        elif isinstance(command, click.Group):
+        elif isinstance(command, TyperGroup):
             if word not in command.commands:
                 return f"`{line}`: {command.name} has no command {word}"
             command = command.commands[word]
-    if to_run and isinstance(command, click.Group) and not command.invoke_without_command:
+    if to_run and isinstance(command, TyperGroup) and not command.invoke_without_command:
         return f"`{line}`: {command.name} does nothing without a command after it"
     return None
 

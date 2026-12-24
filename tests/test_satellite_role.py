@@ -37,7 +37,7 @@ from sanctum_cli.providers.base import HealthSnapshot, Provider
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from click.testing import Result
+    from typer.testing import Result
 
 runner = CliRunner()
 

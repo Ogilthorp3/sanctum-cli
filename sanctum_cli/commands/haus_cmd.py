@@ -1033,6 +1033,13 @@ def download_hf_snapshot(
     return dest_dir
 
 
+def _seats_of_the_brain() -> list[str]:
+    """The seats of the council that ask the brain. ``council-code`` can have a model of its own."""
+    from sanctum_cli.commands.council import COUNCIL_SEAT_MODELS
+
+    return [seat for seat in COUNCIL_SEAT_MODELS.values() if seat != "council-code"]
+
+
 def write_portable_proxyd_config(
     *,
     config_path: Path,
@@ -1059,13 +1066,11 @@ def write_portable_proxyd_config(
     ]
     aliases: dict[str, str] = {
         "sanctum-dragon": "council-mlx",
-        "council-brain": "council-mlx",
-        "council-max-thinking": "council-mlx",
         "council-spacial": "council-mlx",
-        "council-finance": "council-mlx",
         "council-heretic": "council-mlx",
         "council-local-think": "council-mlx",
         "gemini-31-pro": "council-mlx",
+        **dict.fromkeys(_seats_of_the_brain(), "council-mlx"),
     }
     fallbacks: dict[str, list[str]] = {}
     if coder_model_name:
@@ -1833,8 +1838,8 @@ def answers_on_this_mac(seat: str) -> bool:
 def moved_seats() -> dict[str, str]:
     """The seats that somebody sent away from the brain of this Mac, and where they go.
 
-    The settings of a normal install do not name the seats of Windu, Cilghal and Jocasta. The proxy
-    asks the brain of this Mac for them, so nobody moved them.
+    A seat without a name in the settings is not moved: the proxy asks the brain of this Mac for it.
+    Until 1.0.24, the seats of Windu, Cilghal and Jocasta had no name.
     """
     here = (brain.MODEL, "council-code")
     return {
@@ -1986,20 +1991,44 @@ def _can_come_back(seat: str) -> bool:
     return seat in _moved_by_enable() and has_local_model(load_rust_state())
 
 
-def _bring_seats_back(seats: list[str]) -> list[str]:
-    """Undo ``--enable``, and return the jobs that nobody needs then.
-
-    The proxy sees by itself that its settings changed.
-    """
+def _save_settings_of_the_proxy(settings: dict[str, Any]) -> None:
+    """Write them in 1 step. The proxy sees by itself that they changed."""
     path = _settings_of_the_proxy()
-    settings = yaml.safe_load(path.read_text(encoding="utf-8"))
+    new = path.with_suffix(".yaml.new")
+    new.write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
+    new.replace(path)
+
+
+def name_every_seat() -> bool:
+    """Give each seat of the council a name in the settings of the proxy. True when 1 was missing.
+
+    Until 1.0.24, Windu, Cilghal and Jocasta had none. The proxy still asked the brain of this Mac
+    for them, but it said so in the first line of each answer:
+    "[sanctum-proxy] ROUTE council-secure → council-mlx".
+    """
+    if not has_daily_upkeep():
+        return False
+    try:
+        settings = yaml.safe_load(_settings_of_the_proxy().read_text(encoding="utf-8"))
+        aliases, models = settings["model_aliases"], {m["name"] for m in settings["models"]}
+        missing = [s for s in _seats_of_the_brain() if s not in models and s not in aliases]
+        if not missing or brain.MODEL not in models:
+            return False
+        settings["model_aliases"] = aliases | dict.fromkeys(missing, brain.MODEL)
+        _save_settings_of_the_proxy(settings)
+    except (OSError, ValueError, yaml.YAMLError, LookupError, TypeError, AttributeError):
+        return False  # somebody else wrote this file, or the disk is full
+    return True
+
+
+def _bring_seats_back(seats: list[str]) -> list[str]:
+    """Undo ``--enable``, and return the jobs that nobody needs then."""
+    settings = yaml.safe_load(_settings_of_the_proxy().read_text(encoding="utf-8"))
     settings["models"] = [m for m in settings["models"] if m.get("name") not in seats]
     aliases, chains = settings.get("model_aliases") or {}, settings.get("fallbacks") or {}
     settings["model_aliases"] = aliases | dict.fromkeys(seats, brain.MODEL)
     settings["fallbacks"] = {seat: to for seat, to in chains.items() if seat not in seats}
-    new = path.with_suffix(".yaml.new")
-    new.write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
-    new.replace(path)
+    _save_settings_of_the_proxy(settings)
     asked = [m.get("api_base") for m in settings["models"]]  # another seat can ask the same program
     chat = config.instance_value("cli.providers.gemini")  # and so can `sanctum chat`
     if isinstance(chat, dict) and chat.get("via") == "proxy":
@@ -2641,6 +2670,7 @@ def haus_heartbeat() -> None:
     problems: list[str] = []
     if has_daily_upkeep():
         _forget_old_stops()
+        name_every_seat()
         problems = upkeep.run(
             sanctum_root(),
             has_brain=has_local_model(load_rust_state()),

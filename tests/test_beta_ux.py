@@ -368,15 +368,102 @@ def test_it_claims_nothing_about_settings_that_it_cannot_read(
     assert settings.jobs() == sorted(OLD_JOBS)
 
 
-@pytest.mark.parametrize("file", ["normal", "gone", "[", "models: 3", "model_aliases: [x]"])
+#: The seats that the settings did not name until 1.0.24: Windu, Cilghal and Jocasta.
+NO_NAME = ("council-secure", "cilghal-health", "council-crm")
+
+
+@pytest.mark.parametrize("coder", [None, "coder"])
+def test_the_settings_name_every_seat(coder: str | None, tmp_path: Path) -> None:
+    """The proxy finds the brain for a seat without a name too, but then each answer starts with a
+    technical line: "[sanctum-proxy] ROUTE council-secure → council-mlx"."""
+    path = haus_cmd.write_portable_proxyd_config(
+        config_path=tmp_path / "config.yaml", certs_dir=tmp_path, api_model_name="m", coder_model_name=coder
+    )
+    made = yaml.safe_load(path.read_text(encoding="utf-8"))
+    models = {m["name"] for m in made["models"]}
+    assert set(COUNCIL_SEAT_MODELS.values()) <= models | set(made["model_aliases"])
+    assert not models & set(made["model_aliases"]), "1 name, 1 meaning"
+    assert set(made["model_aliases"].values()) == {"council-mlx"}
+
+
+def test_an_older_install_gets_the_names_that_it_misses(settings: ProxySettings) -> None:
+    settings.move({"council-finance": OLD["council-finance"]})  # the user's own choice stays
+    old = settings.read()
+    for seat in NO_NAME:
+        del old["model_aliases"][seat]
+    settings.path.write_text(yaml.safe_dump(old, sort_keys=False), encoding="utf-8")
+
+    assert haus_cmd.name_every_seat() is True
+    now = settings.read()
+    assert {seat: now["model_aliases"].pop(seat) for seat in NO_NAME} == dict.fromkeys(NO_NAME, "council-mlx")
+    assert now == old, "nothing else changed"
+
+    before = settings.path.stat()
+    assert haus_cmd.name_every_seat() is False
+    assert settings.path.stat() == before, "the second time, it does not write"
+
+
+@pytest.mark.parametrize("house", ["is_operator_haus", "is_fleet_satellite_or_pinned"])
+def test_a_house_names_its_seats_itself(
+    house: str, settings: ProxySettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = settings.read()
+    for seat in NO_NAME:
+        del old["model_aliases"][seat]
+    settings.path.write_text(yaml.safe_dump(old, sort_keys=False), encoding="utf-8")
+    before = settings.path.read_bytes()
+    monkeypatch.setattr(haus_cmd, house, lambda: True)
+    assert haus_cmd.name_every_seat() is False
+    assert settings.path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "text", [None, "", "[", "models: 3", "model_aliases: [x]", "{models: [{name: other}], model_aliases: {}}"]
+)
+def test_it_names_nothing_in_settings_that_are_not_ours(text: str | None, settings: ProxySettings) -> None:
+    """The last one has no brain of ours, so a name would point to nothing."""
+    settings.path.unlink() if text is None else settings.path.write_text(text, encoding="utf-8")
+    assert haus_cmd.name_every_seat() is False
+    assert (settings.path.read_text(encoding="utf-8") if settings.path.exists() else None) == text
+
+
+@pytest.mark.parametrize(
+    ("words", "names"),
+    [
+        (["update", "--after-brew", "--skip-self-test"], True),
+        (["update", "--dry-run"], False),
+        (["haus", "heartbeat"], True),  # each day, also after a plain `brew upgrade`
+    ],
+)
+def test_an_older_install_gets_the_names_by_itself(
+    words: list[str], names: bool, settings: ProxySettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = settings.read()
+    del old["model_aliases"]["council-secure"]
+    settings.path.write_text(yaml.safe_dump(old, sort_keys=False), encoding="utf-8")
+    monkeypatch.setattr(haus_cmd, "is_rust_suite_installed", lambda: True)
+    monkeypatch.setattr(haus_cmd, "update_rust_suite_if_needed", lambda **_k: (True, "nothing new"))
+    monkeypatch.setattr(haus_cmd, "post_r2d2_heartbeat", lambda: True)
+    monkeypatch.setattr(haus_cmd.upkeep, "run", lambda *_a, **_k: [])
+    res = runner.invoke(app, words)
+    assert res.exit_code == 0, res.output
+    assert ("council-secure" in settings.read()["model_aliases"]) is names
+
+
+@pytest.mark.parametrize("file", ["normal", "1.0.24", "gone", "[", "models: 3", "model_aliases: [x]"])
 @pytest.mark.parametrize("seat", sorted(COUNCIL_SEAT_MODELS.values()))
 def test_nobody_moved_a_seat_that_the_settings_do_not_name(
     seat: str, file: str, settings: ProxySettings
 ) -> None:
-    """A normal install does not name the seats of Windu, Cilghal and Jocasta. While the brain
-    loaded, the council told its user to remove the settings of the proxy."""
+    """Until 1.0.24, the settings did not name the seats of Windu, Cilghal and Jocasta. While the
+    brain loaded, the council told its user to remove the settings of the proxy."""
     if file == "gone":
         settings.path.unlink()
+    elif file == "1.0.24":
+        old = settings.read()
+        for name in NO_NAME:
+            del old["model_aliases"][name]
+        settings.path.write_text(yaml.safe_dump(old, sort_keys=False), encoding="utf-8")
     elif file != "normal":
         settings.path.write_text(file, encoding="utf-8")
     problem = httpx.ConnectError("no")
