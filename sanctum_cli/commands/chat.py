@@ -175,7 +175,7 @@ def _next_step(provider: ProviderName, problem: str, cfg: config.CliConfig) -> s
             )
         if "temperature" in problem:
             return "leave `--temperature` out: this model does not take it"
-        if "credit balance" in problem:
+        if "credit balance" in problem or "billing_error" in problem:
             return "add credit to your account: https://platform.claude.com/settings/billing"
         return "run `sanctum doctor` to probe provider health"
     named_by_the_user = haus_cmd.has_daily_upkeep() and not haus_cmd.is_rust_suite_installed()
@@ -188,8 +188,11 @@ def _next_step(provider: ProviderName, problem: str, cfg: config.CliConfig) -> s
             "this text is too long for the model on this Mac, which takes about 24,000 words. "
             "Give it a shorter one, or ask Claude or Gemini with your own key"
         )
-    if "no answer within" in problem:  # a start would stop the load, and begin again
-        return "the model may still be loading. Ask again in some minutes"
+    if "BrainError" in problem:  # launchd runs it, and a start would begin the load again
+        return (
+            "the model may still be loading. Ask again in some minutes. No answer then? "
+            "`sanctum haus start` starts it again"
+        )
     if "CERTIFICATE_VERIFY_FAILED" not in problem:
         return (
             "start the local brain with `sanctum haus start`, "

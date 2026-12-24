@@ -26,7 +26,7 @@ import urllib.parse
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import httpx
 import typer
@@ -36,6 +36,12 @@ from rich.table import Table
 
 from sanctum_cli import brain, hive_pulse, model_pins, preflight, release_feed, release_trust
 from sanctum_cli.mesh.metrics import detect_ram_gb
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from sanctum_cli.providers.base import Message
+    from sanctum_cli.providers.mlx_local import MlxLocalProvider
 
 console = Console()
 app = typer.Typer(
@@ -556,10 +562,26 @@ def _point_to_the_service() -> None:
     raise typer.Exit(code=0 if haus_cmd.mlx_health() else 1)
 
 
+def _answer_of_the_rust_brain(dragon: MlxLocalProvider, said: list[Message]) -> Iterator[str]:
+    """The answer to the last question. The model takes about 24,000 words at a time, so the oldest
+    question and answer go when the talk gets longer than that."""
+    from sanctum_cli.providers.base import ChatOpts
+
+    del said[:-41]  # an odd number, so that the talk always begins with the user
+    while True:
+        try:
+            yield from brain.patiently(lambda: dragon.chat(said, ChatOpts(stream=True)))
+            return
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 413 or len(said) < 3:
+                raise
+        del said[:2]
+
+
 def _chat_with_the_rust_brain() -> None:
     """Questions from the terminal, or from a pipe, 1 per line. The proxy sends the words back."""
     from sanctum_cli.config import MlxLocalProvider as LocalConfig
-    from sanctum_cli.providers.base import ChatOpts, Message
+    from sanctum_cli.providers.base import Message
     from sanctum_cli.providers.mlx_local import MlxLocalProvider
 
     dragon = MlxLocalProvider(LocalConfig())
@@ -578,14 +600,17 @@ def _chat_with_the_rust_brain() -> None:
         said.append(Message(role="user", content=question))
         answer = ""
         try:
-            # An odd number, so that the talk that it gets always begins with the user.
-            for chunk in brain.patiently(lambda: dragon.chat(said[-41:], ChatOpts(stream=True))):
+            for chunk in _answer_of_the_rust_brain(dragon, said):
                 answer += chunk
                 sys.stdout.write(chunk)
                 sys.stdout.flush()
         except KeyboardInterrupt:  # stops this answer, not the chat
             answer = answer or "(stopped)"
         except Exception as exc:
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 413:
+                console.print("[yellow]That is too long for the model on this Mac.[/] Ask it shorter.")
+                said.clear()
+                continue
             console.print(f"[red]The local brain did not answer:[/] {exc}\n{brain.NEXT_STEPS}")
             raise typer.Exit(code=1) from exc
         if not answer:

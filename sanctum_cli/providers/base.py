@@ -101,7 +101,7 @@ _WRONG_KEY = (
     "authentication_error",
     "API key not valid",
     "API key expired",
-    "PERMISSION_DENIED",
+    "reported as leaked",
 )
 
 

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from google.genai import types as genai_types
 
 from sanctum_cli.config import GeminiProvider as GeminiProviderConfig
 from sanctum_cli.config import KeychainRef
@@ -108,6 +110,29 @@ def test_chat_passes_max_tokens_and_temperature() -> None:
     config_arg = client.models.generate_content_stream.call_args.kwargs["config"]
     assert config_arg["max_output_tokens"] == 256
     assert config_arg["temperature"] == 0.5
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    ("ends", "reason"),
+    [
+        ("STOP", None),
+        ("MAX_TOKENS", "max_tokens"),
+        ("SAFETY", "refusal"),
+        ("PROHIBITED_CONTENT", "refusal"),
+    ],
+)
+def test_it_knows_why_an_answer_ended(stream: bool, ends: str, reason: str | None) -> None:
+    """A cut answer looked like a whole one."""
+    end = SimpleNamespace(finish_reason=genai_types.FinishReason(ends))
+    first = SimpleNamespace(text="so far", candidates=[SimpleNamespace(finish_reason=None)])
+    last = SimpleNamespace(text=None if stream else "so far", candidates=[end])
+    client = MagicMock()
+    client.models.generate_content_stream.return_value = iter([first, last])
+    client.models.generate_content.return_value = last
+    p = _make(client)
+    assert list(p.chat([Message(role="user", content="x")], ChatOpts(stream=stream))) == ["so far"]
+    assert p.stop_reason == reason
 
 
 @pytest.mark.parametrize(

@@ -33,6 +33,8 @@ class Proxy:
     def __init__(self) -> None:
         self.status = 200
         self.words = ["Hello ", "from this Mac."]
+        self.ends = "stop"
+        self.takes = 10**6  # characters of 1 question. The real one counts tokens.
         self.asked: list[dict[str, Any]] = []
 
 
@@ -47,9 +49,11 @@ def proxy(monkeypatch: pytest.MonkeyPatch) -> Iterator[Proxy]:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             state.asked.append({k.lower(): v for k, v in self.headers.items()} | {"body": body})
             chunks = [{"choices": [{"delta": {"content": word}}]} for word in state.words]
+            chunks.append({"choices": [{"delta": {}, "finish_reason": state.ends}]})
             data = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
             answer = f"{data}data: [DONE]\n\n".encode()
-            self.send_response(state.status)
+            fits = sum(len(m["content"]) for m in body["messages"]) <= state.takes
+            self.send_response(state.status if fits else 413)
             self.send_header("Content-Length", str(len(answer)))
             self.end_headers()
             self.wfile.write(answer)
@@ -126,6 +130,54 @@ def test_chat_without_an_answer_names_the_next_step(proxy: Proxy) -> None:
         assert reason in text
         assert "sanctum haus start" in text
         proxy.status, proxy.words = 200, []
+
+
+@pytest.mark.usefixtures("installed")
+@pytest.mark.parametrize("option", [[], ["--no-stream"]])
+def test_a_long_answer_of_the_local_brain_is_not_cut_without_a_word(
+    proxy: Proxy, option: list[str]
+) -> None:
+    """Without a limit in the question, it stopped after about 1,500 words. In 1 piece, the proxy
+    waits only 300 seconds for it, so it comes word by word also with ``--no-stream``."""
+    for ends in ("stop", "length"):
+        proxy.ends = ends
+        res = runner.invoke(app, ["chat", *option, "hello"])
+        assert res.exit_code == 0, res.output
+        assert res.stdout == "Hello from this Mac.\n"
+        assert ("because it reached the limit" in res.stderr) is (ends == "length")
+        asked = proxy.asked[-1]["body"]
+        assert asked["stream"] is True
+        assert asked["max_tokens"] == 8192
+    runner.invoke(app, ["chat", *option, "--max-tokens", "20000", "hello"])
+    assert proxy.asked[-1]["body"]["max_tokens"] == 20000
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_text_that_is_too_long_for_the_local_brain(proxy: Proxy) -> None:
+    """A new start of the brain does not help."""
+    proxy.takes = 20
+    res = runner.invoke(app, ["chat", "hello " * 10])
+    assert res.exit_code == 2, res.output
+    text = " ".join(res.output.split())
+    assert "this text is too long for the model on this Mac" in text
+    assert "sanctum haus start" not in text
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_brain_that_loads_for_a_long_time(proxy: Proxy, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new start begins the load again. It helps only a brain that has crashed."""
+
+    def still_loading(**_: object) -> None:
+        raise brain.BrainError("the proxy answered with HTTP 503: loading")
+
+    proxy.status = 503
+    monkeypatch.setattr(brain, "_is_on", lambda: True)
+    monkeypatch.setattr(brain, "wait_for_answer", still_loading)
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    assert "Ask again in some minutes. No answer then? `sanctum haus start`" in " ".join(
+        res.output.split()
+    )
 
 
 @pytest.mark.usefixtures("installed")
@@ -363,6 +415,8 @@ OWN_KEY = {"default_provider": "claude", "providers": {"claude": {"via": "direct
     ("problem", "step"),
     [
         ("AuthenticationError", "`sanctum onboard` asks for your Anthropic API key"),
+        ("Your credit balance is too low", "add credit to your account: https://platform.claude"),
+        ("402 {'type': 'billing_error'}", "add credit to your account: https://platform.claude"),
         ("NotFoundError", "this model does not exist any more: run `sanctum update`"),
         ("temperature is not supported", "leave `--temperature` out"),
         ("Overloaded", "sanctum doctor"),
@@ -396,6 +450,40 @@ def test_an_answer_that_ends_early_says_why(ended: str, words: str, code: int) -
     assert res.stdout.startswith("This much.")
     assert words in " ".join(res.stderr.split())
     assert (res.stderr == "") is (words == "")
+
+
+@pytest.mark.usefixtures("no_engine")
+def test_a_limit_that_is_too_low_for_the_first_word() -> None:
+    """The model thinks first. It said "an empty answer", and sent the user to the doctor."""
+    _write_settings(OWN_KEY)
+    with patch("sanctum_cli.commands.chat.make_provider") as make:
+        make.return_value.chat.return_value = []
+        make.return_value.stop_reason = "max_tokens"
+        res = runner.invoke(app, ["chat", "--max-tokens", "20", "hello"])
+    assert res.exit_code == 2, res.output
+    text = " ".join(res.output.split())
+    assert "claude reached the limit while it was still thinking" in text
+    assert "give a higher `--max-tokens`" in text
+
+
+@pytest.mark.usefixtures("no_engine")
+@pytest.mark.parametrize(
+    ("problem", "asks_for_a_key"),
+    [
+        ("400 INVALID_ARGUMENT. API key not valid. Please pass a valid API key.", True),
+        ("403 PERMISSION_DENIED. Your API key was reported as leaked.", True),
+        ("403 PERMISSION_DENIED. The API is disabled in your project.", False),
+    ],
+)
+def test_what_google_says_about_a_key(problem: str, asks_for_a_key: bool) -> None:
+    _write_settings({"default_provider": "gemini", "providers": {"gemini": {"via": "direct"}}})
+    with patch("sanctum_cli.commands.chat.make_provider") as make:
+        make.return_value.chat.side_effect = RuntimeError(problem)
+        res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    text = " ".join(res.output.split())
+    assert ("asks for your Google API key" in text) is asks_for_a_key
+    assert ("sanctum doctor" in text) is not asks_for_a_key
 
 
 @pytest.mark.usefixtures("no_engine")
@@ -438,6 +526,29 @@ def test_a_long_talk_is_shortened_and_begins_with_the_user(proxy: Proxy) -> None
     assert len(proxy.asked) == 25
     assert len(last) == 41
     assert last[0]["role"] == last[-1]["role"] == "user"
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_talk_that_gets_too_long_loses_its_oldest_part(proxy: Proxy) -> None:
+    """It ended with "The local brain did not answer", and the talk was lost."""
+    proxy.takes = 60  # room for 3 of the 26 characters that 1 question and its answer have
+    res = runner.invoke(app, ["dragon", "chat"], input="next 1\nnext 2\nnext 3\nnext 4\nnext 5\n")
+    assert res.exit_code == 0, res.output
+    assert res.output.count("Hello from this Mac.") == 5
+    last = [m["content"] for m in proxy.asked[-1]["body"]["messages"]]
+    assert last == ["next 3", "Hello from this Mac.", "next 4", "Hello from this Mac.", "next 5"]
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_question_that_is_too_long_does_not_end_the_talk(proxy: Proxy) -> None:
+    proxy.takes = 60
+    res = runner.invoke(app, ["dragon", "chat"], input=f"next 1\n{'long ' * 20}\nnext 2\n")
+    assert res.exit_code == 0, res.output
+    assert res.output.count("Hello from this Mac.") == 2
+    assert "That is too long for the model on this Mac. Ask it shorter." in " ".join(
+        res.output.split()
+    )
+    assert [m["content"] for m in proxy.asked[-1]["body"]["messages"]] == ["next 2"]
 
 
 @pytest.mark.usefixtures("installed")
