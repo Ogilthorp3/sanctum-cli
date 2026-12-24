@@ -2719,16 +2719,16 @@ def haus_seats(
     )
 
 
+# After an install and at each login, macOS starts the heartbeat in the same second as chitti.
+HEARTBEAT_PAUSES_S = (1, 2, 4, 8)
+
+
 @app.command(
     "heartbeat",
     help="Post an R2D2 supervisor cycle heartbeat to chitti (:2188), and do the upkeep of the day.",
 )
 def haus_heartbeat() -> None:
     posted = post_r2d2_heartbeat()
-    if posted:
-        console.print("[green]✓[/] Posted heartbeat to chitti (:2188)")
-    else:
-        console.print("[yellow]chitti (:2188) unreachable[/]")
     problems: list[str] = []
     if has_daily_upkeep():
         _forget_old_stops()
@@ -2737,6 +2737,15 @@ def haus_heartbeat() -> None:
             has_brain=has_local_model(load_rust_state()),
             services=_care_for_services,
         )
+    for pause in HEARTBEAT_PAUSES_S:  # after the upkeep, because that can bring chitti back
+        if posted:
+            break
+        time.sleep(pause)
+        posted = post_r2d2_heartbeat()
+    if posted:
+        console.print("[green]✓[/] Posted heartbeat to chitti (:2188)")
+    else:
+        console.print("[yellow]chitti (:2188) unreachable[/]")
     for problem in problems:
         console.print(f"[red]✗[/] {escape(problem)}")
     if problems or not posted:
