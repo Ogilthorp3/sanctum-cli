@@ -27,7 +27,7 @@ jobs:
     # events GitHub runs the fork's own copy of this file, so a self-hosted
     # label would let any fork run code on a haus machine.
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30  # the tests with a real restic store need 14 minutes in all
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
