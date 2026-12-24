@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sanctum-cli"
-version = "1.0.24"
+version = "1.0.25"
 description = "The command line of Sanctum: a private AI council, encrypted backups, and health checks on a Mac that you own."
 readme = "README.md"
 requires-python = ">=3.11"
