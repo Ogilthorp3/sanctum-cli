@@ -1,7 +1,7 @@
 """Exit-code taxonomy and exception hierarchy.
 
 The CLI maps every failure to a stable exit code so scripts can branch
-without grepping output. Codes are documented in SPEC.md §4 and must
+without grepping output. Codes are documented in docs/configuration.md and must
 not be renumbered without a major version bump.
 """
 

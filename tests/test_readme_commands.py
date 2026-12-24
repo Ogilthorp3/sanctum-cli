@@ -1,4 +1,4 @@
-"""Every ``sanctum ...`` command in README.md exists, with the options that README.md names."""
+"""Every ``sanctum ...`` command in README.md and in docs/ exists, with the options that they name."""
 
 from __future__ import annotations
 
@@ -11,7 +11,8 @@ from typer.main import get_command
 
 from sanctum_cli.cli import app
 
-README = Path(__file__).resolve().parents[1] / "README.md"
+ROOT = Path(__file__).resolve().parents[1]
+PAGES = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
 PLACEHOLDER = re.compile(r"<[^>]*>|\.\.\.|…")
 
 
@@ -35,7 +36,9 @@ def problem(line: str, *, to_run: bool = False) -> str | None:
 
 
 def alternatives(cell: str) -> list[str]:
-    """``sanctum net check / optimize`` in the table means 2 commands."""
+    """``sanctum net check / optimize`` in the table means 2 commands. So do 2 names with a comma."""
+    if "`, `" in cell:
+        return [line for part in cell.split("`, `") for line in alternatives(part)]
     first, *others = (part.strip() for part in cell.replace("`", "").split(" / "))
     group = first.rsplit(" ", 1)[0]
     lines = [first]
@@ -62,8 +65,9 @@ def in_text(text: str) -> list[str]:
     return found + re.findall(r"`(sanctum [^`]+)`", text)
 
 
-def test_the_readme_names_only_commands_that_exist() -> None:
-    text = README.read_text(encoding="utf-8")
+def test_the_pages_name_only_commands_that_exist() -> None:
+    assert len(PAGES) > 3
+    text = "\n".join(page.read_text(encoding="utf-8") for page in PAGES)
     named, copied = in_text(text), in_blocks(text)
     assert len(named) > 60  # the search itself still works
     assert len(copied) > 10
@@ -92,10 +96,16 @@ def test_a_group_alone_is_a_name_but_not_a_line_to_run() -> None:
 
 
 def test_the_check_reads_the_table() -> None:
-    text = "| `sanctum net check / optimize` | text |\n| `sanctum doctor` / `--ship` | text |\n"
+    text = (
+        "| `sanctum net check / optimize` | text |\n"
+        "| `sanctum doctor` / `--ship` | text |\n"
+        "| `sanctum ui`, `sanctum chat` | text |\n"
+    )
     assert in_text(text) == [
         "sanctum net check",
         "sanctum net optimize",
         "sanctum doctor",
         "sanctum doctor --ship",
+        "sanctum ui",
+        "sanctum chat",
     ]
