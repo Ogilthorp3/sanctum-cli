@@ -35,6 +35,7 @@ class Launchd:
         self.agents = Path.home() / "Library" / "LaunchAgents"
         self.has: set[str] = set()
         self.refuses: set[str] = set()
+        self.slow: dict[str, int] = {}  # its process ends only after so many looks
         self.started: list[str] = []
 
     def install(self, *labels: str) -> None:
@@ -52,8 +53,12 @@ class Launchd:
             self.started.append(label)
             return 0
         known = label in self.has
-        if verb == "bootout":
+        if known and self.slow.get(label, 0) > 0:
+            self.slow[label] -= 1
+            return haus_cmd.STILL_ENDING if verb == "bootout" else 0
+        if verb == "bootout" or label in self.slow:
             self.has.discard(label)
+            return 0 if known and verb == "bootout" else 113
         return 0 if known else 113
 
     def has_a_job_for(self, label: str) -> bool:
@@ -74,8 +79,10 @@ def launchd(monkeypatch: pytest.MonkeyPatch) -> Launchd:
     monkeypatch.setattr(haus_cmd, "post_r2d2_heartbeat", lambda: True)
     monkeypatch.setattr(haus_cmd, "probe_core_services", dict)
 
-    def for_agent(args: list[str]) -> None:
-        assert state(*args) == 0, args
+    def for_agent(args: list[str], *also_fine: int) -> int:
+        code = state(*args)
+        assert code in (0, *also_fine), args
+        return code
 
     monkeypatch.setattr(agent, "_run_launchctl", for_agent)
     monkeypatch.setattr(agent, "PLIST_LOCATIONS", [state.agents])
@@ -211,10 +218,39 @@ def test_after_a_restart_of_the_mac_the_stop_is_over(
     assert whole.started == [BRAIN]
 
 
+def test_after_a_login_the_note_of_the_stop_is_old(whole: Launchd, on_screen: list[str]) -> None:
+    """macOS starts every service then, also without a restart of the Mac. A service that gets lost
+    later is not one that the user stopped."""
+    assert said_by("agent", "stop", BRAIN)[0] == 0
+    whole.has.add(BRAIN)
+    assert heartbeat()[0] == 0
+    assert agent.stopped_by_user() == {BRAIN}  # its process can still be ending
+    os.utime(agent.stopped_path(), (0, 0))
+    assert heartbeat()[0] == 0
+    assert agent.stopped_by_user() == set()
+
+
+@pytest.mark.parametrize(
+    ("looks", "wait_s", "said"),
+    [(3, 5, f"✓ booted out {BRAIN}"), (99, 0, f"{BRAIN} is still ending")],
+)
+def test_a_service_can_need_some_seconds_to_end(
+    whole: Launchd, monkeypatch: pytest.MonkeyPatch, looks: int, wait_s: int, said: str
+) -> None:
+    """That was an error for the user, and the next day the service was back."""
+    whole.slow[BRAIN] = looks
+    monkeypatch.setattr(haus_cmd, "JOB_END_WAIT_S", wait_s)
+    monkeypatch.setattr(haus_cmd.time, "sleep", lambda _s: None)
+    assert said_by("agent", "stop", BRAIN) == (0, said)
+    assert agent.stopped_by_user() == {BRAIN}
+    assert (BRAIN in whole.has) is (looks == 99)
+
+
 def test_1_service_by_hand_after_a_stop_of_all(
     whole: Launchd, on_screen: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     the_feed_names_this_suite(monkeypatch)
+    whole.has.discard("haus.sanctum.r2d2")  # it was away already
     assert said_by("haus", "stop")[0] == 0
     assert said_by("agent", "start", VAULT)[0] == 0
     next_day()

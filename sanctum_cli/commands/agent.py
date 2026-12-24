@@ -46,7 +46,7 @@ class AgentRow:
     status: Status
 
 
-def _stopped_path() -> Path:
+def stopped_path() -> Path:
     return Path.home() / ".sanctum" / "state" / "stopped-services.json"
 
 
@@ -68,14 +68,14 @@ def stopped_by_user() -> set[str]:
     A stop holds until the Mac restarts, because macOS starts every service then.
     """
     try:
-        note = json.loads(_stopped_path().read_text(encoding="utf-8"))
+        note = json.loads(stopped_path().read_text(encoding="utf-8"))
         return set(note["services"]) if note["start"] == _this_start() else set()
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return set()
 
 
 def save_stopped(labels: set[str]) -> None:
-    path = _stopped_path()
+    path = stopped_path()
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         if not labels:
             path.unlink(missing_ok=True)
@@ -215,7 +215,7 @@ def agent_status(label: str) -> None:
         console.print(f"  stderr →   {err_path}")
 
 
-def _run_launchctl(args: list[str]) -> None:
+def _run_launchctl(args: list[str], *also_fine: int) -> int:
     proc = subprocess.run(
         [LAUNCHCTL_BIN, *args],
         capture_output=True,
@@ -223,9 +223,10 @@ def _run_launchctl(args: list[str]) -> None:
         timeout=LAUNCHCTL_TIMEOUT_S,
         check=False,
     )
-    if proc.returncode != 0:
+    if proc.returncode not in (0, *also_fine):
         msg = f"launchctl {' '.join(args)} failed (rc={proc.returncode}): {proc.stderr.strip()[:160]}"
         raise LocalError(msg)
+    return proc.returncode
 
 
 def agent_start(label: str) -> None:
@@ -236,8 +237,13 @@ def agent_start(label: str) -> None:
 
 
 def agent_stop(label: str) -> None:
-    _run_launchctl(["bootout", f"{_gui_target()}/{label}"])
+    from sanctum_cli.commands.haus_cmd import STILL_ENDING, has_ended
+
+    code = _run_launchctl(["bootout", f"{_gui_target()}/{label}"], STILL_ENDING)
     save_stopped(stopped_by_user() | {label})
+    if code == STILL_ENDING and not has_ended(label):
+        console.print(f"[yellow]{label} is still ending[/]")
+        return
     console.print(f"[green]✓[/] booted out {label}")
 
 

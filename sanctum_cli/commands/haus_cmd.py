@@ -86,6 +86,7 @@ DEFAULT_RUST_MIN_MACOS = "27.3"
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 # How long an old process may take to end before launchd takes its successor.
 JOB_END_WAIT_S = 60.0
+STILL_ENDING = 36  # launchctl: the job goes, but its process needs some more seconds
 
 
 def _is_valid_sha256(digest: str | None) -> bool:
@@ -604,6 +605,19 @@ def services_problem() -> str:
     """Which services macOS did not start although nobody wanted that, and the next step. Else ""."""
     lost = lost_services() if has_daily_upkeep() else []
     return f"macOS did not start {', '.join(lost)}. Run `sanctum haus start`." if lost else ""
+
+
+def _forget_old_stops() -> None:
+    """After a logout, the login starts every service again. Then the note of its stop is old.
+
+    Not in the first minutes: launchd also has a service whose process is still ending.
+    """
+    stopped = agent.stopped_by_user()
+    if not stopped or time.time() - agent.stopped_path().stat().st_mtime < 600:
+        return
+    back = {label for label, there in services_in_launchd().items() if there}
+    if stopped & back:
+        agent.save_stopped(stopped - back)
 
 
 def _start_lost_services() -> list[str]:
@@ -1460,6 +1474,16 @@ def start_job(plist_path: Path, label: str) -> bool:
     return _launchctl("kickstart", "-k", f"gui/{os.getuid()}/{label}") == 0 or load_job(plist_path, label)
 
 
+def has_ended(label: str) -> bool:
+    """Wait until launchd has forgotten a job that it is ending. False when that takes too long."""
+    deadline = time.monotonic() + JOB_END_WAIT_S
+    while _launchctl("print", f"gui/{os.getuid()}/{label}") != 113:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
+    return True
+
+
 def load_job(plist_path: Path, label: str) -> bool:
     """Give launchd this job in place of the old one with its label. False when it refuses.
 
@@ -2196,12 +2220,12 @@ def haus_install(
         ablation_path=ablation_path,
         prewarm_path=prewarm_path,
     )
+    if not skip_boot:
+        agent.save_stopped(set())
     written = write_and_bootstrap_launchagents(
         specs, agents_dir=home / "Library" / "LaunchAgents", boot=not skip_boot
     )
     console.print(f"  [green]✓[/] Installed {len(written)} LaunchAgents")
-    if not skip_boot:
-        agent.save_stopped(set())
     if not skip_boot and ca.read_bytes() != old_ca:
         # Step 5 has just started the others. Yoda on Signal has a job of its own.
         started = {path.stem for path in written}
@@ -2589,6 +2613,7 @@ def haus_heartbeat() -> None:
         console.print("[yellow]chitti (:2188) unreachable[/]")
     problems: list[str] = []
     if has_daily_upkeep():
+        _forget_old_stops()
         problems = upkeep.run(
             sanctum_root(),
             has_brain=has_local_model(load_rust_state()),
@@ -2606,8 +2631,7 @@ def haus_stop() -> None:
     if has_daily_upkeep():
         labels += RETIRED_LAUNCHAGENTS
     codes = {label: _launchctl("bootout", f"{domain}/{label}") for label in labels}
-    # 36 means that the job is still ending, so it stops too.
-    stopped = {label for label, code in codes.items() if code in (0, 36)}
-    if has_daily_upkeep():
-        agent.save_stopped(agent.stopped_by_user() | stopped)
-    console.print(f"[green]✓[/] Stopped {len(stopped)} Sanctum Rust services.")
+    if has_daily_upkeep():  # all of them, also one that was away already
+        agent.save_stopped(agent.stopped_by_user() | set(labels))
+    stopped = sum(code in (0, STILL_ENDING) for code in codes.values())
+    console.print(f"[green]✓[/] Stopped {stopped} Sanctum Rust services.")
