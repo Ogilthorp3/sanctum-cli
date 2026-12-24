@@ -174,8 +174,8 @@ def is_present(component: Component) -> bool:
 
 def _print_banner(component: Component) -> None:
     _err_console.print(
-        "[bold yellow]This command needs a full Sanctum haus[/] "
-        "(Mini + Firewalla + council) and isn't part of the beta."
+        "[bold yellow]This command needs a full Sanctum haus.[/] "
+        "The download does not have the parts for it."
     )
     _err_console.print(f"[dim]missing:[/] {component}")
     satellite = component in _HUB_COMPONENTS and _satellite_without_override()
@@ -197,7 +197,7 @@ def haus_required(component: Component) -> None:
 
     Call this at the top of the command body. When the component is absent it
     prints a clean banner to stderr and raises ``typer.Exit(ExitCode.OK)`` — a
-    deliberate, non-error exit (the command is simply not part of the beta), so
+    deliberate, non-error exit (the download simply does not have this part), so
     scripts don't see a failure and the user never gets a traceback. When the
     component is present it returns and the command runs unchanged.
     """

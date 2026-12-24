@@ -69,7 +69,7 @@ def test_absent_banners_and_exits_ok(
     err = capsys.readouterr().err
     assert "full Sanctum haus" in err
     assert "sanctum.run" in err
-    assert "beta" in err
+    assert "The download does not have the parts for it." in " ".join(err.split())
 
 
 def test_absent_exit_is_not_an_error_code() -> None:

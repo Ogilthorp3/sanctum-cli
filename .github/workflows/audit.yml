@@ -8,8 +8,7 @@ on:
   push:
     branches: [main]
     paths: [uv.lock, tools/audit_lock.py, .github/workflows/audit.yml]
-  pull_request:
-    paths: [uv.lock, tools/audit_lock.py, .github/workflows/audit.yml]
+  pull_request:  # always: a required check that does not start holds the merge forever
   workflow_dispatch:
 
 permissions:
