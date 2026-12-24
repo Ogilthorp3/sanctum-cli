@@ -19,6 +19,7 @@ Status / check (no sudo)::
 from __future__ import annotations
 
 import os
+import plistlib
 import pwd
 import subprocess
 from dataclasses import dataclass, field
@@ -664,12 +665,38 @@ def refuse_on_a_satellite() -> None:
     )
 
 
+def missing_programs() -> list[str]:
+    """The programs of the 3 system services that are not on this Mac.
+
+    ``sanctum haus install`` starts the same services in another way, and its download has none of
+    these programs. There this install would stop 3 services that work, for 3 that cannot start.
+    """
+    home = str(operator_home())
+    programs = []
+    for label in WAVE1_LABELS:
+        text = _package_asset(f"{label}.plist").replace("@OPERATOR_HOME@", home)
+        programs.append(Path(plistlib.loads(text.encode("utf-8"))["ProgramArguments"][0]))
+    return [program.name for program in programs if not program.is_file()]
+
+
+def refuse_without_the_programs() -> None:
+    """Raise ``ConfigError`` when a system service could not start."""
+    if missing := missing_programs():
+        msg = (
+            f"the service user needs programs that are not on this Mac: {', '.join(missing)}. "
+            "The download of `sanctum haus install` does not have them. Nothing was changed"
+        )
+        raise ConfigError(msg, fix="nothing to do: a normal install does not need the service user")
+
+
 def install_wave1_as_root() -> int:
     """Full greenfield wave-1 install. Must run as root. Returns 0 on success.
 
-    Refuses on a declared satellite (``ConfigError``) before writing anything.
+    Refuses on a declared satellite (``ConfigError``) before writing anything, and on a Mac
+    without the programs.
     """
     refuse_on_a_satellite()
+    refuse_without_the_programs()
     if os.geteuid() != 0:
         raise PermissionError("install_wave1_as_root requires root")
     op_home = operator_home()
@@ -691,6 +718,7 @@ def run_install(*, dry_run: bool = False) -> int:
     Returns the subprocess / install exit code.
     """
     refuse_on_a_satellite()
+    refuse_without_the_programs()
     if dry_run:
         # Validate packaged assets load cleanly without writing anything to disk.
         for name in (

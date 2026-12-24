@@ -528,6 +528,7 @@ def test_service_user_install_refuses_on_a_satellite(tmp_path, monkeypatch, args
 
 def test_service_user_install_on_a_declared_hub_still_runs(tmp_path, monkeypatch) -> None:
     _instance(tmp_path, monkeypatch, HUB)
+    monkeypatch.setattr(su, "missing_programs", list)
     calls: list[bool] = []
     monkeypatch.setattr(su, "run_install", lambda dry_run=False: calls.append(dry_run) or 0)
     healthy = su.Wave1Report(applicable=True, items=[su.CheckItem("all", True, "ok")])
@@ -541,6 +542,7 @@ def test_service_user_install_on_a_declared_hub_still_runs(tmp_path, monkeypatch
 
 def test_service_user_install_failure_is_one_clean_error(tmp_path, monkeypatch) -> None:
     _instance(tmp_path, monkeypatch, HUB)
+    monkeypatch.setattr(su, "missing_programs", list)
     monkeypatch.setattr(su, "run_install", lambda dry_run=False: 3)
 
     result = runner.invoke(app, ["service-user", "install"])
@@ -673,6 +675,7 @@ def test_onboard_service_user_gate_is_na_without_a_role_or_hub_artifacts(
 
 def test_onboard_service_user_gate_still_offers_the_install_on_a_hub(tmp_path, monkeypatch) -> None:
     _instance(tmp_path, monkeypatch, HUB)
+    monkeypatch.setattr(su, "missing_programs", list)
     failing = su.Wave1Report(applicable=True, items=[su.CheckItem("sanctum user exists", False)])
     monkeypatch.setattr(su, "check_wave1", lambda **_k: failing)
     materialized: list[bool] = []

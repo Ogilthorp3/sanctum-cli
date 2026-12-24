@@ -10,11 +10,21 @@ from typer.testing import CliRunner
 from sanctum_cli import service_user as su
 from sanctum_cli.cli import app
 from sanctum_cli.commands import service_user_cmd  # noqa: F401 — register
+from sanctum_cli.errors import ConfigError
 
 
 @pytest.fixture
 def runner() -> CliRunner:
     return CliRunner()
+
+
+@pytest.fixture
+def programs() -> None:
+    """A hub that has the programs of the 3 system services."""
+    folder = su.operator_home() / ".sanctum" / "bin"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in ("proxyd-launch", "force-flow-launch.sh", "sanctum-memory-vault"):
+        (folder / name).touch()
 
 
 def test_cli_only_not_applicable(monkeypatch, tmp_path):
@@ -64,18 +74,39 @@ def test_check_exits_zero_when_ok(runner, monkeypatch):
     assert result.exit_code == 0
 
 
-def test_install_dry_run(runner, monkeypatch, tmp_path):
-    monkeypatch.setattr(su, "operator_home", lambda: tmp_path)
-    monkeypatch.setattr(
-        su,
-        "_package_asset",
-        lambda name: f"<plist>@OPERATOR_HOME@/{name}</plist>",
-    )
+@pytest.mark.parametrize("dry_run", [(), ("--dry-run",)])
+def test_the_install_refuses_when_its_services_could_not_start(runner, monkeypatch, dry_run):
+    """The download of `sanctum haus install` has other programs. The install stopped the proxy,
+    Force Flow and the memory vault there, and put 3 services in their place that cannot start."""
+    monkeypatch.setattr(su.subprocess, "call", lambda _cmd: pytest.fail("it asked for the password"))
+    result = runner.invoke(app, ["service-user", "install", *dry_run])
+    said = " ".join(result.output.split())
+    assert result.exit_code == 5
+    assert "not on this Mac: proxyd-launch, force-flow-launch.sh, sanctum-memory-vault" in said
+    assert "Nothing was changed" in said
+    assert "a normal install does not need the service user" in said
+    monkeypatch.setattr(su.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(su, "materialize_assets", lambda *_a: pytest.fail("it began"))
+    with pytest.raises(ConfigError):
+        su.install_wave1_as_root()
+
+
+def test_the_setup_does_not_offer_it_then(monkeypatch, capsys):
+    from sanctum_cli.commands import onboard
+
+    failing = su.Wave1Report(applicable=True, items=[su.CheckItem("sanctum user exists", False)])
+    monkeypatch.setattr(su, "check_wave1", lambda **_k: failing)
+    monkeypatch.setattr(onboard.typer, "confirm", lambda *_a, **_k: pytest.fail("it asked"))
+    assert onboard._run_service_user_install(yes=False) is False
+    assert "a normal install does not need it" in capsys.readouterr().out
+
+
+def test_install_dry_run(runner, monkeypatch, tmp_path, programs):
     result = runner.invoke(app, ["service-user", "install", "--dry-run"])
     assert result.exit_code == 0
     assert "dry-run" in result.output
-    assert not (tmp_path / ".sanctum/launchdaemons").exists()
-    assert not (tmp_path / ".sanctum/scripts/service-user/README.md").exists()
+    assert not (su.operator_home() / ".sanctum/launchdaemons").exists()
+    assert not (su.operator_home() / ".sanctum/scripts/service-user/README.md").exists()
 
 
 def test_materialize_expands_operator_home(tmp_path, monkeypatch):
@@ -107,7 +138,7 @@ def test_memory_vault_template_listens_on_loopback_only():
     assert pl["EnvironmentVariables"]["MEMORY_VAULT_HOST"] == "127.0.0.1"
 
 
-def test_run_install_uses_sudo_without_dash_e_and_python_dash_i(monkeypatch):
+def test_run_install_uses_sudo_without_dash_e_and_python_dash_i(monkeypatch, programs):
     import sys
 
     seen: list[list[str]] = []

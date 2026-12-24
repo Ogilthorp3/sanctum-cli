@@ -109,6 +109,7 @@ def _install(*, dry_run: bool) -> None:
     # Before the banner and before sudo: hub-only, and an instance.yaml that does not
     # load is a ConfigError (exit 5) rather than a role silently read as unset.
     su.refuse_on_a_satellite()
+    su.refuse_without_the_programs()
     if dry_run:
         rc = su.run_install(dry_run=True)
         if rc != 0:

@@ -283,6 +283,10 @@ def _run_service_user_install(*, yes: bool) -> bool:
     if report.ok:
         console.print("  [green]ok[/] wave-1 already running as sanctum")
         return True
+    if su.missing_programs():
+        reason = "a normal install does not need it"
+        console.print(Text.assemble("  ", ("n/a", "dim"), f"  {reason}"))
+        return False
     if yes:
         su.materialize_assets()
         console.print(
