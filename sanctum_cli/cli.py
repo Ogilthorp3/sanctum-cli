@@ -232,7 +232,7 @@ def chat_top(
         typer.Option("--provider", "-p", help="Force provider: claude | gemini | mlx_local."),
     ] = None,
     file: Annotated[
-        Path | None, typer.Option("--file", "-f", help="Send this text, with or without a question.")
+        Path | None, typer.Option("--file", "-f", help="Send this text, and no text from a pipe.")
     ] = None,
     no_stream: Annotated[
         bool, typer.Option("--no-stream", help="Wait for full response before printing.")
@@ -819,7 +819,7 @@ def code_top(
         str | None, typer.Argument(help="Your question. Text from a pipe goes along with it.")
     ] = None,
     file: Annotated[
-        Path | None, typer.Option("--file", "-f", help="Send this text, with or without a question.")
+        Path | None, typer.Option("--file", "-f", help="Send this text, and no text from a pipe.")
     ] = None,
     no_stream: Annotated[
         bool, typer.Option("--no-stream", help="Wait for full response before printing.")
@@ -1191,7 +1191,7 @@ def _agent_gate() -> None:
     haus_required("launchagents")
 
 
-@agent_app.command("list", help="List loaded haus.sanctum.* LaunchAgents.")
+@agent_app.command("list", help="List the haus.sanctum.* LaunchAgents, also the stopped ones.")
 def agent_list_top(
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:

@@ -2035,6 +2035,14 @@ def has_local_model(state: dict[str, Any], which: str = "model_dir") -> bool:
     return bool(folder) and any(Path(folder).glob("*.safetensors"))
 
 
+def next_step_of_a_seat(seat: str, exc: Exception) -> str:
+    """What the user can do when ``seat`` of our proxy did not answer because of ``exc``."""
+    if not answers_on_this_mac(seat):
+        return "`sanctum haus seats` shows if the program behind this seat runs"
+    kind = "BrainError" if brain.is_starting(exc) else type(exc).__name__
+    return next_step_of_the_brain(f"{kind}: {brain.reason(exc)}")
+
+
 def next_step_of_the_brain(problem: str) -> str:
     """What the user can do when the brain behind our proxy did not answer because of ``problem``."""
     if is_rust_suite_installed() and not has_local_model(load_rust_state()):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import plistlib
 import subprocess
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -160,6 +161,33 @@ def test_logs_tails_existing_file(tmp_path: Path) -> None:
     assert "line3" in result.stdout
     assert "line4" in result.stdout
     assert "line1" not in result.stdout
+
+
+def test_a_log_line_with_brackets_is_shown_as_it_is(tmp_path: Path) -> None:
+    """The screen takes "[...]" for a color. The first line lost a word, the second ended the command."""
+    lines = ["[metal::malloc] no memory", "[/health, /status] routes"]
+    log, plist = tmp_path / "demo.log", tmp_path / "haus.sanctum.demo.plist"
+    log.write_text("\n".join(lines), encoding="utf-8")
+    plist.write_bytes(plistlib.dumps({"Label": "haus.sanctum.demo", "StandardOutPath": str(log)}))
+    with (
+        patch.object(agent, "PLIST_LOCATIONS", [tmp_path]),
+        patch("sanctum_cli.commands.agent.shutil.which", return_value=None),
+    ):
+        result = runner.invoke(app, ["agent", "logs", "haus.sanctum.demo"])
+        assert result.exit_code == 0, result.output
+        for line in lines:
+            assert line in result.output
+
+        def one_more_line(_seconds: float) -> None:
+            if "new" in log.read_text(encoding="utf-8"):
+                raise KeyboardInterrupt
+            with log.open("a", encoding="utf-8") as fh:
+                fh.write("\n[/new::one] line\n")
+
+        with patch("sanctum_cli.commands.agent.time.sleep", one_more_line):
+            result = runner.invoke(app, ["agent", "logs", "haus.sanctum.demo", "--follow"])
+    assert result.exit_code == 0, result.output
+    assert "[/new::one] line" in result.output
 
 
 def test_tail_lines_helper() -> None:

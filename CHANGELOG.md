@@ -66,8 +66,8 @@ sanctum update
   Mac, with the model that you chose for it. Before, a typo, or only Enter at the password of the
   router, deleted the old one.
 - **A second key does not move your questions.** Claude answers, and you add a Gemini key? Claude goes
-  on, as long as it works. The setup says who answers, and how to ask the other one. When a company no
-  longer accepts your key, the one that works gets the questions.
+  on, as long as it works. The setup says who answers, and how to ask the other one. A company no longer
+  accepts your key? Run `sanctum onboard` again, and the one that works gets the questions.
 - **The setup says what Google does with the words of a free key,** before it asks for the key. Google
   can use them to improve its products, and people can read them. With billing, it does not.
 - **The setup works without a cloud account.** Type `later` when it asks for the key. It goes on, and its
@@ -98,11 +98,11 @@ The chat:
 - **A question with your own API key gets an answer.** Before, the setup said that Claude is connected,
   but the chat asked for a model that Anthropic does not have. Now it asks `claude-opus-5-6`, and for
   Google `gemini-3.8-flash`. The setup tries your key with the same model.
-- **The setup of R2 names the checkout.** Cloudflare asks a new user to add R2 at a checkout, also for
-  the free 10 GB, and it can ask for a payment card. Now you know that before you open the page.
 - **A question and a text go together:** `cat notes.txt | sanctum chat "Sum this up"`, or
   `sanctum chat -f notes.txt "Sum this up"`. Before, the text from the pipe was left out, and nothing
-  said so. With `-f` the program refused the question.
+  said so. With `-f` the program refused the question. **Do you have a script with a loop?** After
+  `cat list.txt | while read ...`, write `sanctum chat "..." < /dev/null`. Else the first question takes
+  the whole list along.
 - **`sanctum chat` waits for the brain.** After a start or an update the brain reads its model first.
   Before, the chat stopped with "connection refused". Now it tells you that it waits.
 - **Long answers are complete.** The brain that `sanctum haus install` brings stopped after about 1,500
@@ -118,14 +118,16 @@ The chat:
 
 The setup and the checks:
 
+- **The setup of R2 names the checkout.** Cloudflare asks a new user to add R2 at a checkout, also for
+  the free 10 GB, and it can ask for a payment card. Now you know that before you open the page.
 - **The setup says what macOS will ask.** macOS asks if your Terminal may read your files. Before, the
   setup waited for your answer without a word.
 - **`sanctum setup`, the setup in your browser, fits a normal Mac.** It names the right steps for
   Tailscale, and you can go on without it. It no longer shows permissions that your Mac does not need.
   You can also choose the backup before you give the Mac its name.
 - **`sanctum doctor` names real faults only.** Before, it said "failed" about a brain that works, a
-  brain that you stopped, a provider that you did not set up, and a system user that a normal install
-  does not have.
+  brain that you stopped with `sanctum agent stop mlx`, a provider that you did not set up, and a
+  system user that a normal install does not have.
 - **`sanctum haus status` sees that the proxy works.** After a question that came while the brain was
   loading, it said "offline" for some time. `sanctum yoda chat` and the chat of `sanctum ui` then
   found no engine.

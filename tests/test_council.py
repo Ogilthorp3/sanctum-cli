@@ -925,7 +925,7 @@ class TestSayTurn:
         assert msgs[-1]["content"] == "[/bad][red]x hello"
 
     def test_streaming_error_with_markup_message_does_not_raise(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """An exception raised from the streaming path whose message contains
         Rich markup (e.g. ``[/bad]``) must be printed safely — the error
@@ -945,6 +945,9 @@ class TestSayTurn:
         # The error path adds a placeholder to the transcript
         assert msgs[-1]["role"] == "assistant"
         assert msgs[-1]["content"] == "(seat unavailable)"
+        said = capsys.readouterr().out
+        assert "network error: [/bad] in response" in said
+        assert "What to do next" not in said  # a fault of the program: a new start does not help
 
     def test_gather_then_voice_opus_voices_gemini_findings(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

@@ -41,7 +41,7 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.text import Text
 
-from sanctum_cli import config, proxyd
+from sanctum_cli import brain, config, proxyd
 from sanctum_cli.commands import banner, council_tools
 from sanctum_cli.endocrine import bloodstream, receptor
 from sanctum_cli.haus import haus_required
@@ -549,7 +549,7 @@ def _stream(seat: Seat, messages: list[dict[str, str]], *, system: str) -> Itera
     ):
         if resp.status_code != 200:
             resp.read()
-            raise RuntimeError(f"{seat.label} seat HTTP {resp.status_code}: {resp.text[:160]}")
+            resp.raise_for_status()
         for line in lines_of(resp):
             delta = sse_text_delta(line)
             if delta:
@@ -583,8 +583,7 @@ def _complete(seat: Seat, messages: list[dict[str, str]], *, system: str) -> str
     payload = build_completion_payload(seat, messages, system=system)
     with httpx.Client(timeout=httpx.Timeout(180.0, connect=10.0), verify=proxyd.verify()) as client:
         resp = client.post(f"{_proxyd_url()}/v1/messages", headers=_headers(), json=payload)
-    if resp.status_code != 200:
-        raise RuntimeError(f"{seat.label} seat HTTP {resp.status_code}: {resp.text[:160]}")
+    resp.raise_for_status()
     data = resp.json()
     parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
     return "".join(parts).strip()
@@ -619,8 +618,7 @@ def _post_with_tools(
     status = resp.status_code
     if 400 <= status <= 499:
         raise ToolsRejected(f"HTTP {status}: {resp.text[:160]}")
-    if status != 200:
-        raise RuntimeError(f"{seat.label} seat HTTP {status}: {resp.text[:160]}")
+    resp.raise_for_status()
     result: dict[str, object] = resp.json()
     return result
 
@@ -967,7 +965,7 @@ def _council_ask_impl(question: str) -> CouncilResult:
         try:
             return seat.label, _complete(seat, ask, system=_persona(seat, armed=False))
         except Exception as e:
-            return seat.label, f"⚠ seat unavailable: {e}"
+            return seat.label, f"⚠ seat unavailable: {brain.reason(e)}"
 
     lanes: dict[str, list[str]] = {}
     for jedi in SEATS:
@@ -1009,7 +1007,7 @@ def _council_ask_impl(question: str) -> CouncilResult:
             yoda, [{"role": "user", "content": synth_prompt}], system=_persona(yoda, armed=False)
         )
     except Exception as e:
-        result.synthesis = f"⚠ synthesis unavailable: {e}"
+        result.synthesis = f"⚠ synthesis unavailable: {brain.reason(e)}"
     return result
 
 
@@ -1102,6 +1100,15 @@ def _stream_and_print(seat: Seat, messages: list[dict[str, str]], *, system: str
     return answer if answer else "(no answer)"
 
 
+def _say_why(seat: Seat, exc: Exception) -> None:
+    """Why ``seat`` did not answer, and the step that helps."""
+    from sanctum_cli.commands import haus_cmd
+
+    console.print(f"\n[red]⚠ {escape(brain.reason(exc))}[/]")
+    if isinstance(exc, httpx.HTTPError):
+        console.print(f"What to do next: {escape(haus_cmd.next_step_of_a_seat(seat.model, exc))}")
+
+
 def _voice_persona(seat: Seat) -> str:
     """System prompt for the voice phase when the gather model already ran
     tools: the canon persona plus a clause framing the findings as real
@@ -1142,13 +1149,13 @@ def _gather_then_voice(seat: Seat, transcript: Transcript, raw_arg: str) -> None
                 seat, transcript.messages(), system=_persona(seat, armed=False)
             )
         except Exception as e:
-            console.print(f"\n[red]⚠ {escape(str(e))}[/]")
+            _say_why(seat, e)
             transcript.add("assistant", "(seat unavailable)")
             return
         transcript.add("assistant", answer)
         return
     except Exception as e:
-        console.print(f"[red]⚠ {escape(str(e))}[/]")
+        _say_why(gather_seat, e)
         transcript.add("assistant", "(seat unavailable)")
         return
 
@@ -1199,7 +1206,7 @@ def _say_turn(
         except ToolsRejected:
             console.print("[dim](seat's model declines tools — chat only this turn)[/]")
         except Exception as e:
-            console.print(f"[red]⚠ {escape(str(e))}[/]")
+            _say_why(seat, e)
             transcript.add("assistant", "(seat unavailable)")
             return
 
@@ -1207,7 +1214,7 @@ def _say_turn(
     try:
         answer = _stream_and_print(seat, transcript.messages(), system=persona_system)
     except Exception as e:
-        console.print(f"\n[red]⚠ {escape(str(e))}[/]")
+        _say_why(seat, e)
         transcript.add("assistant", "(seat unavailable)")
         return
     transcript.add("assistant", answer)

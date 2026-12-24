@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -193,6 +194,12 @@ def test_a_file_and_a_question_go_together(
     assert asked == ["Milk, eggs, bread.\n\n\nWhat do I buy?"]
 
 
+GOES_ALONG = (
+    "The text from the pipe goes along with the question. "
+    "In a loop, write `< /dev/null` after the question."
+)
+
+
 @pytest.fixture
 def pipe(monkeypatch: pytest.MonkeyPatch) -> Iterator[BinaryIO]:
     """A real pipe as stdin of the program. The test writes into the other end."""
@@ -203,11 +210,63 @@ def pipe(monkeypatch: pytest.MonkeyPatch) -> Iterator[BinaryIO]:
         yield writer
 
 
-def test_a_text_from_a_pipe_goes_along_with_the_question(pipe: BinaryIO) -> None:
+def test_a_text_from_a_pipe_goes_along_with_the_question(
+    pipe: BinaryIO, capsys: pytest.CaptureFixture[str]
+) -> None:
     """`cat notes.txt | sanctum chat "Sum this up"` left the text out, without a word."""
     pipe.write("Lait, œufs, pain.".encode())
     pipe.close()
     assert chat._resolve_prompt("What do I buy?", None) == "Lait, œufs, pain.\n\nWhat do I buy?"
+    said = capsys.readouterr()
+    assert said.err == f"{GOES_ALONG}\n"
+    assert said.out == ""
+
+
+def test_the_line_about_a_text_comes_before_the_end_of_the_text(
+    pipe: BinaryIO, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`tail -f list.txt | while read ...`: that pipe stays open, and the program was silent."""
+    pipe.write(b"Bob\n")
+    asked: list[str] = []
+    question = threading.Thread(target=lambda: asked.append(chat._resolve_prompt("Ann", None)))
+    question.start()
+    said, deadline = "", time.monotonic() + 30
+    while GOES_ALONG not in said and time.monotonic() < deadline:
+        time.sleep(0.01)
+        said += capsys.readouterr().err
+    assert GOES_ALONG in said
+    assert not asked
+    pipe.close()
+    question.join(30)
+    assert asked == ["Bob\n\n\nAnn"]
+
+
+def test_a_question_that_comes_through_the_pipe_needs_no_word(
+    pipe: BinaryIO, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pipe.write(b"What do I buy?")
+    pipe.close()
+    assert chat._resolve_prompt(None, None) == "What do I buy?"
+    assert capsys.readouterr().err == ""
+
+
+def test_the_way_out_for_a_loop_over_a_pipe(tmp_path: Path) -> None:
+    """In `cat list.txt | while read ...` the first question takes the list. `< /dev/null` helps."""
+    asks = "from sanctum_cli.commands.chat import _resolve_prompt as r; import sys; print([r(sys.argv[1], None)])"
+    ask = f"{sys.executable} -c '{asks}'"
+    names = tmp_path / "list.txt"
+    names.write_text("Ann\nBob\nEve\n", encoding="utf-8")
+
+    def loop(question: str) -> subprocess.CompletedProcess[str]:
+        script = f"cat {names} | while read -r name; do {question}; done"
+        return subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, check=True)
+
+    whole = loop(f'{ask} "$name"')
+    assert whole.stdout.splitlines() == ["['Bob\\nEve\\n\\n\\nAnn']"]
+    assert whole.stderr == f"{GOES_ALONG}\n"
+    each = loop(f'{ask} "$name" < /dev/null')
+    assert each.stdout.splitlines() == ["['Ann']", "['Bob']", "['Eve']"]
+    assert each.stderr == ""
 
 
 def test_a_slow_command_in_front_of_the_pipe_gets_time(
@@ -233,6 +292,7 @@ def test_a_silent_pipe_does_not_stop_the_question(capsys: pytest.CaptureFixture[
     assert chat._resolve_prompt("hello", None) == "hello"
     said = capsys.readouterr()
     assert "Nothing came through the pipe" in said.err
+    assert "For a slow command, add `-f /dev/stdin`, which waits." in said.err
     assert said.out == ""
 
 

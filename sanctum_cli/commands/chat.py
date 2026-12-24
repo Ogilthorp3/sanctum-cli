@@ -256,7 +256,14 @@ def _resolve_prompt(prompt: str | None, file: Path | None) -> str:
         text = _text_of(file)
     elif (prompt is None and not sys.stdin.isatty()) or _text_comes_along():
         try:
-            text = sys.stdin.read()
+            text = sys.stdin.read(1)
+            if prompt and text:  # before the rest: that can take long
+                typer.echo(
+                    "The text from the pipe goes along with the question. "
+                    "In a loop, write `< /dev/null` after the question.",
+                    err=True,
+                )
+            text += sys.stdin.read()
         except UnicodeDecodeError as exc:
             raise not_plain_text("the text from the pipe") from exc
     whole = "\n\n".join(part for part in (text, prompt) if part)
@@ -280,7 +287,8 @@ def _text_comes_along() -> bool:
     """True for ``cat notes.txt | sanctum chat "Sum this up"``.
 
     A pipe can stay open and silent: over ssh, or in a script. That is no text. And the list of
-    ``while read -r line; do sanctum chat "$line"; done < list.txt`` belongs to the loop.
+    ``while read -r line; do sanctum chat "$line"; done < list.txt`` belongs to the loop. For
+    ``cat list.txt | while read ...`` nothing shows that, so the first question takes the list along.
     """
     try:
         stdin = sys.stdin.fileno()
@@ -293,8 +301,11 @@ def _text_comes_along() -> bool:
     except (AttributeError, OSError, ValueError):  # a program without stdin
         return False
     if not ready:
-        note = f"Nothing came through the pipe in {_PIPE_WAIT_S:.0f} seconds. The question goes without it."
-        typer.echo(note, err=True)
+        typer.echo(
+            f"Nothing came through the pipe in {_PIPE_WAIT_S:.0f} seconds. The question goes without it. "
+            "For a slow command, add `-f /dev/stdin`, which waits.",
+            err=True,
+        )
     return bool(ready)
 
 

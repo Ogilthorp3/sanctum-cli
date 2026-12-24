@@ -14,6 +14,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from sanctum_cli import config, service_user, upkeep
@@ -454,6 +455,32 @@ def test_the_doctor_knows_a_service_that_the_user_stopped(
     assert doctor._expected_services() == []
     monkeypatch.setattr(haus_cmd, "has_daily_upkeep", lambda: False)
     assert doctor._expected_services() == ["haus.sanctum.force-flow"]
+
+
+def test_the_doctor_does_not_excuse_the_server_of_the_user(
+    whole: Launchd, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They gave the memory of our brain to their own server, and that one is down now."""
+    silent = doctor.ProviderRow("mlx_local", "FAILED", None, "[Errno 61] Connection refused")
+    monkeypatch.setattr(doctor, "_probe_providers", lambda _cfg: [silent])
+    theirs = {"providers": {"mlx_local": {"endpoint": "http://127.0.0.1:1234"}}}
+    settings = {"instance": {"name": "Home", "slug": "home"}, "cli": theirs}
+    (Path.home() / ".sanctum" / "instance.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+    cfg = config.ensure()
+    assert said_by("agent", "stop", BRAIN)[0] == 0
+    assert BRAIN not in whole.has
+    assert doctor._providers(cfg) == [silent]
+
+
+def test_the_list_names_each_service_that_is_stopped(whole: Launchd) -> None:
+    """The daily backup and Yoda on Signal are no part of the suite. A stop took them off the list."""
+    whole.install("haus.sanctum.daily-backup", "haus.sanctum.yoda-signal")
+    for name in ("daily-backup", "yoda-signal", "mlx"):
+        assert said_by("agent", "stop", name)[0] == 0
+    code, said = said_by("agent", "list", "--json")
+    assert code == 0
+    stopped = {row["label"] for row in json.loads(said) if row["status"] == "STOPPED"}
+    assert stopped == {"haus.sanctum.daily-backup", "haus.sanctum.yoda-signal", BRAIN}
 
 
 @pytest.mark.parametrize("label", [BRAIN, upkeep.PROXY])

@@ -247,10 +247,11 @@ def _providers(cfg: config.Config) -> list[ProviderRow]:
     if haus_cmd.is_rust_suite_installed() and haus_cmd.has_local_model(haus_cmd.load_rust_state()):
         in_use.add("mlx_local")
     resting = [label for label in _resting() if label in (brain.SERVICE, upkeep.PROXY)]
+    is_ours = chat._goes_through_the_proxy("mlx_local", cfg.cli)
 
     def no_fault(name: str) -> str:
         """Why it is no fault that this provider does not answer. Else ""."""
-        if name == "mlx_local" and resting:
+        if name == "mlx_local" and is_ours and resting:
             return haus_cmd.why_they_rest(resting)
         return "" if name in in_use else "not set up"
 

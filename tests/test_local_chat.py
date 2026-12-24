@@ -22,7 +22,7 @@ from typer.testing import CliRunner
 from sanctum_cli import brain, config, haus, proxyd
 from sanctum_cli.cli import app
 from sanctum_cli.commands import brainstorm as brainstorm_cmd
-from sanctum_cli.commands import chat, doctor, haus_cmd, ui_cmd
+from sanctum_cli.commands import chat, council, doctor, haus_cmd, ui_cmd
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.commands import yoda as yoda_cmd
 from sanctum_cli.errors import ProviderError, UserError
@@ -414,6 +414,11 @@ def ask(command: str, question: str = "hello") -> tuple[bool, str]:
     """1 question in one of the other chats: does it count as answered, and what is on the screen?"""
     if command == "ui":
         works, said, _ = ui_cmd.dispatch_local_chat(model="", prompt=question)
+    elif command == "council":  # the chat that `sanctum` without a word more opens in a terminal
+        talk = council.Transcript()
+        with council.console.capture() as screen:
+            council._say_turn(council.SEATS[council.DEFAULT_SEAT], talk, question)
+        works, said = talk.messages()[-1]["content"] != "(seat unavailable)", screen.get()
     else:
         args = ["yoda", "chat", question] if command == "yoda" else ["dragon", "chat"]
         res = runner.invoke(app, args, input=f"{question}\n")
@@ -422,8 +427,8 @@ def ask(command: str, question: str = "hello") -> tuple[bool, str]:
     return works, " ".join(said.split())
 
 
-@pytest.mark.usefixtures("installed")
-@pytest.mark.parametrize("command", ["yoda", "ui", "dragon"])
+@pytest.mark.usefixtures("installed", "seats")
+@pytest.mark.parametrize("command", ["yoda", "ui", "dragon", "council"])
 @pytest.mark.parametrize(
     ("fault", "step"),
     [
@@ -448,14 +453,42 @@ def test_the_other_chats_name_the_step_that_helps(
     proxy.status = 200 if fault == "too long" else 503
     if fault == "too long":
         proxy.takes = 3
+        proxy.refusal = {"error": {"message": "41,000 tokens are too many"}}
     if fault == "no model":
         haus_cmd.save_rust_state({"release_tag": haus_cmd.DEFAULT_RUST_TAG, "model_dir": "/nowhere"})
     works, said = ask(command)
     assert step in said
-    assert works is (command == "dragon" and fault == "too long")  # the talk goes on
+    goes_on = command == "dragon" and fault == "too long"  # it has its own words for that
+    assert works is goes_on
+    assert ("41,000 tokens are too many" in said) is (fault == "too long" and not goes_on)
     assert "developer.mozilla.org" not in said
     if fault in ("too long", "no model"):
         assert "sanctum haus start" not in said
+
+
+@pytest.mark.usefixtures("installed", "seats")
+def test_the_whole_council_says_why_nobody_answers(
+    proxy: Proxy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It showed the JSON of the proxy, cut in the middle of a word."""
+    proxy.status = 503
+    last = "[council-mlx✗down] · last=the model loads · double-esc or shrink context"
+    proxy.refusal = {"error": {"message": f"[sanctum-proxy] ALL SEATS FAILED requested=x · {last}"}}
+    res = runner.invoke(app, ["council", "hello"])
+    assert res.exit_code == 0, res.output
+    assert res.output.count("seat unavailable: HTTP 503: the model loads") == len(council.SEATS)
+    assert "ALL SEATS FAILED" not in res.output
+
+    def one_piece(seat: council.Seat, *_a: object, **_k: object) -> str:
+        if len(answered) == len(council.SEATS):  # Yoda sums up when everybody has spoken
+            httpx.get(f"{proxyd.base_url()}/", verify=proxyd.verify()).raise_for_status()
+        answered.append(seat.label)
+        return "yes"
+
+    answered: list[str] = []
+    monkeypatch.setattr(council, "_complete", one_piece)
+    said = council.council_ask("hello").synthesis
+    assert said.startswith("⚠ synthesis unavailable: HTTP 501"), said  # the stand-in takes only POST
 
 
 @pytest.mark.usefixtures("installed")

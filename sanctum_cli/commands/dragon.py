@@ -627,10 +627,8 @@ def why_not(p: MlxLocalProvider, exc: Exception) -> str:
             "read the end of its log, ~/.sanctum/logs/dragon.log. "
             "`sanctum dragon stop` and `sanctum dragon start` start it again"
         )
-    elif not haus_cmd.answers_on_this_mac(p.model):
-        step = "`sanctum haus seats` shows if the program behind this seat runs"
     else:
-        step = haus_cmd.next_step_of_the_brain(f"{type(exc).__name__}: {problem}")
+        step = haus_cmd.next_step_of_a_seat(p.model, exc)
     return f"{problem}\nWhat to do next: {step}"
 
 

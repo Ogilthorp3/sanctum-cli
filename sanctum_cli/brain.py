@@ -171,7 +171,7 @@ def _is_on() -> bool:
     return done.returncode == 0
 
 
-def _is_starting(exc: httpx.HTTPError) -> bool:
+def is_starting(exc: Exception) -> bool:
     """The proxy or the brain does not listen yet, but launchd is there to start it."""
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code in (502, 503, 504) and _is_on()
@@ -214,7 +214,7 @@ def patiently(ask_once: Callable[[], Iterator[str]]) -> Iterator[str]:
         try:
             first = next(words, None)
         except httpx.HTTPError as exc:
-            if not _is_starting(exc):
+            if not is_starting(exc):
                 raise
             wait_for_answer(timeout_s=LOAD_TIMEOUT_S)
             words = ask_once()

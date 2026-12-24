@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Literal
 
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from sanctum_cli.errors import LocalError, UserError
@@ -191,8 +192,10 @@ def agent_list(json_output: bool = False) -> None:
     from sanctum_cli.commands import haus_cmd
 
     rows = _launchctl_list()
-    away = [label for label, there in haus_cmd.services_in_launchd().items() if not there]
-    rows += [AgentRow(label=label, pid="-", last_exit="-", status="STOPPED") for label in away]
+    files = {file.stem for base in PLIST_LOCATIONS for file in base.glob(f"{SANCTUM_PREFIX}*.plist")}
+    for label in files - {row.label for row in rows}:
+        if haus_cmd._launchctl("print", f"{_gui_target()}/{label}") == 113:
+            rows.append(AgentRow(label=label, pid="-", last_exit="-", status="STOPPED"))
     rows.sort(key=lambda r: r.label)
     if json_output:
         print(
@@ -206,7 +209,7 @@ def agent_list(json_output: bool = False) -> None:
         )
         return
     if not rows:
-        console.print("[dim]no haus.sanctum.* agents on this Mac[/]")
+        console.print("[dim]no haus.sanctum.* agents loaded[/]")
         return
     t = Table(title=f"haus.sanctum.* LaunchAgents ({len(rows)})", show_header=True, header_style="bold")
     t.add_column("label")
@@ -326,7 +329,7 @@ def agent_logs(
             with p.open(encoding="utf-8", errors="replace") as fh:
                 tail = _tail_lines(fh, lines)
                 for line in tail:
-                    console.print(line.rstrip())
+                    console.print(line.rstrip(), markup=False)
         return
 
     # Follow mode: open all paths, seek to end, poll
@@ -340,7 +343,7 @@ def agent_logs(
             for p, h in zip(existing, handles, strict=False):
                 line = h.readline()
                 if line:
-                    console.print(f"[dim]{p.name}[/] {line.rstrip()}")
+                    console.print(f"[dim]{p.name}[/] {escape(line.rstrip())}")
                     wrote = True
             if not wrote:
                 time.sleep(0.5)
