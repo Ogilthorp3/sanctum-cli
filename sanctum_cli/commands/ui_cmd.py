@@ -167,8 +167,8 @@ def dispatch_local_chat(*, model: str, prompt: str) -> tuple[bool, str, str]:
     try:
         reply = dragon_cmd.whole_answer(provider, system, clean_prompt)
     except Exception as exc:
-        return False, f"Engine error ({via}): {exc}", via
-    return (True, reply, via) if reply else (False, f"Empty answer ({via})", via)
+        return False, f"{provider.model} did not answer: {dragon_cmd.why_not(provider, exc)}", via
+    return True, reply, via
 
 
 def render_dashboard_html(*, csrf_token: str) -> str:
@@ -332,7 +332,7 @@ def render_dashboard_html(*, csrf_token: str) -> str:
         <button class="chip" type="button" data-prompt="Explain how Sanctum keeps my data 100% local and private in 3 bullets.">How am I protected?</button>
         <button class="chip" type="button" data-prompt="Give me 3 cool things I can do next with Sanctum on this Mac.">What can I build next?</button>
       </div>
-      <pre id="chat-out">Ready. Click a starter prompt above or ask anything. The Dragon and the Coder answer on this Mac. A seat with a company in its name sends your question to that company.</pre>
+      <pre id="chat-out">Ready. Click a starter prompt above or ask anything. Every seat answers on this Mac, until you move it with `sanctum haus seats --enable`. A seat that you moved sends your question to its company.</pre>
     </section>
 
     <section id="next-card" class="card chat-box" style="display:none">
@@ -597,7 +597,7 @@ def ui_command(
         Panel.fit(
             f"[bold]Sanctum Local Web Dashboard[/]\n"
             f"URL:      [cyan]{url}[/]\n"
-            f"Binding:  127.0.0.1 loopback only · zero external calls\n"
+            f"Binding:  127.0.0.1 · only this Mac can open it\n"
             f"Stop:     Ctrl-C",
             border_style="cyan",
         )

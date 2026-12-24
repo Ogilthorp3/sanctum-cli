@@ -35,7 +35,7 @@ PLIST_LOCATIONS = [
 ]
 SANCTUM_PREFIX = "haus.sanctum."
 
-Status = Literal["RUNNING", "LOADED", "FAILED", "MISSING"]
+Status = Literal["RUNNING", "LOADED", "FAILED", "STOPPED"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,26 +130,35 @@ def _color(status: str) -> str:
         "RUNNING": "[green]RUNNING[/]",
         "LOADED": "[cyan]LOADED[/]",
         "FAILED": "[red]FAILED[/]",
-        "MISSING": "[dim]MISSING[/]",
+        "STOPPED": "[dim]STOPPED[/]",
     }.get(status, status)
+
+
+def _file_of(label: str) -> Path | None:
+    """The plist of a service. For the disk of a Mac, ``MLX`` is ``mlx``. For launchd it is not."""
+    wanted = f"{label}.plist".casefold()
+    for base in PLIST_LOCATIONS:
+        with contextlib.suppress(OSError):
+            for path in base.iterdir():
+                if path.name.casefold() == wanted:
+                    return path
+    return None
 
 
 def full_label(name: str) -> str:
     """``mlx``, or ``sanctum-mlx`` as in ``sanctum haus status``, for ``haus.sanctum.mlx``."""
-    if "." in name:
-        return name
-    exact = f"{SANCTUM_PREFIX}{name}"
-    if any((base / f"{exact}.plist").exists() for base in PLIST_LOCATIONS):
-        return exact
-    short = name.removeprefix("sanctum-")
-    return f"{SANCTUM_PREFIX}{'memory-vault' if short == 'memory' else short}"
+    short = name.lower().removeprefix("sanctum-")
+    short = "memory-vault" if short == "memory" else short
+    labels = [name] if "." in name else [f"{SANCTUM_PREFIX}{name}", f"{SANCTUM_PREFIX}{short}"]
+    for label in labels:
+        if file := _file_of(label):
+            return file.stem
+    return labels[-1]
 
 
 def _resolve_plist(label: str) -> Path:
-    for base in PLIST_LOCATIONS:
-        candidate = base / f"{label}.plist"
-        if candidate.exists():
-            return candidate
+    if file := _file_of(label):
+        return file
     msg = f"plist not found for {label} in {[str(p) for p in PLIST_LOCATIONS]}"
     raise UserError(msg, fix="`sanctum agent list` names the services of this Mac")
 
@@ -179,7 +188,12 @@ def _gui_target() -> str:
 
 
 def agent_list(json_output: bool = False) -> None:
+    from sanctum_cli.commands import haus_cmd
+
     rows = _launchctl_list()
+    away = [label for label, there in haus_cmd.services_in_launchd().items() if not there]
+    rows += [AgentRow(label=label, pid="-", last_exit="-", status="STOPPED") for label in away]
+    rows.sort(key=lambda r: r.label)
     if json_output:
         print(
             json.dumps(
@@ -192,7 +206,7 @@ def agent_list(json_output: bool = False) -> None:
         )
         return
     if not rows:
-        console.print("[dim]no haus.sanctum.* agents loaded[/]")
+        console.print("[dim]no haus.sanctum.* agents on this Mac[/]")
         return
     t = Table(title=f"haus.sanctum.* LaunchAgents ({len(rows)})", show_header=True, header_style="bold")
     t.add_column("label")

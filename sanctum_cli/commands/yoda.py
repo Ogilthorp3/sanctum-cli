@@ -29,9 +29,9 @@ from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
-from sanctum_cli import brain
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.commands import haus_cmd
+from sanctum_cli.errors import plain_text
 
 console = Console()
 app = typer.Typer(
@@ -599,7 +599,7 @@ def yoda_chat(
     message: Annotated[list[str], typer.Argument(help="Message to send to Yoda.")],
     voice: Annotated[bool, typer.Option("--voice", help="Speak the reply aloud with macOS say.")] = False,
 ) -> None:
-    text_in = " ".join(message).strip()
+    text_in = plain_text(" ".join(message).strip())
     if not text_in:
         console.print("[red]Message cannot be empty.[/]")
         raise typer.Exit(code=1)
@@ -618,11 +618,8 @@ def yoda_chat(
     try:
         reply = dragon_cmd.whole_answer(model[0], soul, text_in)
     except Exception as exc:
-        console.print(f"[red]Yoda request failed:[/] {escape(str(exc))}\n{brain.NEXT_STEPS}")
+        console.print(f"[red]Yoda did not answer:[/] {escape(dragon_cmd.why_not(model[0], exc))}")
         raise typer.Exit(code=1) from exc
-    if not reply:
-        console.print(f"[red]The local brain gave an empty answer.[/]\n{brain.NEXT_STEPS}")
-        raise typer.Exit(code=1)
 
     console.print(reply, markup=False)
     if voice and shutil.which("say"):

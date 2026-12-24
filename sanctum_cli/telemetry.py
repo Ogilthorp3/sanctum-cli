@@ -32,7 +32,7 @@ EventStatus = Literal["ok", "error"]
 
 
 def _redact(prompt: str) -> str:
-    digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()[:16]
     return f"sha256:{digest}"
 
 
@@ -98,7 +98,7 @@ def emit(
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
     fd = os.open(path, flags, 0o600)
     try:
-        os.write(fd, line.encode("utf-8"))
+        os.write(fd, line.encode("utf-8", "replace"))
     finally:
         os.close(fd)
 

@@ -20,7 +20,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from sanctum_cli import config, service_user
+from sanctum_cli import brain, config, service_user, upkeep
 from sanctum_cli.errors import LocalError
 from sanctum_cli.providers import Provider, make_provider
 from sanctum_cli.providers.base import HealthSnapshot
@@ -125,13 +125,18 @@ class Report:
 # ─── Probes ─────────────────────────────────────────────────────────
 
 
-def _expected_services() -> list[str]:
-    """What must run in a haus. A service that the user stopped is no fault."""
+def _resting() -> list[str]:
+    """The services that are away on purpose: the user stopped them, or they make room."""
     from sanctum_cli.commands import haus_cmd
 
+    return haus_cmd.services_away()[1] if haus_cmd.has_daily_upkeep() else []
+
+
+def _expected_services() -> list[str]:
+    """What must run in a haus. A service that the user stopped is no fault."""
     if not haus_tier_present():
         return []
-    resting = haus_cmd.services_away()[1] if haus_cmd.has_daily_upkeep() else []
+    resting = _resting()
     return [label for label in ("haus.sanctum.force-flow",) if label not in resting]
 
 
@@ -241,10 +246,18 @@ def _providers(cfg: config.Config) -> list[ProviderRow]:
     in_use = {*cfg.cli.providers.model_fields_set, chat.who_answers(cfg.cli)}
     if haus_cmd.is_rust_suite_installed() and haus_cmd.has_local_model(haus_cmd.load_rust_state()):
         in_use.add("mlx_local")
+    resting = [label for label in _resting() if label in (brain.SERVICE, upkeep.PROXY)]
+
+    def no_fault(name: str) -> str:
+        """Why it is no fault that this provider does not answer. Else ""."""
+        if name == "mlx_local" and resting:
+            return haus_cmd.why_they_rest(resting)
+        return "" if name in in_use else "not set up"
+
     return [
-        row
-        if row.status == "OPERATIONAL" or row.name in in_use
-        else replace(row, status="REPORTING", detail="not set up")
+        replace(row, status="REPORTING", detail=why)
+        if row.status != "OPERATIONAL" and (why := no_fault(row.name))
+        else row
         for row in _probe_providers(cfg)
     ]
 
@@ -505,7 +518,8 @@ def _print_service_user_wave1() -> None:
         if result.passed
         else service_user.way_back() or "run: sanctum service-user install"
     )
-    console.print(f"[bold]Service principal (wave-1)[/]  {_color(status)}  {detail}")
+    line = f"[bold]Service principal (wave-1)[/]  {_color(status)}  {detail}"
+    console.print(line, soft_wrap=True)  # the way back is a command for copy and paste
     console.print()
 
 

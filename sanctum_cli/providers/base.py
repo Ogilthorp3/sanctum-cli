@@ -96,11 +96,17 @@ class ChatOpts:
 #: Why an answer ended early: in the words of the OpenAI API, and in the words that we use.
 ENDED_EARLY = {"length": "max_tokens", "content_filter": "refusal"}
 
-#: What to say about an answer of the local brain that is not complete.
+#: What to say about an answer of the local brain that is not complete, and what helps.
 UNFINISHED = {
-    "max_tokens": "The answer stops there because it reached its limit.",
-    "timeout": "The answer is not complete: the brain works at most 15 minutes on 1 answer.",
-    "broke off": "The answer is not complete: the brain broke it off.",
+    "max_tokens": (
+        "The answer stops there because it reached its limit.",
+        "Ask for 1 part at a time.",
+    ),
+    "timeout": (
+        "The answer is not complete: the brain works at most 15 minutes on 1 answer.",
+        "Ask for 1 part at a time.",
+    ),
+    "broke off": ("The answer is not complete: the brain broke it off.", "Ask again."),
 }
 
 _WRONG_KEY = (

@@ -238,7 +238,7 @@ def test_a_seat_that_cannot_answer_is_not_green(
 
     monkeypatch.setattr(haus_cmd, "_probe_http", lambda _url, **_k: True)
     said = enable(seat)
-    assert f"✓ Seat {seat}: wired into proxyd config.yaml" in said
+    assert f"✓ Seat {seat}: moved to your subscription" in said
     assert "silent" not in said
 
 
@@ -470,8 +470,9 @@ def test_ui_beta_feedback_url_chips_and_expand_card(monkeypatch: pytest.MonkeyPa
     assert "sanctum yoda setup" in html
     assert "sanctum onboard --recipe family" in html
     assert "sanctum haus seats" in html
-    # It offers seats of companies too, so it may not promise that all answers stay here.
-    assert "A seat with a company in its name sends your question to that company." in html
+    # A normal install has every seat on this Mac. Only `--enable` moves one to its company.
+    assert "Every seat answers on this Mac, until you move it with `sanctum haus seats --enable`." in html
+    assert "A seat that you moved sends your question to its company." in html
     assert "answers stay" not in html
 
     monkeypatch.setattr(haus_cmd, "probe_core_services", lambda: {})

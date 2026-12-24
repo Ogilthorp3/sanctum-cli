@@ -127,6 +127,23 @@ def test_a_silent_proxy_and_a_missing_certificate_are_explained(
         brain.ask(timeout_s=1)
 
 
+@pytest.mark.parametrize(
+    ("body", "words"),
+    [
+        ({"content": b'{"error": {"message": "the model\\n is away"}}'}, ": the model is away"),
+        ({"content": b'{"error": "it loads"}'}, ": it loads"),
+        ({"content": b"<p>Bad  gateway</p>"}, ": <p>Bad gateway</p>"),
+        ({"content": b""}, ""),
+        ({"stream": httpx.ByteStream(b"nobody read it")}, ""),
+    ],
+)
+def test_the_reason_is_what_the_server_says(body: dict[str, Any], words: str) -> None:
+    request = httpx.Request("POST", "http://127.0.0.1:1234")
+    answer = httpx.Response(503, request=request, **body)
+    error = httpx.HTTPStatusError("Server error for url", request=request, response=answer)
+    assert brain.reason(error) == f"HTTP 503{words}"
+
+
 def test_it_asks_again_while_the_model_loads(proxy: Proxy, clock: list[float]) -> None:
     from sanctum_cli import brain
 

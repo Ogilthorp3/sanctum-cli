@@ -514,6 +514,16 @@ def test_a_program_that_left_the_suite_goes_away_and_the_way_back_brings_it(mac:
     assert (mac.bin / "only-in-1").read_bytes() == old.files["only-in-1"]
 
 
+def test_a_program_that_only_got_other_capitals_stays(mac: Mac) -> None:
+    """For the disk of a Mac it is the same file, so the update removed the new program."""
+    old, new = Suite(1, "Sanctum-Extra"), Suite(2, "sanctum-extra")
+    mac.install(old)
+    assert mac.update(new)[0]
+    assert (mac.bin / "sanctum-extra").read_bytes() == new.files["sanctum-extra"]
+    assert runner.invoke(app, ["haus", "rollback"]).exit_code == 0
+    assert (mac.bin / "Sanctum-Extra").read_bytes() == old.files["Sanctum-Extra"]
+
+
 @pytest.mark.parametrize("other", ["is_operator_haus", "is_fleet_satellite_or_pinned"])
 def test_on_a_mac_that_others_look_after_no_program_goes_away(
     mac: Mac, monkeypatch: pytest.MonkeyPatch, other: str

@@ -16,7 +16,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from sanctum_cli import service_user, upkeep
+from sanctum_cli import config, service_user, upkeep
 from sanctum_cli.cli import app
 from sanctum_cli.commands import agent, doctor, haus_cmd, self_test
 from sanctum_cli.hive import tb5_cluster
@@ -315,6 +315,34 @@ def test_a_short_name_stops_and_starts_a_service(whole: Launchd) -> None:
     assert agent.stopped_by_user() == set()
 
 
+@pytest.mark.parametrize("name", ["MLX", "Mlx", "Sanctum-MLX", "haus.sanctum.MLX"])
+def test_a_name_with_other_capitals_is_the_same_service(whole: Launchd, name: str) -> None:
+    """The disk of a Mac found the file, and launchd did not know the name. So the user read that
+    the brain was stopped already, while it ran on."""
+    assert said_by("agent", "stop", name) == (0, f"✓ booted out {BRAIN}")
+    assert BRAIN not in whole.has
+    assert agent.stopped_by_user() == {BRAIN}
+    assert said_by("agent", "start", name)[0] == 0
+    assert BRAIN in whole.has
+    assert agent.stopped_by_user() == set()
+
+
+def test_the_list_names_a_stopped_service_too(
+    whole: Launchd, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The error for a wrong name sends the user to this list."""
+
+    def running() -> list[agent.AgentRow]:
+        return [agent.AgentRow(label, "7", "0", "RUNNING") for label in sorted(whole.has)]
+
+    monkeypatch.setattr(agent, "_launchctl_list", running)
+    everything = sorted(whole.has)
+    assert said_by("agent", "stop", BRAIN)[0] == 0
+    listed = json.loads(runner.invoke(app, ["agent", "list", "--json"]).output)
+    assert [row["label"] for row in listed] == everything
+    assert [row["label"] for row in listed if row["status"] == "STOPPED"] == [BRAIN]
+
+
 def test_a_heartbeat_in_the_middle_of_a_stop_starts_nothing(
     whole: Launchd, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -428,6 +456,24 @@ def test_the_doctor_knows_a_service_that_the_user_stopped(
     assert doctor._expected_services() == ["haus.sanctum.force-flow"]
 
 
+@pytest.mark.parametrize("label", [BRAIN, upkeep.PROXY])
+def test_the_doctor_does_not_call_a_brain_that_rests_a_fault(
+    whole: Launchd, monkeypatch: pytest.MonkeyPatch, label: str
+) -> None:
+    """The self-test said "stopped on purpose", and the doctor said FAILED."""
+    silent = doctor.ProviderRow("mlx_local", "FAILED", None, "the proxy answered with HTTP 502")
+    monkeypatch.setattr(doctor, "_probe_providers", lambda _cfg: [silent])
+    monkeypatch.setattr(haus_cmd, "has_local_model", lambda _state: True)
+    cfg = config.ensure()
+    assert doctor._providers(cfg) == [silent]
+    assert said_by("agent", "stop", label)[0] == 0
+    [rests] = doctor._providers(cfg)
+    why = f"Stopped on purpose: {label}. `sanctum haus start` starts it."
+    assert (rests.status, rests.detail) == ("REPORTING", why)
+    whole.has.clear()  # nothing at all runs, for example after `sanctum haus stop`
+    assert doctor._providers(cfg) == [silent]
+
+
 def test_a_note_that_nobody_can_read_stops_nothing(whole: Launchd, on_screen: list[str]) -> None:
     note = Path.home() / ".sanctum" / "state" / "stopped-services.json"
     for text in ("", "[]", "{}", '{"start": 1}', '{"start": "x", "services": null}'):
@@ -505,6 +551,23 @@ def test_a_start_removes_the_valve(launchd: Launchd) -> None:
     assert runner.invoke(app, ["haus", "start"]).exit_code == 0
     assert not launchd.has_a_job_for(VALVE)
     assert launchd.has == {VAULT, *OTHERS}
+
+
+@pytest.mark.parametrize("has_its_job", [True, False])
+def test_the_program_of_the_valve_goes_too(launchd: Launchd, has_its_job: bool) -> None:
+    """An update by 1.0.22 leaves it on the disk, and the state of the new suite has no word of it."""
+    program = haus_cmd.sanctum_root() / "bin" / "sanctum-pressure-valve"
+    program.touch()
+    state = haus_cmd.load_rust_state()
+    haus_cmd.save_rust_state({**state, "binaries": ["sanctum-mlx", program.name]})
+    haus_cmd._remove_retired_services()
+    assert program.is_file()  # this suite still has it
+    if has_its_job:
+        launchd.install(VALVE)
+    haus_cmd.save_rust_state({**state, "binaries": ["sanctum-mlx"]})
+    haus_cmd._remove_retired_services()
+    assert not program.exists()
+    assert (program.parent / "sanctum-mlx").is_file()
 
 
 @pytest.fixture
@@ -623,7 +686,10 @@ def test_the_status_names_a_service_that_runs_and_does_not_answer(
     """`offline` alone says nothing about the next step."""
     probes = {"sanctum-mlx (:1337 mTLS)": False, "proxyd (:4040 TLS)": True}
     monkeypatch.setattr(haus_cmd, "probe_core_services", lambda: probes)
-    line = "No answer: sanctum-mlx. After a start that can take some minutes. `sanctum self-test`"
+    line = (
+        "No answer: sanctum-mlx. After a start that can take some minutes. No answer then? "
+        "`sanctum agent logs sanctum-mlx` shows why, and `sanctum haus start` starts it again."
+    )
     assert line in said_by("haus", "status")[1]
     assert said_by("agent", "stop", BRAIN)[0] == 0
     assert "No answer" not in said_by("haus", "status")[1]

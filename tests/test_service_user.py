@@ -122,18 +122,43 @@ def test_the_way_back_from_the_old_install_is_named(
     assert "sudo sanctum service-user install" not in result.output
 
 
-def test_the_checks_name_the_way_back_too(monkeypatch, capsys, after_the_old_install):
+@pytest.mark.parametrize("columns", ["80", "100", "120"])
+def test_the_checks_name_the_way_back_too(
+    runner, monkeypatch, capsys, after_the_old_install, columns
+):
+    """In 1 piece. Cut into lines, a copy of the command removed 1 file or none."""
     from sanctum_cli.commands import doctor, self_test
 
+    monkeypatch.setenv("COLUMNS", columns)
     probe = self_test.probe_service_user_wave1()
     assert not probe.passed
     assert probe.detail.endswith(f"Remove them: {after_the_old_install}")
     monkeypatch.setattr(doctor, "haus_tier_present", lambda: True)
-    monkeypatch.setattr(doctor.console, "width", 1000)
     doctor._print_service_user_wave1()
     said = capsys.readouterr().out
     assert after_the_old_install in said
     assert "service-user install" not in said
+    checks = [self_test.Probe("service user", self_test.probe_service_user_wave1)]
+    monkeypatch.setattr(self_test, "PROBES", checks)
+    assert after_the_old_install in runner.invoke(app, ["self-test"]).output
+
+
+@pytest.mark.parametrize("label", su.WAVE1_LABELS)
+def test_1_of_the_3_services_is_enough_for_the_self_test(monkeypatch, after_the_old_install, label):
+    """After the first line of a cut command the self-test said that all is well."""
+    from sanctum_cli.commands import haus_cmd, self_test
+
+    monkeypatch.setattr(self_test, "_is_user_rust_hub", lambda: True)
+    monkeypatch.setattr(haus_cmd, "is_rust_suite_installed", lambda: True)
+    left = su.DAEMON_DIR / f"{label}.plist"
+    for file in su.DAEMON_DIR.iterdir():
+        if file != left:
+            file.unlink()
+    probe = self_test.probe_service_user_wave1()
+    assert not probe.passed
+    assert f"`sudo rm {left}`" in probe.detail
+    left.unlink()
+    assert self_test.probe_service_user_wave1().not_applicable
 
 
 @pytest.mark.usefixtures("programs", "after_the_old_install")
@@ -142,9 +167,12 @@ def test_services_that_can_start_stay():
 
 
 @pytest.mark.parametrize("has_the_programs", [True, False])
-def test_only_a_mac_with_the_programs_hears_how_to_declare_a_hub(request, capsys, has_the_programs):
+def test_only_a_mac_with_the_programs_hears_how_to_declare_a_hub(
+    request, capsys, monkeypatch, tmp_path, has_the_programs
+):
     from sanctum_cli.commands import onboard
 
+    monkeypatch.setattr(su, "DAEMON_DIR", tmp_path)  # the Mac of the maintainer is a hub
     if has_the_programs:
         request.getfixturevalue("programs")
     assert onboard._run_service_user_install(yes=False) is False
@@ -158,6 +186,23 @@ def test_an_operator_hub_keeps_its_services(monkeypatch, after_the_old_install):
     assert su.way_back() == after_the_old_install
     monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
     assert su.way_back() == ""
+
+
+def test_an_operator_hub_hears_of_a_missing_program(monkeypatch, after_the_old_install, programs):
+    """The check said "a normal install does not need it", and that was its only sign."""
+    from sanctum_cli.commands import haus_cmd
+
+    monkeypatch.setattr(haus_cmd, "is_operator_haus", lambda: True)
+    for name, value in (("_plist_username", "sanctum"), ("_process_owner", "sanctum")):
+        monkeypatch.setattr(su, name, lambda _of, value=value: value)
+    monkeypatch.setattr(su, "service_user_exists", lambda *_a: True)
+    monkeypatch.setattr(su, "_http_status", lambda *_a, **_k: 200)
+    assert su.check_wave1().ok
+    (su.operator_home() / ".sanctum" / "bin" / "sanctum-memory-vault").unlink()
+    report = su.check_wave1()
+    assert report.applicable
+    [fault] = [item for item in report.items if not item.ok]
+    assert (fault.name, fault.detail) == ("programs", "not on this Mac: sanctum-memory-vault")
 
 
 def test_the_setup_does_not_offer_it_then(monkeypatch, capsys):

@@ -1,21 +1,21 @@
 """Top-level Typer app + global error trap.
 
-Every subcommand is registered here. Uncaught exceptions are caught at
-this boundary and translated to the right exit code (per
-``sanctum_cli.errors.ExitCode``); structured ``SanctumError`` instances
-print a one-liner with their suggested fix, generic exceptions get a
-backtrace under ``--traceback``.
+Every subcommand is registered here. A ``SanctumError`` that a subcommand
+does not catch is caught at this boundary (:class:`_ErrorsInWords`): it
+prints a one-liner with its suggested fix and ends with its exit code (per
+``sanctum_cli.errors.ExitCode``).
 """
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path  # noqa: TC003 - Typer evaluates the annotation at decoration time
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 from rich.console import Console
 from rich.text import Text
+from typer.core import TyperGroup
 
 from sanctum_cli import __version__, haus
 from sanctum_cli.commands import agent as agent_cmd
@@ -85,8 +85,27 @@ from sanctum_cli.errors import ExitCode, SanctumError, UserError
 from sanctum_cli.haus import haus_required
 from sanctum_cli.install_path import InstallPathError, enforce_install_path
 
+if TYPE_CHECKING:
+    import click
+
+
+class _ErrorsInWords(TyperGroup):
+    """No command ends in 200 lines of Python for an error that has its own words.
+
+    ``sys.excepthook`` is no place for this: Typer puts its own hook there at each start.
+    """
+
+    def invoke(self, ctx: click.Context) -> Any:
+        try:
+            return super().invoke(ctx)
+        except SanctumError as exc:
+            _report(exc)
+            raise typer.Exit(code=int(exc.exit_code)) from exc
+
+
 app = typer.Typer(
     name="sanctum",
+    cls=_ErrorsInWords,
     help="Unified terminal binary for Sanctum hosts — router, wizard, doctor.",
     no_args_is_help=False,
     rich_markup_mode="rich",

@@ -327,7 +327,13 @@ def _patch_provider(monkeypatch: pytest.MonkeyPatch, *, healthy: bool) -> dict[s
     monkeypatch.setattr(
         onboard, "_provider_health", lambda *_: types.SimpleNamespace(ok=healthy, detail="x")
     )
-    monkeypatch.setattr(onboard, "set_provider_config", lambda **k: log.__setitem__("config", k))
+    write = onboard.set_provider_config
+
+    def set_provider_config(**k: dict[str, object]) -> None:
+        log["config"] = k
+        write(**k)  # the next step reads the settings again
+
+    monkeypatch.setattr(onboard, "set_provider_config", set_provider_config)
     return log
 
 

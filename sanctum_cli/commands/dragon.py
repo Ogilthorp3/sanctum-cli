@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 import httpx
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -43,6 +44,7 @@ from sanctum_cli import (
     release_trust,
     upkeep,
 )
+from sanctum_cli.errors import not_plain_text, plain_text
 from sanctum_cli.mesh.metrics import detect_ram_gb
 
 if TYPE_CHECKING:
@@ -580,23 +582,56 @@ def local_model(model: str = brain.MODEL) -> tuple[MlxLocalProvider, str] | None
     from sanctum_cli.providers.mlx_local import MlxLocalProvider
 
     if haus_cmd.proxyd_health() and (haus_cmd.sanctum_root() / "certs" / "ca.crt").is_file():
-        return MlxLocalProvider(LocalConfig(model=model)), f"proxyd :4040 ({model})"
+        who = "on this Mac" if haus_cmd.answers_on_this_mac(model) else "your subscription"
+        return MlxLocalProvider(LocalConfig(model=model)), f"{who} ({model})"
     if _dragon_health() is not None:
         url = f"http://127.0.0.1:{DEFAULT_DRAGON_PORT}"
         python = LocalConfig(endpoint=url, model="sanctum-dragon")
-        return MlxLocalProvider(python), f"dragon :{DEFAULT_DRAGON_PORT}"
+        return MlxLocalProvider(python), "on this Mac (the Python Dragon)"
     return None
+
+
+class NoWordsError(RuntimeError):
+    """The answer ended before its first word. ``step`` is "" when nobody knows why."""
+
+    def __init__(self, stop_reason: str | None) -> None:
+        from sanctum_cli.providers.base import UNFINISHED
+
+        why, self.step = UNFINISHED.get(stop_reason or "", ("the answer was empty", ""))
+        super().__init__(why)
 
 
 def whole_answer(p: MlxLocalProvider, system: str, question: str) -> str:
     """The answer in 1 piece. Its last line says so when it is not complete."""
     from sanctum_cli.providers.base import UNFINISHED, ChatOpts, Message
+    from sanctum_cli.providers.mlx_local import MAX_TOKENS
 
     said = [Message(role="system", content=system), Message(role="user", content=question)]
-    answer = "".join(brain.patiently(lambda: p.chat(said, ChatOpts(stream=False)))).strip()
-    if why := UNFINISHED.get(p.stop_reason or ""):
-        return f"{answer}\n\n{why} Ask for 1 part at a time."
-    return answer
+    opts = ChatOpts(stream=False, max_tokens=MAX_TOKENS)  # the Python Dragon needs it for its most
+    answer = "".join(brain.patiently(lambda: p.chat(said, opts))).strip()
+    if not answer:
+        raise NoWordsError(p.stop_reason)
+    unfinished = " ".join(UNFINISHED.get(p.stop_reason or "", ()))
+    return f"{answer}\n\n{unfinished}" if unfinished else answer
+
+
+def why_not(p: MlxLocalProvider, exc: Exception) -> str:
+    """For the screen: why ``p`` did not answer, and what to do."""
+    from sanctum_cli.commands import haus_cmd
+
+    problem = brain.reason(exc)
+    if isinstance(exc, NoWordsError) and exc.step:
+        step = exc.step
+    elif not p.is_proxy:
+        step = (
+            "read the end of its log, ~/.sanctum/logs/dragon.log. "
+            "`sanctum dragon stop` and `sanctum dragon start` start it again"
+        )
+    elif not haus_cmd.answers_on_this_mac(p.model):
+        step = "`sanctum haus seats` shows if the program behind this seat runs"
+    else:
+        step = haus_cmd.next_step_of_the_brain(f"{type(exc).__name__}: {problem}")
+    return f"{problem}\nWhat to do next: {step}"
 
 
 def _answer_of_the_rust_brain(dragon: MlxLocalProvider, said: list[Message]) -> Iterator[str]:
@@ -627,9 +662,11 @@ def _chat_with_the_rust_brain() -> None:
         console.print("[dim]This is your local Dragon. An empty line ends the chat.[/]")
     while True:
         try:
-            question = input("you> " if sys.stdin.isatty() else "").strip()
+            question = plain_text(input("you> " if sys.stdin.isatty() else "").strip())
         except (EOFError, KeyboardInterrupt):
             break
+        except UnicodeDecodeError as exc:
+            raise not_plain_text("the text from the pipe") from exc
         if not question:
             if sys.stdin.isatty():
                 break
@@ -641,6 +678,8 @@ def _chat_with_the_rust_brain() -> None:
                 answer += chunk
                 sys.stdout.write(chunk)
                 sys.stdout.flush()
+            if not answer:
+                raise NoWordsError(dragon.stop_reason)
         except KeyboardInterrupt:  # stops this answer, not the chat
             answer = answer or "(stopped)"
         except Exception as exc:
@@ -648,14 +687,11 @@ def _chat_with_the_rust_brain() -> None:
                 console.print("[yellow]That is too long for the model on this Mac.[/] Ask it shorter.")
                 said.clear()
                 continue
-            console.print(f"[red]The local brain did not answer:[/] {exc}\n{brain.NEXT_STEPS}")
+            console.print(f"[red]The local brain did not answer:[/] {escape(why_not(dragon, exc))}")
             raise typer.Exit(code=1) from exc
-        if not answer:
-            console.print(f"[red]The local brain gave an empty answer.[/]\n{brain.NEXT_STEPS}")
-            raise typer.Exit(code=1)
         console.print()
-        if why := UNFINISHED.get(dragon.stop_reason or ""):
-            console.print(f"[dim]{why} Say: go on.[/]")
+        if unfinished := UNFINISHED.get(dragon.stop_reason or ""):
+            console.print(f"[dim]{unfinished[0]} Say: go on.[/]")
         said.append(Message(role="assistant", content=answer))
 
 

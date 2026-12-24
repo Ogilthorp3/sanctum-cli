@@ -65,6 +65,10 @@ def _resolve_bearer_token(endpoint: str) -> str | None:
     return None
 
 
+class ServerError(RuntimeError):
+    """What the user's own server says about a fault, in place of the rest of its answer."""
+
+
 def _why_it_broke_off(problem: Any) -> str:
     """The engine stops in the middle after 15 minutes, or after a fault of the GPU."""
     said = problem.get("type") if isinstance(problem, dict) else None
@@ -79,7 +83,8 @@ class MlxLocalProvider(Provider):
         self._cfg = cfg
         verify: ssl.SSLContext | bool = True
         headers: dict[str, str] = {}
-        is_proxy = self._is_proxy = cfg.endpoint.rstrip("/") == proxyd.base_url()
+        self.model = cfg.model
+        is_proxy = self.is_proxy = cfg.endpoint.rstrip("/") == proxyd.base_url()
         if is_proxy:
             # "Local" is a promise: without this header the proxy may ask a cloud model.
             headers = {**brain.headers(), "x-sanctum-no-fallback": "1"}
@@ -106,7 +111,7 @@ class MlxLocalProvider(Provider):
         }
         if opts.max_tokens is not None:
             body["max_tokens"] = opts.max_tokens
-        elif self._is_proxy:
+        elif self.is_proxy:
             body["max_tokens"] = MAX_TOKENS
         if opts.temperature is not None:
             body["temperature"] = opts.temperature
@@ -118,7 +123,7 @@ class MlxLocalProvider(Provider):
         if opts.stream:
             yield from self._words(body)
             return
-        if self._is_proxy:
+        if self.is_proxy:
             # The proxy waits 300 seconds for an answer in 1 piece, and a small Mac needs more time
             # for a long one. Word by word, only the 15 minutes of the engine count.
             if answer := "".join(self._words({**body, "stream": True})):
@@ -139,6 +144,8 @@ class MlxLocalProvider(Provider):
         """The answer word by word. Our own engine always says how it ended."""
         ended = None
         with self._client.stream("POST", "/v1/chat/completions", json=body) as response:
+            if response.is_error:
+                response.read()  # the reason stands in the body
             response.raise_for_status()
             for line in lines_of(response):
                 if not line.startswith("data:"):
@@ -151,6 +158,8 @@ class MlxLocalProvider(Provider):
                 except json.JSONDecodeError:
                     continue
                 if problem := obj.get("error"):
+                    if not self.is_proxy:
+                        raise ServerError(brain.words_of(problem))
                     ended = _why_it_broke_off(problem)
                     self.stop_reason = ended
                     continue
@@ -164,11 +173,11 @@ class MlxLocalProvider(Provider):
                 text = delta.get("content")
                 if text:
                     yield text
-        if self._is_proxy and not ended:
+        if self.is_proxy and not ended:
             self.stop_reason = "broke off"
 
     def health(self) -> HealthSnapshot:
-        if self._is_proxy:
+        if self.is_proxy:
             return self._health_of_the_brain()
         try:
             t0 = time.perf_counter_ns()

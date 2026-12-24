@@ -885,7 +885,8 @@ def probe_service_user_wave1() -> ProbeResult:
     """
     from sanctum_cli import service_user as su
 
-    if _is_user_rust_hub() and not (su.DAEMON_DIR / "haus.sanctum.proxyd.plist").is_file():
+    installed = any((su.DAEMON_DIR / f"{label}.plist").is_file() for label in su.WAVE1_LABELS)
+    if _is_user_rust_hub() and not installed:
         return ProbeResult(
             True,
             not_applicable=True,
@@ -1099,7 +1100,7 @@ def self_test_command(
                 mark,
                 Text(f"  {trailing}", style="dim"),
             )
-            console.print(line)
+            console.print(line, soft_wrap=True)  # it can hold a command for copy and paste
 
     total_ms = (time.time() - start) * 1000
     na = sum(1 for _, r, _ in results if r.not_applicable)

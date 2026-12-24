@@ -1210,6 +1210,8 @@ class Cloud:
     settings: dict[str, Any]
     #: What settings without ``via`` mean.
     default_via: str
+    #: Where the company listens.
+    address: str
 
 
 CLOUDS = {
@@ -1221,6 +1223,7 @@ CLOUDS = {
         ("anthropic-api-key", "sanctum"),
         {"via": "direct", "endpoint": "https://api.anthropic.com"},
         config.ClaudeProvider.model_fields["via"].default,
+        "https://api.anthropic.com",
     ),
     "gemini": Cloud(
         "Gemini",
@@ -1230,6 +1233,7 @@ CLOUDS = {
         ("google-ai-api-key", "sanctum"),
         {"via": "direct"},
         config.GeminiProvider.model_fields["via"].default,
+        config.GeminiProvider.model_fields["endpoint"].default,
     ),
 }
 
@@ -1251,6 +1255,8 @@ class Connection:
 #: The local claude-max-proxy endpoint the subscription path points the provider at
 #: (:3456; the old anthropic-proxy on :2001 was retired — see instance.yaml services).
 _CLAUDE_PROXY_ENDPOINT = "http://127.0.0.1:3456"
+#: The addresses that this setup wrote, now and before that change. Another one is the user's own.
+_OUR_CLAUDE_PROXIES = (_CLAUDE_PROXY_ENDPOINT, "http://127.0.0.1:2001")
 
 
 def _listens(url: str) -> bool:
@@ -1391,20 +1397,32 @@ def _uses_a_proxy(cfg: config.Config) -> bool:
 
 
 def _run_claude_proxy() -> Connection | None:
-    """Connect the Claude proxy on this Mac. ``None`` when it does not answer."""
-    why = "the `claude` command is not on this Mac, or nobody is logged in"
-    if _claude_cli_ready():
-        _ensure_claude_proxy()
-        cfg, found = config.ensure(), Connection()
-        if not _uses_a_proxy(cfg):
-            settings = {"via": "proxy", "endpoint": _CLAUDE_PROXY_ENDPOINT}
-            cfg = _config_with_provider_overrides(claude=settings)
-            found = Connection(settings=settings, is_new=True)
+    """Connect a Claude proxy on this Mac. ``None`` when it does not answer.
+
+    A proxy in the settings comes first. It can be another program, for example one that needs no
+    `claude` command. It also stays there when it does not answer now: the user chose it.
+    """
+    cfg, found = config.ensure(), Connection()
+    address = cfg.cli.providers.claude.endpoint.rstrip("/") if _uses_a_proxy(cfg) else ""
+    if address:
         health = _provider_health("claude", cfg)
         if health.ok:
-            console.print("  [green]✓[/] Claude connected (the proxy on this Mac)")
+            console.print("  [green]✓[/] Claude connected (as before)")
             return found
-        why = health.detail or "no response"
+        why = f"{address}: {health.detail or 'no response'}"
+    if not address or address in _OUR_CLAUDE_PROXIES:
+        why = "the `claude` command is not on this Mac, or nobody is logged in"
+        if _claude_cli_ready():
+            _ensure_claude_proxy()
+            if address != _CLAUDE_PROXY_ENDPOINT:
+                settings = {"via": "proxy", "endpoint": _CLAUDE_PROXY_ENDPOINT}
+                cfg = _config_with_provider_overrides(claude=settings)
+                found = Connection(settings=settings, is_new=True)
+            health = _provider_health("claude", cfg)
+            if health.ok:
+                console.print("  [green]✓[/] Claude connected (the proxy on this Mac)")
+                return found
+            why = health.detail or "no response"
     console.print(f"  [yellow]That proxy does not answer for Claude[/]: {escape(why)}.")
     return None
 
@@ -1429,12 +1447,27 @@ def _settings_for_a_key(kind: str) -> dict[str, Any]:
     return CLOUDS[kind].settings | not_ours
 
 
-def _why_not(cloud: Cloud, problem: str, settings: dict[str, Any]) -> str:
+#: What a company says about a model that it does not have.
+_NO_SUCH_MODEL = ("has no model", "retired the model", "NOT_FOUND", "NotFoundError")
+
+
+def _why_not(kind: str, problem: str, settings: dict[str, Any]) -> str:
+    """Why the try failed. It names a model or an address of the user when that can be the reason."""
+    company, address = CLOUDS[kind].company, str(settings.get("endpoint") or "").rstrip("/")
+    theirs = "" if address in ("", CLOUDS[kind].address) else address
+    who = theirs or company
     if is_key_problem(problem):
-        wait = " (a new one can need 1 minute)" if cloud.company == "Google" else ""
-        return f"{cloud.company} does not accept this key{wait}"
-    model = f". Your settings name the model {settings['model']}" if "model" in settings else ""
-    return f"no good answer from {cloud.company} ({problem or 'nothing came back'}){model}"
+        wait = " (a new one can need 1 minute)" if who == "Google" else ""
+        why = f"{who} does not accept this key{wait}"
+    else:
+        why = f"no good answer from {who} ({problem or 'nothing came back'})"
+    there = f"that stands under `cli.providers.{kind}` in ~/.sanctum/instance.yaml"
+    if theirs:
+        return f"{why}. That address comes from your settings. To ask {company}, remove the `endpoint` {there}"
+    if "model" in settings and any(sign in problem for sign in _NO_SUCH_MODEL):
+        named = f"Your settings name the model {settings['model']}"
+        return f"{why}. {named}. To use the normal one, remove the `model` {there}"
+    return why
 
 
 def connect(kind: str, key: str, *, only_the_key: bool = False) -> Connection:
@@ -1455,33 +1488,56 @@ def connect(kind: str, key: str, *, only_the_key: bool = False) -> Connection:
     cfg = _config_with_provider_overrides(**{kind: settings})
     health = _provider_health(kind, cfg, key or key_on_this_mac(kind))
     if not health.ok:
-        return Connection(problem=_why_not(cloud, health.detail or "", settings))
+        return Connection(problem=_why_not(kind, health.detail or "", settings))
     if key:
         service, account = cloud.keychain
         store_device_secret(service=service, account=account, secret=key)
     return Connection(settings=settings, is_new=bool(key))
 
 
+def _keeps_the_questions(
+    kind: chat.ProviderName, found: dict[str, Connection], cfg: config.Config
+) -> bool:
+    """The one who gets the questions today keeps them, as long as it works.
+
+    The words may be private, and nobody asked for another company. Only a new key takes them from
+    the brain on this Mac. Without a new key, an outage of a company moves nothing: it is over
+    tomorrow. A key that the company refuses does.
+    """
+    new = any(connection.is_new for connection in found.values())
+    if kind == "mlx_local":
+        return not new and chat.is_ready(kind, cfg.cli)
+    if kind in found:
+        return True
+    set_up = kind in cfg.cli.providers.model_fields_set
+    if not set_up and "default_provider" not in cfg.cli.model_fields_set:
+        return False  # the built-in default, and nobody chose it
+    health = _provider_health(kind, cfg)
+    why = health.detail or ""
+    refused = is_key_problem(why) or "Keychain entry missing" in why
+    return health.ok or (set_up and not refused and not new)
+
+
 def save_connections(found: dict[str, Connection]) -> str:
     """Write what changed. Returns who gets the questions of ``sanctum chat`` now, in words.
 
-    A second key does not move them to another company, as long as the first one works. The words
-    may be private, and nobody asked for that change. A key that was here before moves nothing.
+    The settings get another ``default_provider`` only when the one that they have loses the
+    questions. A choice for 1 shell, or a routing rule, is no choice for the settings.
     """
     cfg = config.ensure()
-    before = chat.who_answers(cfg.cli)
-    now = cfg.cli.default_provider if "default_provider" in cfg.cli.model_fields_set else ""
+    before, usual = chat.who_answers(cfg.cli), chat.usual_provider(cfg.cli)
     new = [kind for kind, connection in found.items() if connection.is_new]
-    first = next(iter(found))
-    answers: str = before or first
-    if new and now not in found and not (now in CLOUDS and _provider_health(now, cfg).ok):
-        answers = new[0]
+    keeps = _keeps_the_questions(usual, found, cfg)
+    choice = usual if keeps else (new or list(found))[0]
+    default = choice if new or not keeps or not chat.is_ready(usual, cfg.cli) else None
+    if "default_provider" in cfg.cli.model_fields_set and default == cfg.cli.default_provider:
+        default = None
     settings = {kind: connection.settings for kind, connection in found.items()}
-    choice = answers if new or not before else None
-    if choice or any(settings.values()):
+    if default or any(settings.values()):
         set_provider_config(
-            claude=settings.get("claude"), gemini=settings.get("gemini"), default_provider=choice
+            claude=settings.get("claude"), gemini=settings.get("gemini"), default_provider=default
         )
+    answers = chat.who_answers(config.ensure().cli) or choice
     return where_chat_goes(answers, found, moved=answers != before or answers in new)
 
 

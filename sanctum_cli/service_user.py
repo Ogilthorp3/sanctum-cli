@@ -191,6 +191,8 @@ def check_wave1(*, require_user: bool = True) -> Wave1Report:
     On a satellite or a CLI-only install (no haus markers), returns
     ``applicable=False``.
     """
+    from sanctum_cli.commands import haus_cmd
+
     if not haus_tier_present():
         reason = (
             "satellite — the wave-1 hub daemons run on the hub, not here"
@@ -201,10 +203,13 @@ def check_wave1(*, require_user: bool = True) -> Wave1Report:
     if step := way_back():
         why = f"their programs are not on this Mac. Remove them: {step}"
         return Wave1Report(applicable=True, items=[CheckItem("services of the system", False, why)])
-    if missing_programs():
+    missing = missing_programs()
+    if missing and haus_cmd.has_daily_upkeep():
         return Wave1Report(applicable=False, reason="a normal install does not need it")
 
     items: list[CheckItem] = []
+    if missing:
+        items.append(CheckItem("programs", False, f"not on this Mac: {', '.join(missing)}"))
 
     if require_user:
         if service_user_exists():

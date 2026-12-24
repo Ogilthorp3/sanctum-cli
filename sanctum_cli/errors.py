@@ -60,3 +60,18 @@ class ConfigError(SanctumError):
     """``instance.yaml`` failed schema validation or could not be read."""
 
     exit_code = ExitCode.CONFIG_ERROR
+
+
+def not_plain_text(what: str) -> UserError:
+    """For a PDF, or a text file with the encoding of an old Windows program."""
+    fix = "save it as plain text with the encoding Unicode (UTF-8). TextEdit can do that"
+    return UserError(f"{what} is not plain text in UTF-8", fix=fix)
+
+
+def plain_text(text: str) -> str:
+    """``text``, or an error: Python keeps other bytes as odd characters, and no model takes them."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise not_plain_text("this text") from exc
+    return text

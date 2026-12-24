@@ -138,6 +138,7 @@ CORE_LAUNCHAGENTS: tuple[tuple[str, str], ...] = (
 # to it. It stopped the memory vault while the brain loaded its model, and nothing started the vault
 # again. It could also freeze or kill a virtual machine of the user.
 RETIRED_LAUNCHAGENTS = ("haus.sanctum.pressure-valve",)
+RETIRED_PROGRAMS = ("sanctum-pressure-valve",)
 
 
 def sanctum_root() -> Path:
@@ -461,7 +462,13 @@ def _keep_suite(new_sha256: str) -> None:
     new.replace(kept)
 
 
-def _remove_programs_that_left(before: list[str], now: list[str]) -> None:
+def _only_in(before: Iterable[str], now: Iterable[str]) -> list[str]:
+    """The names that ``now`` does not have. For the disk of a Mac, ``A`` and ``a`` are 1 file."""
+    there = {name.casefold() for name in now}
+    return [name for name in before if name.casefold() not in there]
+
+
+def _remove_programs_that_left(before: Iterable[str], now: list[str]) -> None:
     """Remove the programs that the new suite no longer has. ``suite-before`` still has them.
 
     Without this they stay for good: the state names only the programs of the new suite, and an
@@ -469,7 +476,7 @@ def _remove_programs_that_left(before: list[str], now: list[str]) -> None:
     """
     if not has_daily_upkeep():
         return
-    for name in set(before) - set(now):
+    for name in _only_in(before, now):
         path = sanctum_root() / "bin" / name
         if not path.is_symlink():
             with contextlib.suppress(OSError):  # a program too many stops nothing
@@ -502,7 +509,7 @@ def _put_suite_back() -> None:
         tmp.unlink(missing_ok=True)
         _give_another_name(kept / name, tmp)
         tmp.replace(target)
-    for name in set(suite_files(refused_suite(now))) - set(names):
+    for name in _only_in(suite_files(refused_suite(now)), names):
         (bin_dir / name).unlink(missing_ok=True)
     _stage_ablation_banks(sanctum_root())
     (kept / "rust-suite.json").unlink()
@@ -558,9 +565,12 @@ def nobody_to_ask(needed: Iterable[str]) -> str:
 
 
 def _remove_retired_services() -> None:
-    """Stop the services that only older versions installed, and remove their jobs."""
+    """Stop the services that only older versions installed, and remove their jobs and programs."""
     if not has_daily_upkeep():
         return
+    # An update by 1.0.22 leaves the program there, and the state of the new suite has no word of it.
+    if now := suite_files(load_rust_state()):
+        _remove_programs_that_left(RETIRED_PROGRAMS, now)
     for label in RETIRED_LAUNCHAGENTS:
         plist_path = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
         if plist_path.is_file():
@@ -1824,6 +1834,18 @@ def probe_subscription_seats() -> dict[str, dict[str, Any]]:
     }
 
 
+def answers_on_this_mac(seat: str) -> bool:
+    """A seat is another name of the local brain, until `sanctum haus seats --enable` moves it."""
+    if seat in (brain.MODEL, "council-code"):
+        return True
+    path = sanctum_root() / "sanctum-proxy" / "config.yaml"
+    try:
+        settings = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return bool(settings["model_aliases"].get(seat) == brain.MODEL)
+    except (OSError, ValueError, yaml.YAMLError, LookupError, TypeError, AttributeError):
+        return False
+
+
 def wire_subscription_seat_in_proxyd(
     *,
     config_path: Path,
@@ -2011,6 +2033,33 @@ def has_local_model(state: dict[str, Any], which: str = "model_dir") -> bool:
     """False after ``--skip-model``: then there is no brain that could answer."""
     folder = str(state.get(which) or "")
     return bool(folder) and any(Path(folder).glob("*.safetensors"))
+
+
+def next_step_of_the_brain(problem: str) -> str:
+    """What the user can do when the brain behind our proxy did not answer because of ``problem``."""
+    if is_rust_suite_installed() and not has_local_model(load_rust_state()):
+        return "there is no model on this Mac yet, and `sanctum haus install` downloads it"
+    if "HTTP 413" in problem:
+        return (
+            "this text is too long for the model on this Mac, which takes about 24,000 words. "
+            "Give it a shorter one, or ask Claude or Gemini with your own key"
+        )
+    if "BrainError" in problem:  # launchd runs it, and a start would begin the load again
+        return (
+            "the model may still be loading. Ask again in some minutes. No answer then? "
+            "`sanctum haus start` starts it again"
+        )
+    if "CERTIFICATE_VERIFY_FAILED" not in problem:
+        return (
+            "start the local brain with `sanctum haus start`, "
+            "then check it with `sanctum self-test --only yoda`"
+        )
+    if is_operator_haus() or is_fleet_satellite_or_pinned():
+        return "check the certificates in ~/.sanctum/certs"  # Sanctum did not make these
+    return (
+        "the certificates in ~/.sanctum/certs are too old or do not belong together. Move that "
+        "folder to another place, then run `sanctum haus install`, which makes new ones"
+    )
 
 
 @app.command(
@@ -2446,8 +2495,9 @@ def haus_status(
     silent = [name for name, ok in names.items() if not ok and there.get(agent.full_label(name))]
     if silent:
         console.print(
-            f"[dim]No answer: {', '.join(silent)}. After a start that can take some minutes. "
-            "`sanctum self-test` looks closer.[/]"
+            f"[dim]No answer: {', '.join(silent)}. After a start that can take some minutes. No answer "
+            f"then? `sanctum agent logs {silent[0]}` shows why, and `sanctum haus start` starts it "
+            "again.[/]"
         )
     if there and not any(there.values()):
         console.print("Nothing runs. `sanctum haus start` starts the services.")
@@ -2633,7 +2683,7 @@ def haus_seats(
     up = {name.split("-")[0]: info["up"] for name, info in seats.items()}
     for t in wired:
         console.print(
-            f"  [green]✓[/] Seat [bold]{t}[/]: wired into proxyd config.yaml ($0 sub, council-mlx fallback)"
+            f"  [green]✓[/] Seat [bold]{t}[/]: moved to your subscription ($0 per question)"
             if up[t]
             else f"  [yellow]![/] Seat [bold]{t}[/]: {SILENT_SEATS[t]}"
         )
@@ -2656,7 +2706,8 @@ def haus_seats(
     console.print(tbl)
     console.print(
         "[dim]Enable any seat with `sanctum haus seats --enable grok|gemini|claude|all` "
-        "(zero per-token API fees; falls back to local sanctum-mlx).[/]"
+        "(zero per-token API fees). When a seat does not answer, `sanctum council` asks the model on "
+        "this Mac in its place, and `sanctum ui` shows the error.[/]"
     )
 
 

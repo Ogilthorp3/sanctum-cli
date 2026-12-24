@@ -9,6 +9,7 @@ another model, because then a cloud model would answer for a brain that is down.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import subprocess
 import sys
@@ -63,6 +64,36 @@ def headers() -> dict[str, str]:
     return {"Authorization": "Bearer sanctum-local"}
 
 
+def words_of(problem: Any) -> str:
+    """The text of an ``error`` in the form of the OpenAI API.
+
+    Our proxy writes its own for Claude Code: "ALL SEATS FAILED requested=... · last=WHY · double-esc
+    or shrink context". Nobody else can use more of it than the reason.
+    """
+    said = str((problem.get("message") if isinstance(problem, dict) else None) or problem)
+    if "ALL SEATS FAILED" in said and " · last=" in said:
+        said = said.split(" · last=", 1)[1].split(" · double-esc", 1)[0]
+    return said
+
+
+def _error_of(response: httpx.Response) -> str:
+    """The status and the words of an answer that is an error."""
+    try:
+        said = response.text
+    except httpx.ResponseNotRead:
+        said = ""
+    with contextlib.suppress(ValueError, TypeError, KeyError):
+        said = words_of(json.loads(said)["error"])
+    return ": ".join(filter(None, (f"HTTP {response.status_code}", " ".join(said.split())[:300])))
+
+
+def reason(exc: Exception) -> str:
+    """Why a question got no answer. A server says it in its body, and httpx does not show that."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return _error_of(exc.response)
+    return str(exc) or type(exc).__name__
+
+
 def _said_something(body: Any) -> str | None:
     """The words of the answer, ``""`` for tokens without words, ``None`` for no answer."""
     try:
@@ -102,8 +133,7 @@ def ask(*, timeout_s: float, transport: httpx.BaseTransport | None = None) -> An
             f"({proxyd.describe_transport_error(exc)})"
         ) from exc
     if response.status_code != 200:
-        said = " ".join(response.text.split())[:200]
-        raise BrainError(f"the proxy answered with HTTP {response.status_code}: {said}")
+        raise BrainError(f"the proxy answered with {_error_of(response)}")
     try:
         text = _said_something(response.json())
     except ValueError:

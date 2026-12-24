@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.server
+import io
 import json
 import os
 import ssl
@@ -13,18 +14,20 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
-import typer
 import yaml
 from typer.testing import CliRunner
 
 from sanctum_cli import brain, config, haus, proxyd
 from sanctum_cli.cli import app
+from sanctum_cli.commands import brainstorm as brainstorm_cmd
 from sanctum_cli.commands import chat, doctor, haus_cmd, ui_cmd
 from sanctum_cli.commands import dragon as dragon_cmd
-from sanctum_cli.errors import ProviderError
+from sanctum_cli.commands import yoda as yoda_cmd
+from sanctum_cli.errors import ProviderError, UserError
 from sanctum_cli.keychain import KeychainEntryMissingError
-from sanctum_cli.providers.mlx_local import MAX_TOKENS
+from sanctum_cli.providers.mlx_local import MAX_TOKENS, MlxLocalProvider
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -40,6 +43,7 @@ class Proxy:
         self.ends: str | None = "stop"
         self.last: list[dict[str, Any]] = []  # after the words, in place of an end
         self.takes = 10**6  # characters of 1 question. The real one counts tokens.
+        self.refusal: dict[str, Any] | None = None  # the body of an answer that is an error
         self.asked: list[dict[str, Any]] = []
 
 
@@ -58,6 +62,8 @@ def proxy(monkeypatch: pytest.MonkeyPatch) -> Iterator[Proxy]:
             data = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
             answer = f"{data}data: [DONE]\n\n".encode()
             fits = sum(len(m["content"]) for m in body["messages"]) <= state.takes
+            if state.refusal:
+                answer = json.dumps(state.refusal).encode()
             self.send_response(state.status if fits else 413)
             self.send_header("Content-Length", str(len(answer)))
             self.end_headers()
@@ -186,17 +192,39 @@ def test_an_answer_that_the_brain_breaks_off_does_not_look_complete(
 
 
 @pytest.mark.usefixtures("installed")
-def test_the_reader_of_the_answer_can_go_away(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``sanctum chat ... | head -1`` ended with an error about the brain."""
+@pytest.mark.parametrize("in_1_piece", [False, True])
+def test_the_reader_of_the_answer_can_go_away(
+    monkeypatch: pytest.MonkeyPatch, in_1_piece: bool
+) -> None:
+    """``sanctum chat ... | head -1`` ended with an error about the brain. With ``--no-stream`` the
+    reader can go away between the answer and the last end of the line."""
     reads, writes = os.pipe()
-    os.close(reads)
-    answer = iter(["1\n", "2\n"])
+
+    def answer() -> Iterator[str]:
+        if in_1_piece:
+            yield "1\n2"
+            os.close(reads)
+        else:
+            os.close(reads)
+            yield "1\n"
+            pytest.fail("nobody reads, and the brain still works")
+
     with os.fdopen(writes, "w") as gone:  # the end of it writes the rest, as the end of Python does
         monkeypatch.setattr(sys, "stdout", gone)
-        with pytest.raises(typer.Exit) as end:
-            chat.say("mlx_local", MagicMock(), answer, MagicMock())
-    assert end.value.exit_code == 0
-    assert list(answer) == ["2\n"]
+        chat.say("mlx_local", MagicMock(), answer(), MagicMock())
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_reader_that_goes_away_is_no_error_in_the_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`sanctum status` counted it as an error."""
+    monkeypatch.setattr(chat, "_nobody_reads", lambda: None)
+    with patch("sanctum_cli.commands.chat.make_provider") as make:
+        make.return_value.chat.side_effect = BrokenPipeError(32, "Broken pipe")
+        assert runner.invoke(app, ["chat", "hello"]).exit_code == 0
+    log = Path.home() / ".sanctum" / "telemetry" / "cli.jsonl"
+    assert json.loads(log.read_text().splitlines()[-1])["status"] == "ok"
 
 
 def test_an_error_in_the_middle_of_an_answer_gets_its_own_line(
@@ -225,7 +253,7 @@ def test_the_other_chats_get_the_same_whole_answer(
         said = " ".join(res.output.split())
     else:
         works, said, via = ui_cmd.dispatch_local_chat(model="", prompt="write a guide")
-        assert (works, via) == (True, "proxyd :4040 (council-mlx)")
+        assert (works, via) == (True, "on this Mac (council-mlx)")
     assert "Hello from this Mac." in said
     assert ("reached its limit. Ask for 1 part at a time." in said) is (over is not None)
     [asked] = proxy.asked
@@ -276,8 +304,64 @@ def test_the_page_asks_the_seat_that_the_user_chose(
 ) -> None:
     monkeypatch.setattr(haus_cmd, "proxyd_health", lambda **_: True)
     works, _, via = ui_cmd.dispatch_local_chat(model="council-code", prompt="hello")
-    assert (works, via) == (True, "proxyd :4040 (council-code)")
+    assert (works, via) == (True, "on this Mac (council-code)")
     assert proxy.asked[0]["body"]["model"] == "council-code"
+
+
+@pytest.fixture
+def seats(monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The settings of the proxy after a normal install."""
+    monkeypatch.setattr(haus_cmd, "proxyd_health", lambda **_: True)
+    root = haus_cmd.sanctum_root()
+    path = root / "sanctum-proxy" / "config.yaml"
+    return haus_cmd.write_portable_proxyd_config(
+        config_path=path, certs_dir=root / "certs", api_model_name="brain"
+    )
+
+
+@pytest.mark.usefixtures("proxy")
+def test_the_page_says_who_answered(seats: Path) -> None:
+    """After a normal install every seat is the model on this Mac. The page named a company."""
+
+    def who(seat: str) -> str:
+        works, _, via = ui_cmd.dispatch_local_chat(model=seat, prompt="hello")
+        assert works
+        return via
+
+    claude = "council-max-thinking"
+    assert who(claude) == f"on this Mac ({claude})"
+    assert haus_cmd.wire_subscription_seat_in_proxyd(config_path=seats, seat="claude")
+    assert who(claude) == f"your subscription ({claude})"
+    assert who("gemini-31-pro") == "on this Mac (gemini-31-pro)"
+    for broken in ("", "model_aliases:", "[]", "a: b: c", None):  # nobody knows, so nobody promises
+        seats.write_text(broken) if broken is not None else seats.unlink()
+        assert who("gemini-31-pro") == "your subscription (gemini-31-pro)"
+        assert who("council-mlx") == "on this Mac (council-mlx)"
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_the_page_gives_the_reason_and_the_step_for_a_silent_seat(
+    proxy: Proxy, seats: Path, moved: bool
+) -> None:
+    """It showed "Server error '503 Service Unavailable' for url ..." and nothing else."""
+    if moved:
+        haus_cmd.wire_subscription_seat_in_proxyd(config_path=seats, seat="grok")
+    proxy.status = 503
+    proxy.refusal = {
+        "type": "error",
+        "error": {
+            "type": "api_error",
+            "message": "[sanctum-proxy] ALL SEATS FAILED requested=council-finance · [council-finance✗"
+            "error sending request for url (http://127.] · last=error sending request for url "
+            "(http://127.0.0.1:4200/v1/chat/completions) · double-esc or shrink context\n",
+        },
+    }
+    works, said, _ = ui_cmd.dispatch_local_chat(model="council-finance", prompt="hello")
+    assert not works
+    why = "error sending request for url (http://127.0.0.1:4200/v1/chat/completions)"
+    assert said.startswith(f"council-finance did not answer: HTTP 503: {why}\nWhat to do next: ")
+    assert ("`sanctum haus seats` shows" in said) is moved
+    assert ("sanctum haus start" in said) is not moved
 
 
 @pytest.mark.parametrize("python_dragon", [True, False])
@@ -294,7 +378,7 @@ def test_without_the_proxy_the_python_dragon_answers(
         return
     assert found is not None
     provider, via = found
-    assert via == "dragon :8787"
+    assert via == "on this Mac (the Python Dragon)"
     assert (provider._cfg.endpoint, provider._cfg.model) == ("http://127.0.0.1:8787", "sanctum-dragon")
 
 
@@ -324,6 +408,188 @@ def test_a_brain_that_loads_for_a_long_time(proxy: Proxy, monkeypatch: pytest.Mo
     assert "Ask again in some minutes. No answer then? `sanctum haus start`" in " ".join(
         res.output.split()
     )
+
+
+def ask(command: str, question: str = "hello") -> tuple[bool, str]:
+    """1 question in one of the other chats: does it count as answered, and what is on the screen?"""
+    if command == "ui":
+        works, said, _ = ui_cmd.dispatch_local_chat(model="", prompt=question)
+    else:
+        args = ["yoda", "chat", question] if command == "yoda" else ["dragon", "chat"]
+        res = runner.invoke(app, args, input=f"{question}\n")
+        assert res.exit_code in (0, 1), res.output
+        works, said = res.exit_code == 0, res.output
+    return works, " ".join(said.split())
+
+
+@pytest.mark.usefixtures("installed")
+@pytest.mark.parametrize("command", ["yoda", "ui", "dragon"])
+@pytest.mark.parametrize(
+    ("fault", "step"),
+    [
+        ("it loads", "the model may still be loading. Ask again in some minutes."),
+        ("too long", "too long for the model on this Mac"),
+        ("no model", "no model on this Mac yet, and `sanctum haus install` downloads it"),
+        ("crashed", "start the local brain with `sanctum haus start`"),
+    ],
+)
+def test_the_other_chats_name_the_step_that_helps(
+    proxy: Proxy, monkeypatch: pytest.MonkeyPatch, command: str, fault: str, step: str
+) -> None:
+    """They always said: start it again. That begins the load of a model again, and it does not make
+    a text shorter."""
+
+    def still_loading(**_: object) -> None:
+        raise brain.BrainError("the proxy answered with HTTP 503: loading")
+
+    monkeypatch.setattr(haus_cmd, "proxyd_health", lambda **_: True)
+    monkeypatch.setattr(brain, "_is_on", lambda: fault == "it loads")
+    monkeypatch.setattr(brain, "wait_for_answer", still_loading)
+    proxy.status = 200 if fault == "too long" else 503
+    if fault == "too long":
+        proxy.takes = 3
+    if fault == "no model":
+        haus_cmd.save_rust_state({"release_tag": haus_cmd.DEFAULT_RUST_TAG, "model_dir": "/nowhere"})
+    works, said = ask(command)
+    assert step in said
+    assert works is (command == "dragon" and fault == "too long")  # the talk goes on
+    assert "developer.mozilla.org" not in said
+    if fault in ("too long", "no model"):
+        assert "sanctum haus start" not in said
+
+
+@pytest.mark.usefixtures("installed")
+@pytest.mark.parametrize("command", ["yoda", "ui", "dragon"])
+@pytest.mark.parametrize(
+    ("last", "words"),
+    [
+        (OVER_TIME, "the brain works at most 15 minutes on 1 answer. {}Ask for 1 part at a time."),
+        (GPU_FAULT, "the brain broke it off. {}Ask again."),
+        (SILENCE, "the brain broke it off. {}Ask again."),
+    ],
+)
+@pytest.mark.parametrize("some_words", [True, False])
+def test_the_other_chats_say_that_the_brain_broke_off(
+    proxy: Proxy,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    last: dict[str, Any],
+    words: str,
+    some_words: bool,
+) -> None:
+    """Without 1 word of an answer it was a success, and `--voice` spoke the error."""
+    monkeypatch.setattr(haus_cmd, "proxyd_health", lambda **_: True)
+    proxy.last = [last]
+    if not some_words:
+        proxy.words = []
+    works, said = ask(command)
+    assert works is some_words
+    assert ("Hello from this Mac." in said) is some_words
+    if command == "dragon" and some_words:
+        assert f"{words.split('{')[0]}Say: go on." in said
+    else:
+        assert words.format("" if some_words else "What to do next: ") in said
+
+
+@pytest.mark.usefixtures("installed")
+def test_nobody_speaks_an_error_aloud(proxy: Proxy, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(haus_cmd, "proxyd_health", lambda **_: True)
+    monkeypatch.setattr(yoda_cmd.shutil, "which", lambda _name: "/usr/bin/say")
+    monkeypatch.setattr(yoda_cmd.subprocess, "run", lambda *_a, **_k: pytest.fail("it speaks"))
+    proxy.words, proxy.last = [], [GPU_FAULT]
+    assert runner.invoke(app, ["yoda", "chat", "hello", "--voice"]).exit_code == 1
+
+
+def own_server(monkeypatch: pytest.MonkeyPatch, url: str, *lines: str) -> list[dict[str, Any]]:
+    """A server with the OpenAI API that is not our proxy. Returns the questions that it gets."""
+    asked: list[dict[str, Any]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(json.loads(request.content))
+        return httpx.Response(200, text="".join(f"data: {line}\n\n" for line in lines))
+
+    real = httpx.Client
+
+    def client(**options: Any) -> httpx.Client:
+        return real(base_url=options["base_url"], transport=httpx.MockTransport(answer))
+
+    assert proxyd.base_url() != url
+    monkeypatch.setattr("sanctum_cli.providers.mlx_local.httpx.Client", client)
+    return asked
+
+
+@pytest.mark.usefixtures("no_engine")
+@pytest.mark.parametrize(
+    "problem", [{"message": "the context overflows", "type": "x"}, "the context overflows"]
+)
+def test_the_words_of_the_users_own_server_are_shown(
+    monkeypatch: pytest.MonkeyPatch, problem: Any
+) -> None:
+    """It was "the local brain broke it off", and the next step led to another engine."""
+    url = "http://127.0.0.1:1234"
+    _write_settings(
+        {
+            "default_provider": "mlx_local",
+            "providers": {"mlx_local": {"endpoint": url, "model": "x"}},
+        }
+    )
+    own_server(monkeypatch, url, json.dumps({"error": problem}))
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    text = " ".join(res.output.split())
+    assert "mlx_local call failed: ServerError: the context overflows" in text
+    assert f"check that the server at {url} runs, and read its log" in text
+    assert "local brain" not in text
+
+
+@pytest.mark.parametrize("command", ["yoda", "ui"])
+def test_the_python_dragon_gets_its_highest_limit_and_its_own_steps(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Without a limit in the question it stops after 768 tokens, and says nothing about it."""
+    monkeypatch.setattr(haus_cmd, "proxyd_health", lambda **_: False)
+    monkeypatch.setattr(dragon_cmd, "_dragon_health", dict)
+    asked = own_server(monkeypatch, "http://127.0.0.1:8787")
+    with patch.object(MlxLocalProvider, "chat", autospec=True, side_effect=MlxLocalProvider.chat):
+        works, said = ask(command)
+    assert asked[0]["max_tokens"] == MAX_TOKENS
+    assert not works
+    assert "~/.sanctum/logs/dragon.log" in said
+    assert "`sanctum dragon stop` and `sanctum dragon start`" in said
+    assert "sanctum haus start" not in said
+
+
+# A file of an old Windows program, in "$(cat old.txt)": Python keeps the byte as an odd character.
+ODD = "caf\udce9"
+
+
+@pytest.mark.usefixtures("installed")
+@pytest.mark.parametrize("args", [["chat", ODD], ["yoda", "chat", ODD]])
+def test_a_text_with_another_encoding_is_named(args: list[str]) -> None:
+    """It was a traceback of 216 lines."""
+    res = runner.invoke(app, args)
+    assert res.exit_code == 1
+    assert "error: this text is not plain text in UTF-8\nfix: save it as" in res.output
+
+
+@pytest.mark.usefixtures("installed", "proxy")
+def test_dragon_chat_names_a_text_with_another_encoding() -> None:
+    res = runner.invoke(app, ["dragon", "chat"], input=b"caf\xe9\n")
+    assert res.exit_code == 1
+    assert "error: the text from the pipe is not plain text in UTF-8\nfix: save" in res.output
+
+
+@pytest.mark.parametrize("road", ["argument", "file", "pipe"])
+def test_brainstorm_names_a_text_with_another_encoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, road: str
+) -> None:
+    file = tmp_path / "old.txt"
+    file.write_bytes(b"caf\xe9")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"caf\xe9"), encoding="utf-8"))
+    with pytest.raises(UserError, match="is not plain text in UTF-8"):
+        brainstorm_cmd._resolve_topic(
+            ODD if road == "argument" else None, file if road == "file" else None
+        )
 
 
 @pytest.mark.usefixtures("installed")
@@ -791,21 +1057,28 @@ def test_the_python_dragon_keeps_its_own_chat(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.parametrize(
-    ("engine", "cli", "answers"),
+    ("engine", "model", "cli", "answers"),
     [
-        (False, {}, None),
-        (False, OWN_KEY, "claude"),
-        (True, {}, "mlx_local"),
-        (True, OWN_KEY, "claude"),
+        (False, False, {}, None),
+        (False, False, OWN_KEY, "claude"),
+        (True, True, {}, "mlx_local"),
+        (True, False, {}, None),  # after `sanctum haus install --skip-model`
+        (True, True, OWN_KEY, "claude"),
+        (True, False, OWN_KEY, "claude"),
     ],
 )
 def test_status_names_the_model_that_chat_asks(
-    monkeypatch: pytest.MonkeyPatch, engine: bool, cli: dict[str, Any], answers: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    engine: bool,
+    model: bool,
+    cli: dict[str, Any],
+    answers: str | None,
 ) -> None:
     """It said "claude" on a Mac on which nobody had set up any model."""
     _write_settings(cli)
     monkeypatch.setattr(haus, "is_present", lambda _component: engine)
     monkeypatch.setattr(haus_cmd, "is_rust_suite_installed", lambda: engine)
+    monkeypatch.setattr(haus_cmd, "has_local_model", lambda _state: model)
     shown = runner.invoke(app, ["status", "--json"])
     assert json.loads(shown.stdout)["default_provider"] == answers
     table = " ".join(runner.invoke(app, ["status"]).output.split())

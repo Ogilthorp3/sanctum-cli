@@ -57,6 +57,15 @@ def test_prompt_visible_when_redaction_off(tmp_path: Path) -> None:
     assert e["prompt_redacted"] == "visible-payload"
 
 
+def test_odd_characters_never_hide_the_error(tmp_path: Path) -> None:
+    """The log raised a second error, and the user read that one."""
+    for redact in (True, False):
+        cfg = TelemetryConfig(path=tmp_path / "odd.jsonl", redact_prompts=redact)
+        emit(cfg, command="chat", status="error", duration_ms=1, prompt="caf\udce9", error="\udce9")
+    lines = (tmp_path / "odd.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["error"] for line in lines] == ["?", "?"]
+
+
 def test_file_is_chmod_0600(tmp_path: Path) -> None:
     p = tmp_path / "cli.jsonl"
     cfg = TelemetryConfig(path=p, enabled=True)

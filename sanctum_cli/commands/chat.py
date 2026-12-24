@@ -22,10 +22,10 @@ import typer
 
 from sanctum_cli import brain, config, haus, proxyd, telemetry
 from sanctum_cli.commands import haus_cmd
-from sanctum_cli.errors import LocalError, ProviderError, UserError
+from sanctum_cli.errors import LocalError, ProviderError, UserError, not_plain_text, plain_text
 from sanctum_cli.keychain import KeychainEntryMissingError
 from sanctum_cli.providers import ChatOpts, Message, is_key_problem, make_provider
-from sanctum_cli.router import Decision, Flags, Intent, route
+from sanctum_cli.router import Decision, Flags, Intent, route, usual
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -127,14 +127,14 @@ def say(name: ProviderName, p: Provider, answer: Iterator[str], cfg: config.CliC
             said_something = True
             sys.stdout.write(chunk)
             sys.stdout.flush()
+        _end_the_line(said_something)
     except BrokenPipeError:  # `sanctum chat ... | head -1` has what it wants
         _nobody_reads()
-        raise typer.Exit(code=0) from None
+        return
     except Exception as exc:
         _end_the_line(said_something)
-        msg = f"{name} call failed: {type(exc).__name__}: {exc}"
+        msg = f"{name} call failed: {type(exc).__name__}: {brain.reason(exc)}"
         raise ProviderError(msg, fix=_next_step(name, msg, cfg)) from exc
-    _end_the_line(said_something)
     ended = p.stop_reason or ""
     if ended == "refusal":
         msg = f"{name} declined to answer this question"
@@ -181,8 +181,22 @@ def decide(cfg: config.CliConfig, wanted: ProviderName | None = None) -> Decisio
 def who_answers(cfg: config.CliConfig) -> ProviderName | None:
     """The provider that a plain ``sanctum chat`` asks. ``None`` when there is no model yet."""
     provider = decide(cfg).provider
-    ready = haus.is_present("council") or _is_set_up_by_the_user(provider, cfg)
-    return provider if ready else None
+    return provider if is_ready(provider, cfg) else None
+
+
+def usual_provider(cfg: config.CliConfig) -> ProviderName:
+    """Who answers by the settings. A choice for 1 shell or a routing rule does not count."""
+    return usual(cfg, local_brain=haus_cmd.is_rust_suite_installed()).provider
+
+
+def is_ready(provider: ProviderName, cfg: config.CliConfig) -> bool:
+    """The user set it up, or this Mac has the engine. The brain of our suite needs its model too."""
+    if _is_set_up_by_the_user(provider, cfg):
+        return True
+    needs_a_model = provider == "mlx_local" and haus_cmd.is_rust_suite_installed()
+    return haus.is_present("council") and (
+        not needs_a_model or haus_cmd.has_local_model(haus_cmd.load_rust_state())
+    )
 
 
 def _goes_through_the_proxy(provider: ProviderName, cfg: config.CliConfig) -> bool:
@@ -231,30 +245,8 @@ def _next_step(provider: ProviderName, problem: str, cfg: config.CliConfig) -> s
         return "run `sanctum doctor` to probe provider health"
     named_by_the_user = haus_cmd.has_daily_upkeep() and not haus_cmd.is_rust_suite_installed()
     if named_by_the_user or not _goes_through_the_proxy(provider, cfg):
-        return f"check that the server at {cfg.providers.mlx_local.endpoint} runs"
-    if haus_cmd.is_rust_suite_installed() and not haus_cmd.has_local_model(haus_cmd.load_rust_state()):
-        return "there is no model on this Mac yet, and `sanctum haus install` downloads it"
-    if "'413 " in problem:
-        return (
-            "this text is too long for the model on this Mac, which takes about 24,000 words. "
-            "Give it a shorter one, or ask Claude or Gemini with your own key"
-        )
-    if "BrainError" in problem:  # launchd runs it, and a start would begin the load again
-        return (
-            "the model may still be loading. Ask again in some minutes. No answer then? "
-            "`sanctum haus start` starts it again"
-        )
-    if "CERTIFICATE_VERIFY_FAILED" not in problem:
-        return (
-            "start the local brain with `sanctum haus start`, "
-            "then check it with `sanctum self-test --only yoda`"
-        )
-    if haus_cmd.is_operator_haus() or haus_cmd.is_fleet_satellite_or_pinned():
-        return "check the certificates in ~/.sanctum/certs"  # Sanctum did not make these
-    return (
-        "the certificates in ~/.sanctum/certs are too old or do not belong together. Move that "
-        "folder to another place, then run `sanctum haus install`, which makes new ones"
-    )
+        return f"check that the server at {cfg.providers.mlx_local.endpoint} runs, and read its log"
+    return haus_cmd.next_step_of_the_brain(problem)
 
 
 def _resolve_prompt(prompt: str | None, file: Path | None) -> str:
@@ -266,19 +258,19 @@ def _resolve_prompt(prompt: str | None, file: Path | None) -> str:
         try:
             text = sys.stdin.read()
         except UnicodeDecodeError as exc:
-            raise _not_plain_text("the text from the pipe") from exc
+            raise not_plain_text("the text from the pipe") from exc
     whole = "\n\n".join(part for part in (text, prompt) if part)
     if not whole.strip():
         msg = "no prompt provided"
         raise UserError(msg, fix='pass a prompt: sanctum chat "..."  (or pipe text on stdin)')
-    return whole
+    return plain_text(whole)
 
 
 def _text_of(file: Path) -> str:
     try:
         return file.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
-        raise _not_plain_text(str(file)) from exc
+        raise not_plain_text(str(file)) from exc
     except OSError as exc:
         msg = f"cannot read --file {file}: {exc}"
         raise UserError(msg, fix="check the path and permissions") from exc
@@ -304,12 +296,6 @@ def _text_comes_along() -> bool:
         note = f"Nothing came through the pipe in {_PIPE_WAIT_S:.0f} seconds. The question goes without it."
         typer.echo(note, err=True)
     return bool(ready)
-
-
-def _not_plain_text(what: str) -> UserError:
-    """A PDF, or a text file with the encoding of an old Windows program."""
-    fix = "save it as plain text with the encoding Unicode (UTF-8). TextEdit can do that"
-    return UserError(f"{what} is not plain text in UTF-8", fix=fix)
 
 
 def _validate_provider(name: str | None) -> ProviderName | None:
