@@ -223,5 +223,6 @@ def test_a_lost_connection_says_that_a_second_try_goes_on(
 
     code, text = _install(monkeypatch, site, ram_gb=16, broken=dragon_cmd.MODEL_9B)
     assert code == 1
-    assert "run sanctum haus install again" in text
+    assert "run sanctum haus install again" in text.lower()
+    assert ("Check your internet connection" in text) is (fault != "busy")
     assert "keeps each file that is complete" in text

@@ -20,8 +20,7 @@ def _completed(stdout: str = "", returncode: int = 0) -> subprocess.CompletedPro
 
 LAUNCHCTL_OUT = """\
 PID\tStatus\tLabel
-2087\t0\thaus.sanctum.claude-cli-proxy
--\t0\thaus.sanctum.server
+2087\t0\thaus.sanctum.server
 -\t-9\thaus.sanctum.lmstudio-bridge
 """
 
@@ -42,10 +41,10 @@ def test_status_all_renders_each_proxy() -> None:
     assert result.exit_code == 0
     payload = json.loads(result.stdout)
     names = {r["name"] for r in payload}
-    assert names == {"claude-cli-proxy", "sanctum-server", "lmstudio-bridge"}
-    cli_proxy = next(r for r in payload if r["name"] == "claude-cli-proxy")
-    assert cli_proxy["http_ok"] is True
-    assert cli_proxy["agent"] == "RUNNING"
+    assert names == {"sanctum-server", "lmstudio-bridge"}
+    server = next(r for r in payload if r["name"] == "sanctum-server")
+    assert server["http_ok"] is True
+    assert server["agent"] == "RUNNING"
 
 
 def test_status_unknown_target_user_error() -> None:
@@ -67,7 +66,7 @@ def test_status_http_failure_marks_down() -> None:
             return_value=_completed(stdout=LAUNCHCTL_OUT),
         ),
     ):
-        result = runner.invoke(app, ["proxy", "status", "claude-cli-proxy", "--json"])
+        result = runner.invoke(app, ["proxy", "status", "sanctum-server", "--json"])
     assert result.exit_code == 0
     payload = json.loads(result.stdout)
     assert payload[0]["http_ok"] is False

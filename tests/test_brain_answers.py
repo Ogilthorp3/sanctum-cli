@@ -279,6 +279,7 @@ def test_an_install_without_an_answer_ends_with_an_error_and_the_next_step(proxy
     assert "Sanctum Rust Engine installed" not in text
     # The files are there, so `sanctum haus start` and `sanctum update` can go on.
     assert haus_cmd.load_rust_state()["release_tag"] == haus_cmd.DEFAULT_RUST_TAG
+    assert haus_cmd.answers_on_this_mac("council-brain"), "the proxy has its settings"
 
 
 @pytest.mark.usefixtures("quick_install")

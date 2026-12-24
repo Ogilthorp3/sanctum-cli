@@ -74,7 +74,7 @@ def test_the_new_program_does_the_suite_step_not_the_old_code(
     _install_suite("rust-v1.0.12")
     feed.update(
         rust_tag="rust-v99.0.0",
-        rust_url=haus_cmd.DEFAULT_RUST_URL.replace("rust-v1.0.12", "rust-v99.0.0"),
+        rust_url=haus_cmd.DEFAULT_RUST_URL.replace(haus_cmd.DEFAULT_RUST_TAG, "rust-v99.0.0"),
         rust_sha256="a" * 64,
     )
     before = haus_cmd.fetch_latest_rust_release()

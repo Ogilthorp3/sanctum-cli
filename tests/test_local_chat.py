@@ -319,6 +319,14 @@ def seats(monkeypatch: pytest.MonkeyPatch) -> Path:
     )
 
 
+def _move(settings: Path, seat: str) -> None:
+    """What a user can do by hand: send ``seat`` to a program of their own."""
+    cfg = yaml.safe_load(settings.read_text(encoding="utf-8"))
+    del cfg["model_aliases"][seat]
+    cfg["models"].append({"name": seat, "provider": "local", "api_base": "http://127.0.0.1:4200"})
+    settings.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+
 @pytest.mark.usefixtures("proxy")
 def test_the_page_says_who_answered(seats: Path) -> None:
     """After a normal install every seat is the model on this Mac. The page named a company."""
@@ -330,22 +338,23 @@ def test_the_page_says_who_answered(seats: Path) -> None:
 
     claude = "council-max-thinking"
     assert who(claude) == f"on this Mac ({claude})"
-    assert haus_cmd.wire_subscription_seat_in_proxyd(config_path=seats, seat="claude")
-    assert who(claude) == f"your subscription ({claude})"
+    _move(seats, claude)
+    assert who(claude) == f"maybe outside this Mac ({claude})"
     assert who("gemini-31-pro") == "on this Mac (gemini-31-pro)"
     for broken in ("", "model_aliases:", "[]", "a: b: c", None):  # nobody knows, so nobody promises
         seats.write_text(broken) if broken is not None else seats.unlink()
-        assert who("gemini-31-pro") == "your subscription (gemini-31-pro)"
+        assert who("gemini-31-pro") == "maybe outside this Mac (gemini-31-pro)"
         assert who("council-mlx") == "on this Mac (council-mlx)"
 
 
 @pytest.mark.parametrize("moved", [True, False])
 def test_the_page_gives_the_reason_and_the_step_for_a_silent_seat(
-    proxy: Proxy, seats: Path, moved: bool
+    proxy: Proxy, seats: Path, moved: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """It showed "Server error '503 Service Unavailable' for url ..." and nothing else."""
+    monkeypatch.setattr(haus_cmd, "has_local_model", lambda *_a: True)
     if moved:
-        haus_cmd.wire_subscription_seat_in_proxyd(config_path=seats, seat="grok")
+        _move(seats, "council-finance")
     proxy.status = 503
     proxy.refusal = {
         "type": "error",
@@ -360,7 +369,8 @@ def test_the_page_gives_the_reason_and_the_step_for_a_silent_seat(
     assert not works
     why = "error sending request for url (http://127.0.0.1:4200/v1/chat/completions)"
     assert said.startswith(f"council-finance did not answer: HTTP 503: {why}\nWhat to do next: ")
-    assert ("`sanctum haus seats` shows" in said) is moved
+    assert ("the settings of your proxy send this seat to http://127.0.0.1:4200" in said) is moved
+    assert ("`sanctum haus seats --back`" in said) is moved
     assert ("sanctum haus start" in said) is not moved
 
 

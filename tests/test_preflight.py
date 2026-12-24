@@ -63,18 +63,18 @@ def _install(*options: str) -> tuple[bool, str]:
     return went_on, text
 
 
-@pytest.mark.parametrize("macos", ["26.4", "15.7.2", "27.2.9"])
+@pytest.mark.parametrize("macos", ["14.7.2", "14.0", "13.6.9"])
 def test_an_older_macos_stops_the_install(mac: Any, macos: str) -> None:
     mac(macos=macos)
     went_on, text = _install()
     assert not went_on
     assert (
-        f"The Rust suite {haus_cmd.DEFAULT_RUST_TAG} needs macOS 27.3 or newer, "
+        f"The Rust suite {haus_cmd.DEFAULT_RUST_TAG} needs macOS 15 or newer, "
         f"and this Mac has macOS {macos} ({SKIP}=1 skips this check)." in text
     )
 
 
-@pytest.mark.parametrize("macos", ["27.3", "27.3.1", "27.10", "28.0"])
+@pytest.mark.parametrize("macos", ["15.0", "15.6.1", "26.5.2", "27.3.1"])
 def test_a_macos_that_is_new_enough_goes_on(mac: Any, macos: str) -> None:
     mac(macos=macos)
     assert _install()[0]
@@ -105,18 +105,29 @@ def test_a_full_disk_stops_the_install(mac: Any) -> None:
     assert _install("--skip-model")[0]
 
 
+NO_CONNECTION = "Check your internet connection, then run sanctum haus install again."
+NO_FAULT_OF_YOURS = "The server answered with an error, so your connection works."
+
+
+def _from_the_server(status: int) -> httpx.HTTPStatusError:
+    there = httpx.Request("GET", "https://github.com/suite.tar.gz")
+    return httpx.HTTPStatusError(f"{status}", request=there, response=httpx.Response(status))
+
+
 @pytest.mark.parametrize(
-    ("error", "helps"),
+    ("error", "step"),
     [
-        (httpx.ConnectError("[Errno 61] Connection refused"), True),
-        (httpx.ReadTimeout("timed out"), True),
-        (ValueError("SHA-256 mismatch"), False),
+        (httpx.ConnectError("[Errno 61] Connection refused"), NO_CONNECTION),
+        (httpx.ReadTimeout("timed out"), NO_CONNECTION),
+        (_from_the_server(404), NO_FAULT_OF_YOURS),
+        (_from_the_server(503), NO_FAULT_OF_YOURS),
+        (ValueError("SHA-256 mismatch"), ""),
     ],
 )
-def test_a_download_without_a_connection_names_the_next_step(
-    mac: Any, monkeypatch: pytest.MonkeyPatch, error: Exception, helps: bool
+def test_a_failed_download_names_the_next_step(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, error: Exception, step: str
 ) -> None:
-    """It said "Connection refused", and nothing else."""
+    """It said "Connection refused", and nothing else. Later, each error was the connection."""
     mac()
 
     def download(*_a: Any, **_k: Any) -> None:
@@ -125,7 +136,15 @@ def test_a_download_without_a_connection_names_the_next_step(
     monkeypatch.setattr(haus_cmd, "download_and_install_rust_suite", download)
     text = _install()[1]
     assert str(error) in text
-    assert ("Check your internet connection, then run sanctum haus install again." in text) is helps
+    assert [s for s in (NO_CONNECTION, NO_FAULT_OF_YOURS) if s in text] == ([step] if step else [])
+
+    monkeypatch.setattr(haus_cmd, "download_and_install_rust_suite", lambda *_a, **_k: ("a" * 64, []))
+    monkeypatch.setattr(haus_cmd, "ensure_local_tokens", lambda *_a, **_k: None)
+    monkeypatch.setattr(haus_cmd, "download_hf_snapshot", download)
+    text = _install()[1]
+    assert "Model download failed" in text
+    assert [s for s in (NO_CONNECTION, NO_FAULT_OF_YOURS) if s in text] == ([step] if step else [])
+    assert ("It keeps each file that is complete." in text) is bool(step)
 
 
 def test_what_is_already_there_does_not_need_room_again(mac: Any) -> None:
@@ -158,10 +177,10 @@ def test_without_a_model_the_memory_does_not_matter(mac: Any) -> None:
 
 
 def test_a_dry_run_tells_it_too(mac: Any) -> None:
-    mac(macos="26.0")
+    mac(macos="14.7.2")
     went_on, text = _install("--dry-run")
     assert not went_on
-    assert "needs macOS 27.3" in text
+    assert "needs macOS 15" in text
 
 
 def _feed(tag: str, **more: str) -> httpx.MockTransport:
@@ -175,8 +194,8 @@ def _feed(tag: str, **more: str) -> httpx.MockTransport:
     [
         ("27.3.1", "28.0", True),
         ("26.1", "26.0", False),
-        ("26.1", "", True),  # no word from the feed: the number next to the built-in suite
-        ("26.1", "soon", True),
+        ("14.7.2", "", True),  # no word from the feed: the number next to the built-in suite
+        ("14.7.2", "soon", True),
     ],
 )
 def test_the_feed_can_change_the_oldest_macos(
@@ -190,7 +209,7 @@ def test_the_feed_can_change_the_oldest_macos(
     )
     assert ok is not stops, message
     if stops:
-        assert f"rust-v99.0.0 needs macOS {'28.0' if min_macos == '28.0' else '27.3'}" in message
+        assert f"rust-v99.0.0 needs macOS {'28.0' if min_macos == '28.0' else '15'}" in message
         assert "You still have rust-v1.0.0." in message
 
 
@@ -204,7 +223,7 @@ def _with_a_model(**state: str) -> None:
 
 def test_an_update_stops_before_the_download(mac: Any) -> None:
     _with_a_model(release_tag="rust-v1.0.0", tar_sha256="old")
-    for wrong in ({"macos": "26.0"}, {"ram_gb": 8}, {"free_gb": 1}):
+    for wrong in ({"macos": "14.0"}, {"ram_gb": 8}, {"free_gb": 1}):
         mac(**wrong)
         ok, message = haus_cmd.update_rust_suite_if_needed(transport=_feed("rust-v99.0.0"))
         assert not ok

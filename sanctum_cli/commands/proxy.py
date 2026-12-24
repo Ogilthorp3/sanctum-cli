@@ -23,12 +23,11 @@ console = Console()
 # Canonical proxy mapping. Keys are the friendly names users see; values
 # tie a LaunchAgent label to the HTTP base URL we probe.
 KNOWN_PROXIES: dict[str, tuple[str, str]] = {
-    "claude-cli-proxy": ("haus.sanctum.claude-cli-proxy", "http://127.0.0.1:1234"),
     "sanctum-server": ("haus.sanctum.server", "http://127.0.0.1:8900"),
     "lmstudio-bridge": ("haus.sanctum.lmstudio-bridge", "http://127.0.0.1:1234"),
 }
 
-Target = Literal["all", "claude-cli-proxy", "sanctum-server", "lmstudio-bridge"]
+Target = Literal["all", "sanctum-server", "lmstudio-bridge"]
 HTTP_TIMEOUT_S = 2.0
 
 
@@ -54,7 +53,7 @@ def _agent_status(label: str) -> str:
 def proxy_status(
     target: Annotated[
         str,
-        typer.Argument(help="Which proxy: all | claude-cli-proxy | sanctum-server | lmstudio-bridge."),
+        typer.Argument(help="Which proxy: all | sanctum-server | lmstudio-bridge."),
     ] = "all",
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
@@ -112,7 +111,7 @@ def proxy_status(
 def proxy_restart(
     target: Annotated[
         str,
-        typer.Argument(help="Which proxy: claude-cli-proxy | sanctum-server | lmstudio-bridge."),
+        typer.Argument(help="Which proxy: sanctum-server | lmstudio-bridge."),
     ],
 ) -> None:
     """Restart one proxy LaunchAgent."""
@@ -128,7 +127,7 @@ def proxy_restart(
 def proxy_logs(
     target: Annotated[
         str,
-        typer.Argument(help="Which proxy: claude-cli-proxy | sanctum-server | lmstudio-bridge."),
+        typer.Argument(help="Which proxy: sanctum-server | lmstudio-bridge."),
     ],
     follow: Annotated[bool, typer.Option("--follow", "-f", help="Follow new lines.")] = False,
     lines: Annotated[int, typer.Option("--lines", "-n", help="Initial lines.", min=0)] = 50,

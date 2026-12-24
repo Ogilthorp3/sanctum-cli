@@ -1256,7 +1256,7 @@ def agent_logs_top(
 # ─── proxy subcommands ─────────────────────────────────────────────
 
 proxy_app = typer.Typer(
-    help="Manage local provider proxies (claude-cli-proxy / sanctum-server / lmstudio)."
+    help="Look at the model servers of a house, and restart them."
 )
 app.add_typer(proxy_app, name="proxy")
 

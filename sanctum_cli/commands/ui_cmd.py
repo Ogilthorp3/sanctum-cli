@@ -5,8 +5,6 @@ CDN/font/tracker dependencies, protects mutating endpoints with a per-session
 CSRF token, and surfaces:
   - Live health of all 12 ``sanctum-rs`` Rust daemons
   - Live Castellan unified-memory headroom & resident models (``:2189/status``)
-  - Live ``$0`` subscription seat proxies (Claude Max ``:3456``, Grok OAuth ``:4200``,
-    Gemini AGY ``:6543``)
   - Disk & backup status snapshot
   - Interactive local Dragon / Jedi Council chat (proxied over local TLS CA to
     ``proxyd :4040``, falling back to Python Dragon ``:8787``)
@@ -97,7 +95,6 @@ def build_beta_feedback_url(
 def collect_ui_snapshot() -> dict[str, Any]:
     """Collect a bounded, loopback-only JSON snapshot for the local Sanctum UI."""
     services = haus_cmd.probe_core_services()
-    seats = haus_cmd.probe_subscription_seats()
     castellan = _fetch_castellan_status()
     disk = status_cmd.probe_disk()
     rust_state = haus_cmd.load_rust_state()
@@ -135,7 +132,6 @@ def collect_ui_snapshot() -> dict[str, Any]:
         "services": [{"name": k, "up": v} for k, v in services.items()],
         "services_up": up_count,
         "services_total": len(services),
-        "seats": seats,
         "castellan": castellan,
         "disk": {
             "used_pct": disk.used_pct,
@@ -306,7 +302,6 @@ def render_dashboard_html(*, csrf_token: str) -> str:
       <div class="bar"><span id="ram-bar" style="width:0%"></span></div>
       <div id="disk-text" class="muted">Probing Disk…</div>
       <div class="bar"><span id="disk-bar" style="width:0%"></span></div>
-      <div id="seats-text" class="muted"></div>
       <div class="actions">
         <a id="btn-feedback" class="btn-link btn-hi" href="https://github.com/sanctum-haus/sanctum-cli/issues/new?template=beta_feedback.yml" target="_blank" rel="noopener noreferrer">Say Hi / 1-Line Beta Feedback ↗</a>
         <button id="btn-bug" type="button">Copy Redacted Bug Report</button>
@@ -320,9 +315,9 @@ def render_dashboard_html(*, csrf_token: str) -> str:
         <select id="seat-select">
           <option value="council-mlx">Dragon Local (council-mlx)</option>
           <option value="council-code">Coder (council-code)</option>
-          <option value="council-finance">Mundi / Grok Sub (council-finance)</option>
-          <option value="council-max-thinking">Yoda / Claude Max (council-max-thinking)</option>
-          <option value="gemini-31-pro">Windu / Gemini Sub (gemini-31-pro)</option>
+          <option value="council-finance">Mundi (council-finance)</option>
+          <option value="council-max-thinking">Yoda (council-max-thinking)</option>
+          <option value="gemini-31-pro">Windu (gemini-31-pro)</option>
         </select>
         <input id="chat-in" placeholder="Ask your local Sanctum anything…" />
         <button id="btn-send" type="button">Send</button>
@@ -332,7 +327,7 @@ def render_dashboard_html(*, csrf_token: str) -> str:
         <button class="chip" type="button" data-prompt="Explain how Sanctum keeps my data 100% local and private in 3 bullets.">How am I protected?</button>
         <button class="chip" type="button" data-prompt="Give me 3 cool things I can do next with Sanctum on this Mac.">What can I build next?</button>
       </div>
-      <pre id="chat-out">Ready. Click a starter prompt above or ask anything. Every seat answers on this Mac, until you move it with `sanctum haus seats --enable`. A seat that you moved sends your question to its company.</pre>
+      <pre id="chat-out">Ready. Click a starter prompt above or ask anything. Every seat answers on this Mac, unless you changed the settings of the proxy yourself.</pre>
     </section>
 
     <section id="next-card" class="card chat-box" style="display:none">
@@ -367,8 +362,6 @@ async function refresh() {{
         `Disk: ${{d.disk.used_gb}} GB / ${{d.disk.total_gb}} GB (${{d.disk.used_pct}}% · ${{d.disk.free_gb}} GB free)`;
       document.getElementById('disk-bar').style.width = d.disk.used_pct + '%';
     }}
-    const seats = Object.entries(d.seats || {{}}).map(([k,v]) => `${{k}}:${{v.up ? 'UP' : 'off'}}`).join(' · ');
-    document.getElementById('seats-text').textContent = `$0 Subscription Proxies: ${{seats}}`;
     const fbBtn = document.getElementById('btn-feedback');
     if (fbBtn && d.feedback_url) {{ fbBtn.href = d.feedback_url; }}
     const sealEl = document.getElementById('seal-pill');
@@ -388,7 +381,6 @@ async function refresh() {{
     if (!d.backup_configured) {{
       nextItems.push('<div class="next-item"><strong>Encrypted R2 Backups</strong><br/><span class="muted">Zero-knowledge daily restic backups + restore canary:</span><br/><code>sanctum onboard --recipe family</code></div>');
     }}
-    nextItems.push('<div class="next-item"><strong>$0 Subscription Seats</strong><br/><span class="muted">Wire your flat-rate Claude Max, Grok, or Gemini subs into local proxyd:</span><br/><code>sanctum haus seats</code></div>');
     const nextCard = document.getElementById('next-card');
     if (nextCard && (!d.yoda_installed || !d.backup_configured)) {{
       document.getElementById('next-list').innerHTML = nextItems.join('');

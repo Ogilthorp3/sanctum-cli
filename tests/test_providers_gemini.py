@@ -191,7 +191,7 @@ def test_direct_mode_requires_api_key() -> None:
         GeminiProvider(_cfg(), api_key=None)
 
 
-# ─── proxy mode (Gemini subscription via local OpenAI-compatible bridge) ───
+# ─── proxy mode (a program of the user) ─────────────────────────────
 
 
 def _proxy_cfg(**overrides: object) -> GeminiProviderConfig:
@@ -475,7 +475,7 @@ def test_proxy_chat_streaming_sse_yields_chunks() -> None:
 
 
 def test_proxy_chat_streaming_handles_non_sse_json_response() -> None:
-    """sanctum-agy-proxy returns a single JSON completion even when stream=True."""
+    """A proxy can return a single JSON completion even when stream=True."""
     import httpx
 
     def handler(_request: httpx.Request) -> httpx.Response:

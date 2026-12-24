@@ -150,7 +150,7 @@ def test_cost_uses_published_rates() -> None:
     assert p.cost(Usage(tokens_in=1_000_000, tokens_out=2_000_000)) == expected
 
 
-# ─── proxy mode (Max subscription via claude-cli-proxy) ─────────────
+# ─── proxy mode (a program of the user) ─────────────────────────────
 
 
 def _proxy_cfg() -> ClaudeProviderConfig:
@@ -223,7 +223,7 @@ def test_a_proxy_can_say_that_the_answer_is_cut() -> None:
     assert p.stop_reason == "max_tokens"
 
 
-def test_proxy_cost_is_zero_max_subscription_is_flat_rate() -> None:
+def test_proxy_cost_is_zero_because_nobody_here_knows_its_price() -> None:
     p = _make_proxy()
     assert p.cost(Usage(tokens_in=1_000_000, tokens_out=1_000_000)) == Decimal(0)
 

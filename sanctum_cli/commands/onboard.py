@@ -1181,16 +1181,14 @@ def _run_family_setup(*, yes: bool) -> bool:
 # The first chapter that connects the user's models. It reuses the P4 cred-capture
 # pattern (masked prompt → health-probe → Keychain → best-effort trifecta mirror),
 # generalized from device admin secrets to AI-provider API keys. Claude takes an Anthropic
-# API key. Only on a Mac where a program listens on the port of a local Claude proxy is that
-# proxy offered too (``via=proxy``, no Keychain write): it is not in the download, and
-# Anthropic does not let a product for other people offer a claude.ai login
-# (https://code.claude.com/docs/en/legal-and-compliance). A key is tried BEFORE it goes into
+# API key. The setup offers no Claude proxy: Anthropic does not let a product for other people
+# offer a claude.ai login (https://code.claude.com/docs/en/legal-and-compliance). A proxy that
+# the user has in the settings (``via=proxy``) stays theirs. A key is tried BEFORE it goes into
 # the Keychain, so a wrong one never replaces a good one, and only a key that works gets its
 # settings. Interactive by design, so ``--yes``
 # SKIPS the whole chapter (a scripted run against a closed stdin would hang). Every
-# external call — the claude-CLI presence/login probe, the proxy wiring, the
-# provider health() — is a module-level seam the tests monkeypatch, so no live API
-# call, no real ``claude`` shell-out, and no live network occurs in the suite.
+# external call goes through ``_provider_health``, a module-level seam the tests monkeypatch,
+# so no live API call and no live network occurs in the suite.
 
 #: What Google says about a key without billing: https://aistudio.google.com/docs/terms
 GEMINI_FREE_KEY = (
@@ -1250,15 +1248,8 @@ class Connection:
     problem: str = ""
     #: What to write into the settings. ``None``: they are right as they are.
     settings: dict[str, Any] | None = None
-    #: The user gave this key, or chose this proxy, just now.
+    #: The user gave this key just now.
     is_new: bool = False
-
-
-#: The local claude-max-proxy endpoint the subscription path points the provider at
-#: (:3456; the old anthropic-proxy on :2001 was retired — see instance.yaml services).
-_CLAUDE_PROXY_ENDPOINT = "http://127.0.0.1:3456"
-#: The addresses that this setup wrote, now and before that change. Another one is the user's own.
-_OUR_CLAUDE_PROXIES = (_CLAUDE_PROXY_ENDPOINT, "http://127.0.0.1:2001")
 
 
 def _listens(url: str) -> bool:
@@ -1270,65 +1261,6 @@ def _listens(url: str) -> bool:
     except (OSError, ValueError):
         return False
     return True
-
-
-def _claude_logged_in() -> bool:
-    """Cheap probe: is the local ``claude`` CLI logged in? — a module-level seam.
-
-    Runs a fast, READ-ONLY ``claude`` invocation and treats a clean exit as
-    "logged in". This is the one place a real ``claude`` shell-out would happen, so
-    it is a seam the tests monkeypatch (NO real ``claude`` is run in the suite). A
-    missing binary is handled by :func:`_claude_cli_ready` before this is reached;
-    any subprocess failure here is read as "not logged in" (fail-closed) rather
-    than raising out of onboarding.
-    """
-    import subprocess
-
-    claude_bin = shutil.which("claude")
-    if claude_bin is None:  # pragma: no cover - guarded by _claude_cli_ready upstream
-        return False
-    try:
-        proc = subprocess.run(
-            [claude_bin, "auth", "status"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return proc.returncode == 0
-
-
-def _claude_cli_ready() -> bool:
-    """True iff the ``claude`` CLI is installed AND logged in.
-
-    ``shutil.which`` (cheap, no shell-out) short-circuits the login probe when the
-    binary is absent, so a stock Mac with no ``claude`` never shells out. Fail-
-    closed: anything short of "present and logged in" returns False, which makes
-    the subscription path persist NOTHING and show the install guidance instead of
-    a false ``via=proxy``.
-    """
-    if shutil.which("claude") is None:
-        return False
-    return _claude_logged_in()
-
-
-def _ensure_claude_proxy() -> None:
-    """Best-effort: ensure the ``claude-cli-proxy`` LaunchAgent is wired + running.
-
-    A module-level seam (tests monkeypatch it) so the subscription path can wire
-    the local proxy the ``via=proxy`` provider talks to without the onboarding test
-    touching launchctl. Best-effort by design — the health-probe that follows is
-    the real gate on whether the proxy actually serves — so any failure here is
-    surfaced as a note and never aborts the chapter.
-    """
-    from sanctum_cli.commands import agent
-    from sanctum_cli.commands.proxy import KNOWN_PROXIES
-
-    label, _url = KNOWN_PROXIES["claude-cli-proxy"]
-    with contextlib.suppress(Exception):
-        agent.agent_restart(label)
 
 
 def _provider_health(kind: str, cfg: config.Config, key: str | None = None) -> HealthSnapshot:
@@ -1392,41 +1324,46 @@ def set_provider_config(
     target.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
 
 
-def _uses_a_proxy(cfg: config.Config) -> bool:
-    """The settings send the questions for Claude through a proxy."""
+def _own_proxy(kind: str, cfg: config.Config) -> str:
+    """The address of the proxy that the settings name for ``kind``, or "" when they name none."""
     providers = cfg.cli.providers
-    return "claude" in providers.model_fields_set and providers.claude.via == "proxy"
+    if kind not in providers.model_fields_set:
+        return ""
+    if kind == "claude":
+        return providers.claude.endpoint if providers.claude.via == "proxy" else ""
+    return providers.gemini.proxy_url if providers.gemini.via == "proxy" else ""
 
 
-def _run_claude_proxy() -> Connection | None:
-    """Connect a Claude proxy on this Mac. ``None`` when it does not answer.
+def _run_own_proxy(kind: str, cfg: config.Config) -> Connection | None:
+    """Ask the proxy that the settings name for ``kind``. ``None`` when it does not answer.
 
-    A proxy in the settings comes first. It can be another program, for example one that needs no
-    `claude` command. It also stays there when it does not answer now: the user chose it.
+    It stays in the settings then too: the user chose it.
     """
-    cfg, found = config.ensure(), Connection()
-    address = cfg.cli.providers.claude.endpoint.rstrip("/") if _uses_a_proxy(cfg) else ""
-    if address:
-        health = _provider_health("claude", cfg)
-        if health.ok:
-            console.print("  [green]✓[/] Claude connected (as before)")
-            return found
-        why = f"{address}: {health.detail or 'no response'}"
-    if not address or address in _OUR_CLAUDE_PROXIES:
-        why = "the `claude` command is not on this Mac, or nobody is logged in"
-        if _claude_cli_ready():
-            _ensure_claude_proxy()
-            if address != _CLAUDE_PROXY_ENDPOINT:
-                settings = {"via": "proxy", "endpoint": _CLAUDE_PROXY_ENDPOINT}
-                cfg = _config_with_provider_overrides(claude=settings)
-                found = Connection(settings=settings, is_new=True)
-            health = _provider_health("claude", cfg)
-            if health.ok:
-                console.print("  [green]✓[/] Claude connected (the proxy on this Mac)")
-                return found
-            why = health.detail or "no response"
-    console.print(f"  [yellow]That proxy does not answer for Claude[/]: {escape(why)}.")
+    name, health = CLOUDS[kind].name, _provider_health(kind, cfg)
+    if health.ok:
+        console.print(f"  [green]✓[/] {name} connected (as before)")
+        return Connection()
+    why = f"{_own_proxy(kind, cfg)}: {health.detail or 'no response'}"
+    console.print(
+        f"  [yellow]Your proxy does not answer for {name}[/]: {escape(why)}. It stays in your "
+        "settings. A key that you give now takes its place."
+    )
     return None
+
+
+def _run_company(kind: str, cfg: config.Config) -> Connection | None:
+    """Connect ``kind`` with a key. A proxy of the user goes first, when the settings name one."""
+    proxy, cloud = _own_proxy(kind, cfg), CLOUDS[kind]
+    if not proxy:
+        return _run_api_key(kind)
+    console.print(
+        f"\n  How do you want to connect {cloud.name}?\n"
+        f"    [bold]1[/] your own proxy at {escape(proxy)}, as before\n"
+        f"    [bold]2[/] {cloud.company} API key"
+    )
+    if Prompt.ask("  choose", choices=["1", "2"], default="1") == "2":
+        return _run_api_key(kind, only_the_key=True)
+    return _run_own_proxy(kind, cfg) or _run_api_key(kind, only_a_new_key=True)
 
 
 def key_on_this_mac(kind: str) -> str:
@@ -1436,6 +1373,14 @@ def key_on_this_mac(kind: str) -> str:
         return keychain.read(account=account, service=service)
     except LocalError:
         return ""
+
+
+def what_empty_means(kind: str) -> str:
+    """What `sanctum setup` does with an empty field for the key. "" when it needs a key."""
+    with contextlib.suppress(ConfigError):  # no settings yet, or none that load
+        if proxy := _own_proxy(kind, config.load()):
+            return f"Empty keeps your own proxy at {proxy}."
+    return "A key is on this Mac. Empty means that one." if key_on_this_mac(kind) else ""
 
 
 def _settings_for_a_key(kind: str) -> dict[str, Any]:
@@ -1478,14 +1423,22 @@ def connect(kind: str, key: str, *, only_the_key: bool = False) -> Connection:
     The try comes first. A key with a typo, or a Mac without a network, must not cost the user the
     key that works: Anthropic shows a key only once.
 
-    Without a new key, settings that work stay as they are, with their proxy, if they have one
-    (not with ``only_the_key``). Settings that do not work, or that are not there after
+    Without a new key, settings that work stay as they are, and so does a proxy of the user, also
+    when it is silent now: with a key in its place, the company bills each question. Only
+    ``only_the_key`` changes that. Other settings that do not work, or that are not there after
     `sanctum keys restore`, come back for the key that is on this Mac.
     """
     cloud, cfg = CLOUDS[kind], config.ensure()
-    as_it_is = not key and not only_the_key and kind in cfg.cli.providers.model_fields_set
-    if as_it_is and _provider_health(kind, cfg).ok:
-        return Connection()
+    if not key and not only_the_key and kind in cfg.cli.providers.model_fields_set:
+        now = _provider_health(kind, cfg)
+        if now.ok:
+            return Connection()
+        if proxy := _own_proxy(kind, cfg):
+            silent = f"your own proxy at {proxy} does not answer ({now.detail or 'no response'})"
+            how = "A key that you give takes its place"
+            if key_on_this_mac(kind):
+                how += ". For the key that is on this Mac, run `sanctum onboard` and choose 2"
+            return Connection(problem=f"{silent}. {how}")
     settings = _settings_for_a_key(kind)
     cfg = _config_with_provider_overrides(**{kind: settings})
     health = _provider_health(kind, cfg, key or key_on_this_mac(kind))
@@ -1544,13 +1497,15 @@ def save_connections(found: dict[str, Connection]) -> str:
     return where_chat_goes(answers, found, moved=answers != before or answers in new)
 
 
-def _run_api_key(kind: str, *, only_the_key: bool = False) -> Connection | None:
+def _run_api_key(
+    kind: str, *, only_the_key: bool = False, only_a_new_key: bool = False
+) -> Connection | None:
     """Ask for the API key. ``None`` when there is none, or when it does not work.
 
-    Enter keeps what is on this Mac.
+    Enter keeps what is on this Mac. With ``only_a_new_key`` it changes nothing.
     """
     cloud = CLOUDS[kind]
-    kept = key_on_this_mac(kind)
+    kept = "" if only_a_new_key else key_on_this_mac(kind)
     console.print(f"\n  {cloud.about}")
     enter = "enter keeps the one on this Mac" if kept else "enter to skip"
     key = Prompt.ask(
@@ -1646,7 +1601,7 @@ def _run_ai_providers(*, yes: bool) -> bool:
     enters no key / a rejected key configures nothing and returns False — never a
     false "connected" (design spec §2/§11). Interactive by design, so ``--yes``
     SKIPS (a scripted run against a closed stdin would hang) and returns False.
-    Claude takes an API key; a local Claude proxy is offered only where one may answer. A key
+    Both take an API key; a proxy comes up only when the settings name one. A key
     is tried first, and goes into the Keychain and the settings only when it works. Each
     provider is independent: a
     failed/declined one never blocks the other. On success the verified
@@ -1661,25 +1616,8 @@ def _run_ai_providers(*, yes: bool) -> bool:
         )
         return False
 
-    # ── Claude ──
-    claude = None
-    uses_a_proxy = _uses_a_proxy(config.ensure())
-    not_the_proxy = False
-    if _listens(_CLAUDE_PROXY_ENDPOINT):
-        console.print(
-            "\n  How do you want to connect Claude?\n"
-            f"    [bold]1[/] a Claude proxy, if that is what runs at {_CLAUDE_PROXY_ENDPOINT}\n"
-            "    [bold]2[/] Anthropic API key"
-        )
-        usual = "1" if uses_a_proxy else "2"
-        if Prompt.ask("  choose", choices=["1", "2"], default=usual) == "1":
-            claude = _run_claude_proxy()
-        else:
-            not_the_proxy = uses_a_proxy
-    claude = claude or _run_api_key("claude", only_the_key=not_the_proxy)
-
-    # ── Gemini ──
-    gemini = _run_api_key("gemini")
+    cfg = config.ensure()
+    claude, gemini = _run_company("claude", cfg), _run_company("gemini", cfg)
 
     # ── Persist what was verified (each independent) ──
     found = {name: how for name, how in (("claude", claude), ("gemini", gemini)) if how}

@@ -516,9 +516,9 @@ def test_first_hello_never_breaks_onboarding_when_script_raises(
         ({"machine": "x86_64"}, "It needs a Mac with Apple Silicon (M1 or newer)."),
         ({"ram_gb": 8}, "It needs 16 GB of memory, and this Mac has 8 GB."),
         (
-            {"macos": "15.7"},
+            {"macos": "14.7"},
             f"It needs macOS {haus_cmd.DEFAULT_RUST_MIN_MACOS} or newer, "
-            "and this Mac has macOS 15.7.",
+            "and this Mac has macOS 14.7.",
         ),
     ],
     ids=["can", "intel", "memory", "macos"],

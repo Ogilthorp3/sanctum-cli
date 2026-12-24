@@ -214,7 +214,7 @@ $('#next').onclick = async ()=>{
 };
 
 // ── panes ──────────────────────────────────────────────────────────────────
-const keyHint = (kind, form)=> STATE.steps.ai.keys.includes(kind) ? 'A key is on this Mac. Empty means that one.' : form;
+const keyHint = (kind, form)=> esc(STATE.steps.ai.empty[kind]) || form;
 const daily = (b)=> b.daily
   ? `<div class="card"><h3>Every day</h3><p class="sub">Your Mac makes a backup every day at ${esc(b.daily)}.</p></div>`
   : b.daily_command

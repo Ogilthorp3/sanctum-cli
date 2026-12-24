@@ -25,7 +25,7 @@ def make_provider(name: str, cfg: Providers, api_key: str | None = None) -> Prov
     """
     if name == "claude":
         if cfg.claude.via == "proxy":
-            # Max subscription via local claude-cli-proxy — no API key needed
+            # A program of the user — no API key needed
             return ClaudeProvider(cfg.claude, api_key=None)
         api_key = api_key or keychain.read(
             account=cfg.claude.keychain.account,
@@ -34,7 +34,7 @@ def make_provider(name: str, cfg: Providers, api_key: str | None = None) -> Prov
         return ClaudeProvider(cfg.claude, api_key)
     if name == "gemini":
         if cfg.gemini.via == "proxy":
-            # Gemini subscription via local OpenAI-compatible bridge — no API key needed
+            # A program of the user — no API key needed
             return GeminiProvider(cfg.gemini, api_key=None)
         api_key = api_key or keychain.read(
             account=cfg.gemini.keychain.account,
