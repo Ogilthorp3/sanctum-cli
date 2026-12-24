@@ -1191,6 +1191,12 @@ def _run_family_setup(*, yes: bool) -> bool:
 _CLAUDE_KEYCHAIN = ("anthropic-api-key", "sanctum")
 #: The Keychain (service, account) for the Gemini key (matches the gemini default).
 _GEMINI_KEYCHAIN = ("google-ai-api-key", "sanctum")
+
+#: What Google says about a key without billing: https://aistudio.google.com/docs/terms
+GEMINI_FREE_KEY = (
+    "With a free key, Google can use your words to improve its products, and people can read "
+    "them. With a key that has billing, it does not."
+)
 #: The local claude-max-proxy endpoint the subscription path points the provider at
 #: (:3456; the old anthropic-proxy on :2001 was retired — see instance.yaml services).
 _CLAUDE_PROXY_ENDPOINT = "http://127.0.0.1:3456"
@@ -1409,6 +1415,11 @@ def _run_gemini() -> dict[str, Any] | None:
     probe, and persist the ``{model}`` config ONLY on a green probe; a rejected key
     REVOKES the Keychain entry and returns None. An empty key skips Gemini.
     """
+    console.print(
+        "\n  Gemini takes your own Google AI key.\n"
+        "  [dim]Make one at https://aistudio.google.com/apikey[/]\n"
+        f"  {GEMINI_FREE_KEY}"
+    )
     key = Prompt.ask(
         "  Google AI / Gemini API key (enter to skip)",
         password=True,

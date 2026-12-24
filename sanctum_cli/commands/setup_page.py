@@ -349,7 +349,7 @@ const HTML = {
       <div class="result" id="clauderes"></div>
     </div>
     <div class="card">
-      <h3>Gemini</h3><p class="sub">Paste a Google AI key (optional).</p>
+      <h3>Gemini</h3><p class="sub">Paste a Google AI key (optional). With a free key, Google can use your words to improve its products, and people can read them. With a key that has billing, it does not.</p>
       <input type="password" id="geminikey" placeholder="AIza..." />
       <div class="row" style="margin-top:12px"><button class="btn" id="geminisave">Connect Gemini</button></div>
       <div class="result" id="geminires"></div>

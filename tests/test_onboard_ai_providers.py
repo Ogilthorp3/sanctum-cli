@@ -34,7 +34,7 @@ from typer.testing import CliRunner
 
 from sanctum_cli import config, recipes
 from sanctum_cli.cli import app
-from sanctum_cli.commands import onboard
+from sanctum_cli.commands import onboard, setup_page
 from sanctum_cli.providers.base import HealthSnapshot
 
 if TYPE_CHECKING:
@@ -620,6 +620,23 @@ def test_gemini_key_accepted_stores_and_persists(
     data = yaml.safe_load(inst.read_text(encoding="utf-8"))
     # No name of a model: an update can bring a new one when Google retires the old one.
     assert data["cli"]["providers"]["gemini"] == {"via": "direct"}
+
+
+def test_the_setup_says_what_google_does_with_the_words_of_a_free_key(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both setups say it before the key is there, because after it the first words are gone."""
+    said: list[str] = []
+
+    def ask(*_: object, **__: object) -> str:
+        said.append(" ".join(capsys.readouterr().out.split()))
+        return ""
+
+    monkeypatch.setattr(onboard.Prompt, "ask", ask)
+    assert onboard._run_gemini() is None
+    assert "Google can use your words" in said[0]
+    assert "https://aistudio.google.com/apikey" in said[0]
+    assert onboard.GEMINI_FREE_KEY in setup_page.PAGE
 
 
 def test_gemini_key_rejected_revokes_and_persists_nothing(

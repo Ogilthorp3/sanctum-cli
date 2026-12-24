@@ -62,6 +62,8 @@ sanctum update
   `sanctum haus install` also for Claude and Gemini.
 - **Claude takes your own Anthropic API key.** That is the way that Anthropic gives for programs like
   this one. The setup does not talk about a Claude subscription any more.
+- **The setup says what Google does with the words of a free key,** before it asks for the key. Google
+  can use them to improve its products, and people can read them. With billing, it does not.
 - **The setup works without a cloud account.** Type `later` when it asks for the key. It goes on, and its
   last screen names the next step. It no longer promises a local model that your Mac does not have.
 - **`sanctum dragon chat` works after a normal install.** `sanctum dragon serve` and `start` tell you
