@@ -70,7 +70,12 @@ def proxy(monkeypatch: pytest.MonkeyPatch) -> Iterator[Proxy]:
 def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """A clock that only a sleep moves, so that 5 minutes of waiting take no time."""
     slept: list[float] = []
-    monkeypatch.setattr(time, "sleep", slept.append)
+
+    def sleep(seconds: float) -> None:
+        if seconds > 0.05:  # Python itself naps for less, while it waits for a program to end
+            slept.append(seconds)
+
+    monkeypatch.setattr(time, "sleep", sleep)
     real = time.monotonic
     monkeypatch.setattr(time, "monotonic", lambda: real() + sum(slept))
     return slept
