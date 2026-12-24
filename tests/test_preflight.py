@@ -105,6 +105,29 @@ def test_a_full_disk_stops_the_install(mac: Any) -> None:
     assert _install("--skip-model")[0]
 
 
+@pytest.mark.parametrize(
+    ("error", "helps"),
+    [
+        (httpx.ConnectError("[Errno 61] Connection refused"), True),
+        (httpx.ReadTimeout("timed out"), True),
+        (ValueError("SHA-256 mismatch"), False),
+    ],
+)
+def test_a_download_without_a_connection_names_the_next_step(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, error: Exception, helps: bool
+) -> None:
+    """It said "Connection refused", and nothing else."""
+    mac()
+
+    def download(*_a: Any, **_k: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(haus_cmd, "download_and_install_rust_suite", download)
+    text = _install()[1]
+    assert str(error) in text
+    assert ("Check your internet connection, then run sanctum haus install again." in text) is helps
+
+
 def test_what_is_already_there_does_not_need_room_again(mac: Any) -> None:
     mac(ram_gb=32, free_gb=14)
     assert not _install()[0]

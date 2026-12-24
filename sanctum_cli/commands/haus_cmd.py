@@ -388,6 +388,9 @@ def download_and_install_rust_suite(
 
 # In the state of the suite, while nobody has seen its programs work since they changed.
 NO_ANSWER_YET = "no_answer_yet"
+TRY_THE_DOWNLOAD_AGAIN = (
+    "Check your internet connection, then run [cyan]sanctum haus install[/] again."
+)
 
 
 def kept_suite_dir() -> Path:
@@ -2150,6 +2153,8 @@ def haus_install(
             )
         except Exception as exc:
             console.print(f"[red]Rust suite install failed:[/] {exc}{_undo_half_an_update()}")
+            if isinstance(exc, httpx.HTTPError):
+                console.print(TRY_THE_DOWNLOAD_AGAIN)
             raise typer.Exit(code=1) from exc
         console.print(f"  [green]✓[/] Installed {len(binaries)} signed Rust artifacts into {bin_dir}")
 
@@ -2175,10 +2180,7 @@ def haus_install(
         except Exception as exc:
             console.print(f"[red]Model download failed:[/] {exc}")
             if isinstance(exc, httpx.HTTPError):
-                console.print(
-                    "Check your internet connection, then run [cyan]sanctum haus install[/] again. "
-                    "It keeps each file that is complete."
-                )
+                console.print(f"{TRY_THE_DOWNLOAD_AGAIN} It keeps each file that is complete.")
             raise typer.Exit(code=1) from exc
         if adapter_dir is not None:
             console.print(f"  Installing Dragon champion LoRA ({dragon_rel['dragon_tag']})…")
