@@ -91,6 +91,15 @@ sanctum update
   16 GB) and the chats with Yoda you see the size and the command that removes them. The key of your
   backups stays. `sanctum uninstall --dry-run` shows the same list and changes nothing.
 
+### Removed
+
+- **Sanctum no longer connects a subscription.** `sanctum haus seats --enable` could send a council
+  seat to a Claude, Gemini or Grok subscription. Anthropic
+  [allows a program like this one](https://code.claude.com/docs/en/legal-and-compliance) only with an
+  API key, so this is gone for all 3. For Claude and Gemini, use your own API key: `sanctum onboard`.
+  A proxy of your own in the settings goes on. Did you move a seat before? It stays where it is, and
+  `sanctum haus seats --back` brings it back to the model on your Mac.
+
 ### Fixed
 
 The chat:
@@ -206,7 +215,6 @@ Updates and services:
   reason. Before, it said only "Connection refused".
 - **Without a model, the brain gets no job.** After `sanctum haus install --skip-model`, macOS started it
   again every 15 seconds.
-- **`sanctum haus seats --enable` tells you when a seat stays silent,** and what to do.
 - **`sanctum logs` finds the logs of a normal install.** Before, it looked in the folder of an older
   setup.
 - **The uninstall tells you what did not work.** Before, it said "complete" each time. It now also

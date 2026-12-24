@@ -1799,116 +1799,47 @@ def probe_core_services(*, certs_dir: Path | None = None) -> dict[str, bool]:
     }
 
 
-#: What to say when an enabled seat cannot answer. The download has a program for Grok and for
-#: Gemini, and they need the login of the user. It has none for Claude.
-SILENT_SEATS = {
-    "grok": (
-        "No program with a login answers on port 4200, so this seat stays silent. "
-        "The login comes from the Grok program: `grok login --device-auth`"
-    ),
-    "gemini": (
-        "No program with a login answers on port 6543, so this seat stays silent. "
-        "Use your own API key: `sanctum onboard`"
-    ),
-    "claude": (
-        "No program answers on port 3456, so this seat stays silent. The download has no program "
-        "for a Claude subscription. Use your own API key: `sanctum onboard`"
-    ),
+#: What ``sanctum haus seats --enable`` wrote until 1.0.22: the seat, its address, and the job for it.
+OLD_SEATS = {
+    "council-finance": ("http://127.0.0.1:4200", "haus.sanctum.grok-oauth-proxy"),
+    "gemini-31-pro": ("http://127.0.0.1:6543", "haus.sanctum.agy-proxy"),
+    "council-max-thinking": ("http://127.0.0.1:3456", ""),  # the download had no program for this
 }
 
 
-def probe_subscription_seats() -> dict[str, dict[str, Any]]:
-    """Probe the three $0 flat-rate subscription proxies (Claude Max, Grok OAuth, Gemini AGY)."""
-    return {
-        "claude-max": {
-            "port": 3456,
-            "seat": "council-max-thinking",
-            "up": _probe_http("http://127.0.0.1:3456/health") or _probe_http("http://127.0.0.1:3456/v1/models"),
-        },
-        "grok-oauth": {
-            "port": 4200,
-            "seat": "council-finance",
-            "up": _probe_http("http://127.0.0.1:4200/health"),
-        },
-        "gemini-agy": {
-            "port": 6543,
-            "seat": "gemini-31-pro",
-            # Its list of models also answers without a login.
-            "up": _probe_http("http://127.0.0.1:6543/health"),
-        },
-    }
+def _settings_of_the_proxy() -> Path:
+    return sanctum_root() / "sanctum-proxy" / "config.yaml"
+
+
+def _where_seats_go() -> dict[str, str]:
+    """Each seat that the settings of the proxy name, and where it goes: to a model, or an address."""
+    try:
+        settings = yaml.safe_load(_settings_of_the_proxy().read_text(encoding="utf-8"))
+        named = {str(name): str(to) for name, to in (settings.get("model_aliases") or {}).items()}
+        own = {
+            str(m["name"]): str(m.get("api_base") or m.get("provider"))
+            for m in settings.get("models") or []
+        }
+        return named | own  # the proxy looks at its models first
+    except (OSError, ValueError, yaml.YAMLError, LookupError, TypeError, AttributeError):
+        return {}
 
 
 def answers_on_this_mac(seat: str) -> bool:
-    """A seat is another name of the local brain, until `sanctum haus seats --enable` moves it."""
-    if seat in (brain.MODEL, "council-code"):
-        return True
-    path = sanctum_root() / "sanctum-proxy" / "config.yaml"
-    try:
-        settings = yaml.safe_load(path.read_text(encoding="utf-8"))
-        return bool(settings["model_aliases"].get(seat) == brain.MODEL)
-    except (OSError, ValueError, yaml.YAMLError, LookupError, TypeError, AttributeError):
-        return False
+    """A seat is another name of the local brain, until the user changes that in the settings."""
+    return seat in (brain.MODEL, "council-code") or _where_seats_go().get(seat) == brain.MODEL
 
 
-def wire_subscription_seat_in_proxyd(
-    *,
-    config_path: Path,
-    seat: str,
-) -> bool:
-    """Wire a $0 local subscription proxy seat (grok|gemini|claude) into portable proxyd config.yaml."""
-    if not config_path.is_file():
-        return False
-    cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    if not isinstance(cfg, dict):
-        return False
-    models = cfg.setdefault("models", [])
-    aliases = cfg.setdefault("model_aliases", {})
-    fallbacks = cfg.setdefault("fallbacks", {})
-    if not isinstance(models, list) or not isinstance(aliases, dict) or not isinstance(fallbacks, dict):
-        return False
+def moved_seats() -> dict[str, str]:
+    """The seats that somebody sent away from the brain of this Mac, and where they go.
 
-    seat_defs: dict[str, dict[str, Any]] = {
-        "grok": {
-            "name": "council-finance",
-            "provider": "local",
-            "api_model": "grok-best",
-            "api_base": "http://127.0.0.1:4200",
-            "max_tokens": 8192,
-            "context_window": 500000,
-            "ttfb_timeout_secs": 600,
-            "read_timeout_secs": 900,
-        },
-        "gemini": {
-            "name": "gemini-31-pro",
-            "provider": "local",
-            "api_model": "gemini-4-carbon",
-            "api_base": "http://127.0.0.1:6543",
-            "max_tokens": 16384,
-            "ttfb_timeout_secs": 300,
-            "read_timeout_secs": 600,
-        },
-        "claude": {
-            "name": "council-max-thinking",
-            "provider": "local",
-            "api_model": "opus",
-            "api_base": "http://127.0.0.1:3456",
-            "max_tokens": 16384,
-            "ttfb_timeout_secs": 600,
-            "read_timeout_secs": 900,
-        },
+    The settings of a normal install do not name the seats of Windu, Cilghal and Jocasta. The proxy
+    asks the brain of this Mac for them, so nobody moved them.
+    """
+    here = (brain.MODEL, "council-code")
+    return {
+        seat: to for seat, to in _where_seats_go().items() if seat not in here and to != brain.MODEL
     }
-    entry = seat_defs.get(seat)
-    if entry is None:
-        return False
-
-    name = str(entry["name"])
-    aliases.pop(name, None)
-    models[:] = [m for m in models if not (isinstance(m, dict) and m.get("name") == name)]
-    models.append(entry)
-    fallbacks[name] = ["council-mlx"]
-    config_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
-    return True
 
 
 def post_r2d2_heartbeat(
@@ -2040,10 +1971,51 @@ def has_local_model(state: dict[str, Any], which: str = "model_dir") -> bool:
     return bool(folder) and any(Path(folder).glob("*.safetensors"))
 
 
+def _moved_by_enable() -> list[str]:
+    """The seats that stand in the settings as ``--enable`` wrote them.
+
+    On a hub and on a satellite, Sanctum leaves these settings alone: a house needs them.
+    """
+    if not has_daily_upkeep():
+        return []
+    return [seat for seat, to in moved_seats().items() if to == OLD_SEATS.get(seat, ("",))[0]]
+
+
+def _can_come_back(seat: str) -> bool:
+    """Without a model on this Mac, nobody would answer in the place of the subscription."""
+    return seat in _moved_by_enable() and has_local_model(load_rust_state())
+
+
+def _bring_seats_back(seats: list[str]) -> list[str]:
+    """Undo ``--enable``, and return the jobs that nobody needs then.
+
+    The proxy sees by itself that its settings changed.
+    """
+    path = _settings_of_the_proxy()
+    settings = yaml.safe_load(path.read_text(encoding="utf-8"))
+    settings["models"] = [m for m in settings["models"] if m.get("name") not in seats]
+    aliases, chains = settings.get("model_aliases") or {}, settings.get("fallbacks") or {}
+    settings["model_aliases"] = aliases | dict.fromkeys(seats, brain.MODEL)
+    settings["fallbacks"] = {seat: to for seat, to in chains.items() if seat not in seats}
+    new = path.with_suffix(".yaml.new")
+    new.write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
+    new.replace(path)
+    asked = [m.get("api_base") for m in settings["models"]]  # another seat can ask the same program
+    chat = config.instance_value("cli.providers.gemini")  # and so can `sanctum chat`
+    if isinstance(chat, dict) and chat.get("via") == "proxy":
+        asked.append(chat.get("proxy_url", config.GeminiProvider().proxy_url))
+    olds = [OLD_SEATS[seat] for seat in seats]
+    jobs = [job for to, job in olds if job and to.rpartition(":")[2] not in str(asked)]
+    for job in jobs:
+        _remove_job(job)
+    return jobs
+
+
 def next_step_of_a_seat(seat: str, exc: Exception) -> str:
     """What the user can do when ``seat`` of our proxy did not answer because of ``exc``."""
-    if not answers_on_this_mac(seat):
-        return "`sanctum haus seats` shows if the program behind this seat runs"
+    if to := moved_seats().get(seat):
+        how = ". `sanctum haus seats --back` brings it back to this Mac" if _can_come_back(seat) else ""
+        return f"the settings of your proxy send this seat to {to}{how}"
     kind = "BrainError" if brain.is_starting(exc) else type(exc).__name__
     return next_step_of_the_brain(f"{kind}: {brain.reason(exc)}")
 
@@ -2621,113 +2593,39 @@ def haus_start() -> None:
 
 @app.command(
     "seats",
-    help="Inspect or enable $0 flat-rate subscription proxies (Grok :4200, Gemini :6543, Claude Max :3456).",
+    hidden=True,
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
 )
 def haus_seats(
-    enable: Annotated[
-        str | None,
-        typer.Option("--enable", help="Enable a $0 subscription seat: grok | gemini | claude | all."),
-    ] = None,
-    force: Annotated[
-        bool,
-        typer.Option("--force", help="Allow modifying proxyd config even on an operator haus."),
-    ] = False,
-    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+    back: Annotated[bool, typer.Option("--back", help="Undo what `--enable` did.")] = False,
 ) -> None:
-    wired: list[str] = []
-    if enable:
-        if is_operator_haus() and not force:
-            console.print(
-                "[yellow]Operator haus guard:[/] skipping proxyd config mutation (pass `--force` to override)."
-            )
-            raise typer.Exit(code=0)
-
-        wanted = enable.strip().lower()
-        if wanted not in (*SILENT_SEATS, "all"):
-            console.print("[red]✗[/] There is no such seat. Choose grok, gemini, claude or all.")
-            raise typer.Exit(code=1)
-        targets = list(SILENT_SEATS) if wanted == "all" else [wanted]
-        home = Path.home()
-        bin_dir = sanctum_root() / "bin"
-        log_dir = sanctum_root() / "logs"
-        agents_dir = home / "Library" / "LaunchAgents"
-        cfg_path = sanctum_root() / "sanctum-proxy" / "config.yaml"
-        base_env = {
-            "HOME": str(home),
-            "PATH": f"{bin_dir}:{home / '.local' / 'bin'}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-        }
-        specs: list[dict[str, Any]] = []
-        for t in targets:
-            if t == "grok" and (bin_dir / "sanctum-grok-proxy").is_file():
-                specs.append(
-                    {
-                        "Label": "haus.sanctum.grok-oauth-proxy",
-                        "ProgramArguments": [str(bin_dir / "sanctum-grok-proxy")],
-                        "EnvironmentVariables": {**base_env, "GROK_OAUTH_PROXY_PORT": "4200"},
-                        "RunAtLoad": True,
-                        "KeepAlive": True,
-                        "ProcessType": "Standard",
-                        "StandardOutPath": str(log_dir / "grok-oauth-proxy.log"),
-                        "StandardErrorPath": str(log_dir / "grok-oauth-proxy.log"),
-                    }
-                )
-            elif t == "gemini" and (bin_dir / "sanctum-agy-proxy").is_file():
-                specs.append(
-                    {
-                        "Label": "haus.sanctum.agy-proxy",
-                        "ProgramArguments": [str(bin_dir / "sanctum-agy-proxy")],
-                        "EnvironmentVariables": {
-                            **base_env,
-                            "AGY_PROXY_HOST": "127.0.0.1",
-                            "AGY_PROXY_PORT": "6543",
-                            "AGY_PROXY_CONCURRENCY": "1",
-                        },
-                        "RunAtLoad": True,
-                        "KeepAlive": True,
-                        "ProcessType": "Standard",
-                        "StandardOutPath": str(log_dir / "agy-proxy.log"),
-                        "StandardErrorPath": str(log_dir / "agy-proxy.log"),
-                    }
-                )
-            if not wire_subscription_seat_in_proxyd(config_path=cfg_path, seat=t):
-                console.print("[red]✗[/] proxyd config.yaml not found. Run `sanctum haus install` first.")
-                raise typer.Exit(code=1)
-            wired.append(t)
-        if specs:
-            written = write_and_bootstrap_launchagents(specs, agents_dir=agents_dir, boot=True)
-            console.print(f"  [green]✓[/] Bootstrapped {len(written)} Rust subscription proxy LaunchAgent(s)")
-            time.sleep(3)  # they answer a moment after their start
-
-    seats = probe_subscription_seats()
-    up = {name.split("-")[0]: info["up"] for name, info in seats.items()}
-    for t in wired:
-        console.print(
-            f"  [green]✓[/] Seat [bold]{t}[/]: moved to your subscription ($0 per question)"
-            if up[t]
-            else f"  [yellow]![/] Seat [bold]{t}[/]: {SILENT_SEATS[t]}"
-        )
-    if json_output:
-        print(json.dumps(seats, indent=2))
+    """Until 1.0.22, ``--enable`` moved a seat to a subscription. This is its way back."""
+    old, ours = _moved_by_enable(), has_daily_upkeep()
+    ready = [seat for seat in old if _can_come_back(seat)]
+    if back and ready:
+        jobs = _bring_seats_back(ready)
+        console.print(f"[green]✓[/] {', '.join(ready)}: the model on this Mac answers again.")
+        for job in jobs:
+            console.print(f"The program for the subscription no longer starts: {job}")
         return
-
-    tbl = Table(title="Sanctum $0 Subscription Seats", show_header=True, header_style="bold")
-    tbl.add_column("Proxy")
-    tbl.add_column("Port", justify="right")
-    tbl.add_column("Council Seat")
-    tbl.add_column("State", justify="right")
-    for name, info in seats.items():
-        tbl.add_row(
-            name,
-            f":{info['port']}",
-            str(info["seat"]),
-            "[green]LIVE[/]" if info["up"] else "[dim]offline[/]",
-        )
-    console.print(tbl)
+    moved = moved_seats() if ours else {}
     console.print(
-        "[dim]Enable any seat with `sanctum haus seats --enable grok|gemini|claude|all` "
-        "(zero per-token API fees). When a seat does not answer, `sanctum council` asks the model on "
-        "this Mac in its place, and `sanctum ui` shows the error.[/]"
+        "Nothing was changed."
+        if back
+        else "`sanctum haus seats --enable` is gone: Sanctum no longer connects a subscription. "
+        "To ask Claude or Gemini, use your own API key: `sanctum onboard`."
     )
+    if not ours:
+        console.print("On a hub and on a satellite, Sanctum leaves the settings of the proxy alone.")
+    elif not moved and answers_on_this_mac("council-brain") and has_local_model(load_rust_state()):
+        console.print("Every seat answers on this Mac.")
+    for seat, to in moved.items():
+        console.print(f"{seat} goes to {to}, because the settings of your proxy say so.")
+    if ready:
+        console.print("`sanctum haus seats --back` brings it back to the model on this Mac.")
+    elif old:
+        console.print("It stays there: this Mac has no model that can answer in its place.")
+    raise typer.Exit(code=0 if back and ours and not old else 1)
 
 
 # After an install and at each login, macOS starts the heartbeat in the same second as chitti.

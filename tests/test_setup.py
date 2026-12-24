@@ -371,11 +371,10 @@ def test_the_ai_pane_knows_the_key_that_is_there(
 ) -> None:
     from sanctum_cli.commands import onboard
 
-    gemini = onboard.CLOUDS["gemini"].keychain
-    monkeypatch.setattr(
-        setup.keychain, "exists", lambda account, service: (service, account) == gemini
-    )
-    assert setup.gather_state()["steps"]["ai"]["keys"] == ["gemini"]
+    monkeypatch.setattr(onboard, "key_on_this_mac", lambda kind: "k" if kind == "gemini" else "")
+    here = "A key is on this Mac. Empty means that one."
+    assert setup.gather_state()["steps"]["ai"]["empty"] == {"claude": "", "gemini": here}
+    assert "keyHint = (kind, form)=> esc(STATE.steps.ai.empty[kind]) || form;" in PAGE
     for kind in ("claude", "gemini"):
         assert f"""id="{kind}key" placeholder="${{keyHint('{kind}',""" in PAGE
 

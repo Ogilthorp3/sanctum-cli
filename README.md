@@ -29,10 +29,10 @@ These commands are in the beta:
 | `sanctum chat` | Ask a model a question: the local brain (`sanctum haus install`), or Claude or Gemini with your own API key (`sanctum onboard`) | ✅ |
 | `sanctum dragon install / chat / update` | Install, talk to, and update the local Apple Silicon Dragon (`dragon-3` on `Arete-27B` for 32 GB+, 9B tier on 16 GB). `sanctum haus start` starts it | ✅ |
 | `sanctum yoda setup / status / chat / update` | Guided Yoda on Signal (`signal-cli` + OpenClaw + `@openclaw/signal` + Dragon) | ✅ |
-| `sanctum haus install / start / status / seats` | For Apple Silicon with macOS 27.3 or newer and 16 GB of memory or more: full 31-binary Rust engine suite (`sanctum-mlx`, `proxyd`, `presidio`, `castellan`, Memory Vault) + `$0` flat-rate subscription seat proxies | ✅ |
+| `sanctum haus install / start / status` | For Apple Silicon with macOS 27.3 or newer and 16 GB of memory or more: full 31-binary Rust engine suite (`sanctum-mlx`, `proxyd`, `presidio`, `castellan`, Memory Vault) | ✅ |
 | `sanctum haus rollback` | Go back to the Rust suite from before the last update | ✅ |
 | `sanctum uninstall` / `--dry-run` | Remove Sanctum, and name what stays, with its size and the command that removes it | ✅ |
-| `sanctum ui` | Local zero-cloud web dashboard (`127.0.0.1:1119`): 12 Rust services, Castellan RAM gauge, `$0` seats, local Dragon/Council chat, Gold Sovereign Seal theme | ✅ |
+| `sanctum ui` | Local zero-cloud web dashboard (`127.0.0.1:1119`): 12 Rust services, Castellan RAM gauge, local Dragon/Council chat, Gold Sovereign Seal theme | ✅ |
 | `sanctum bug-report` | Secret- & PII-redacted diagnostic report copied to clipboard + pre-filled GitHub issue | ✅ |
 | `sanctum hive join / seal / leave / stats` | Opt-in zero-PII Hive counter + cryptographic Sovereign Seal (`Seed #1` & `Founding Circle #2–#10`) + local SVG crest | ✅ |
 | `sanctum hive swarm init / serve / submit / work / status / ledger / drill` | Collective Apple Silicon GPU/RAM Compute Grid: PQ `SLH-DSA+Ed25519` signed zero-RCE work packets, Byzantine 3-node quorum, DiLoCo federated LoRA aggregation, and BitTorrent-style reciprocal GPU-second credits | ✅ |

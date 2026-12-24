@@ -1,16 +1,14 @@
 """sanctum onboard — AI-provider chapter (``_run_ai_providers``, Task 1).
 
   * Claude — an Anthropic API key (``via=direct``, Keychain
-    ``anthropic-api-key``/``sanctum``). Only where a program listens on the port of a local
-    Claude proxy is that proxy offered too (``via=proxy``, no Keychain write).
+    ``anthropic-api-key``/``sanctum``). A proxy comes up only when the settings name one.
   * Gemini — Google AI / Gemini API key (Keychain ``google-ai-api-key``/``sanctum``).
 
 A key is tried first. It goes into the Keychain, and its settings into instance.yaml, only
 when it works. A key that does not work changes nothing.
 
-Every test mocks the Keychain-write seam, the provider ``health()`` seam, and the
-``claude``-CLI presence/login probe — NO live API call, NO real ``claude``
-shell-out, NO live network, and ``--yes`` never hangs on stdin.
+Every test mocks the Keychain-write seam and the provider ``health()`` seam: NO live
+API call, NO live network, and ``--yes`` never hangs on stdin.
 """
 
 from __future__ import annotations
@@ -65,12 +63,6 @@ def _no_real_keychain_write(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sanctum_cli.commands.onboard._keychain_write", lambda *a, **k: None)
     monkeypatch.setattr("sanctum_cli.commands.onboard._mirror_to_trifecta", lambda **k: None)
     monkeypatch.setattr("sanctum_cli.commands.onboard._revoke_device_secret", lambda **k: None)
-
-
-@pytest.fixture(autouse=True)
-def _no_proxy_wiring(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Wiring a local Claude proxy never touches launchctl."""
-    monkeypatch.setattr("sanctum_cli.commands.onboard._ensure_claude_proxy", lambda: None)
 
 
 # ── Persistence helper (atomic YAML write, mirrors set_device_reference) ──
@@ -315,7 +307,7 @@ class Companies:
 
     def health(self, kind: str, cfg: config.Config, key: str | None = None) -> HealthSnapshot:
         self.tried.append(cfg.cli.providers)
-        if kind == "claude" and cfg.cli.providers.claude.via == "proxy":
+        if getattr(cfg.cli.providers, kind).via == "proxy":
             return _ok() if self.proxy_answers else _bad("ConnectError: refused")
         service = CLAUDE_KEY if kind == "claude" else GEMINI_KEY
         return _ok() if (key or self.kept.get(service)) in self.good else _bad(self.refusal)
@@ -565,18 +557,76 @@ def test_enter_keeps_a_proxy_that_works(
     assert companies.cli() == before
 
 
+GEMINI_PROXY = {"via": "proxy", "proxy_url": "http://127.0.0.1:8888"}
+
+
 @pytest.mark.parametrize("browser", [False, True])
-def test_enter_takes_the_key_when_the_proxy_is_gone(
+@pytest.mark.parametrize("answers", ["claude", "mlx_local"])
+def test_enter_never_puts_a_key_in_place_of_a_proxy(
+    monkeypatch: pytest.MonkeyPatch, companies: Companies, browser: bool, answers: str
+) -> None:
+    """The proxy was silent for a moment, and there was a key on this Mac. Enter threw the proxy
+    out of the settings, and from then on the company billed each question."""
+    companies.kept = {CLAUDE_KEY: "sk-ant-good", GEMINI_KEY: "AIza-good"}
+    config.ensure()
+    onboard.set_provider_config(claude=PROXY, gemini=GEMINI_PROXY, default_provider=answers)
+    before = companies.settings.read_bytes()
+    said = _in_the_browser(" ", " ") if browser else _in_the_terminal(monkeypatch, *[""] * 4)
+    assert companies.settings.read_bytes() == before
+    for port in (3456, 8888):
+        assert f"your own proxy at http://127.0.0.1:{port}" in said
+    assert said.count("takes its place") == 2
+    assert said.count("ConnectError: refused") == 2
+    assert "Claude connected" not in said
+    assert "Gemini connected" not in said
+    if browser:  # it has no question, so it names the place that has one
+        assert said.count("run `sanctum onboard` and choose 2") == 2
+    for kind, port in (("claude", 3456), ("gemini", 8888)):
+        empty = f"Empty keeps your own proxy at http://127.0.0.1:{port}."
+        assert onboard.what_empty_means(kind) == empty
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_an_empty_field_keeps_a_proxy_without_any_key(companies: Companies, works: bool) -> None:
+    companies.proxy_answers = works
+    config.ensure()
+    onboard.set_provider_config(gemini=GEMINI_PROXY)
+    result = setup.do_action("provider", "save", {"kind": "gemini", "key": ""})
+    assert result["ok"] is works
+    assert "Gemini connected" in result["detail"] if works else "does not answer" in result["detail"]
+    assert "choose 2" not in result["detail"], "there is no key on this Mac"
+    assert companies.cli()["providers"] == {"gemini": GEMINI_PROXY}
+
+
+def test_2_takes_the_key_that_is_on_this_mac_also_for_gemini(
+    monkeypatch: pytest.MonkeyPatch, companies: Companies
+) -> None:
+    companies.kept = {GEMINI_KEY: "AIza-good"}
+    config.ensure()
+    onboard.set_provider_config(gemini=GEMINI_PROXY, default_provider="mlx_local")
+    said = _in_the_terminal(monkeypatch, "", "2", "")
+    assert "2 Google API key" in said
+    assert companies.cli()["providers"] == {"gemini": GEMINI}
+
+
+def test_no_settings_yet_and_no_key_means_that_it_needs_one(companies: Companies) -> None:
+    assert onboard.what_empty_means("claude") == ""
+    companies.settings.write_text("cli: [", encoding="utf-8")
+    assert onboard.what_empty_means("gemini") == ""
+
+
+@pytest.mark.parametrize("browser", [False, True])
+def test_a_key_that_the_user_gives_takes_the_place_of_a_proxy(
     monkeypatch: pytest.MonkeyPatch, companies: Companies, browser: bool
 ) -> None:
     monkeypatch.setattr("sanctum_cli.haus.is_present", lambda _part: True)  # the local brain
-    companies.kept = {CLAUDE_KEY: "sk-ant-good"}
     config.ensure()
-    onboard.set_provider_config(claude=PROXY, default_provider="mlx_local")
-    said = _in_the_browser(" ", "") if browser else _in_the_terminal(monkeypatch, "", "")
-    assert companies.cli() == {"providers": {"claude": CLAUDE}, "default_provider": "mlx_local"}
-    assert "`sanctum chat` still asks your local model." in said
-    assert "`sanctum chat --provider claude` asks Claude." in said
+    onboard.set_provider_config(claude=PROXY, gemini=GEMINI_PROXY, default_provider="mlx_local")
+    keys = ("sk-ant-new", "AIza-good")
+    answers = ("1", keys[0], "1", keys[1])
+    said = _in_the_browser(*keys) if browser else _in_the_terminal(monkeypatch, *answers)
+    assert companies.cli()["providers"] == {"claude": CLAUDE, "gemini": GEMINI}
+    assert "`sanctum chat --provider gemini` asks Gemini." in said
 
 
 @pytest.mark.parametrize(("engine", "model"), [(False, False), (True, False), (True, True)])
@@ -916,59 +966,41 @@ def test_the_setup_says_what_google_does_with_the_words_of_a_free_key(
     assert onboard.GEMINI_FREE_KEY in setup_page.PAGE
 
 
-# ── A Claude proxy that runs on this Mac ─────────────────────────────
+# ── A Claude proxy of the user ───────────────────────────────────────
+
+MY_PROXY = PROXY | {"endpoint": "http://127.0.0.1:7777", "model": "mine"}
 
 
 @pytest.fixture
-def proxy(monkeypatch: pytest.MonkeyPatch, companies: Companies) -> Companies:
-    """A program listens on the port of the proxy, and somebody is logged in."""
+def proxy(companies: Companies) -> Companies:
+    """The settings name a proxy. It can be any program, for example LiteLLM."""
     companies.proxy_answers = True
-    monkeypatch.setattr(onboard, "_listens", lambda url: url == "http://127.0.0.1:3456")
-    monkeypatch.setattr(onboard, "_claude_cli_ready", lambda: True)
+    config.ensure()
+    onboard.set_provider_config(claude=MY_PROXY, default_provider="claude")
     return companies
 
 
-def test_a_proxy_that_answers_needs_no_key(
-    monkeypatch: pytest.MonkeyPatch, proxy: Companies
+def test_a_proxy_that_nobody_put_into_the_settings_is_not_offered(
+    monkeypatch: pytest.MonkeyPatch, companies: Companies
 ) -> None:
-    said = _in_the_terminal(monkeypatch, "1", "")
-    assert proxy.cli() == {"providers": {"claude": PROXY}, "default_provider": "claude"}
-    assert proxy.kept == {}
-    assert "Claude connected (the proxy on this Mac)" in said
+    """Also when a program listens on the port that the old setup looked at."""
+    companies.proxy_answers = True
+    monkeypatch.setattr(onboard, "_listens", lambda url: True)
+    said = _in_the_terminal(monkeypatch, "sk-ant-good", "")
+    assert "How do you want to connect Claude?" not in said
+    assert companies.cli()["providers"] == {"claude": CLAUDE}
 
 
-@pytest.mark.parametrize("logged_in", [True, False])
-def test_after_a_proxy_that_does_not_answer_the_key_is_asked(
-    monkeypatch: pytest.MonkeyPatch, proxy: Companies, logged_in: bool
+@pytest.mark.parametrize("answer", ["", "1"])
+def test_a_proxy_in_the_settings_stays_and_needs_no_key(
+    monkeypatch: pytest.MonkeyPatch, proxy: Companies, answer: str
 ) -> None:
-    """Something else can listen on that port. That was the end of the way for Claude."""
-    proxy.proxy_answers = False
-    monkeypatch.setattr(onboard, "_claude_cli_ready", lambda: logged_in)
-    said = _in_the_terminal(monkeypatch, "1", "sk-ant-good", "")
-    assert "That proxy does not answer for Claude" in said
-    assert ("the `claude` command is not on this Mac, or nobody is logged in" in said) != logged_in
-    assert proxy.cli()["providers"] == {"claude": CLAUDE}
-
-
-def test_enter_at_the_question_about_the_proxy_means_the_key(
-    monkeypatch: pytest.MonkeyPatch, proxy: Companies
-) -> None:
-    _in_the_terminal(monkeypatch, "", "sk-ant-good", "")
-    assert proxy.cli()["providers"] == {"claude": CLAUDE}
-
-
-@pytest.mark.parametrize("before", [PROXY, CLAUDE])
-def test_enter_at_the_question_about_the_proxy_keeps_what_there_is(
-    monkeypatch: pytest.MonkeyPatch, proxy: Companies, before: dict[str, str]
-) -> None:
-    """The usual answer was the key. Enter took the questions away from a proxy that works."""
-    proxy.kept = {CLAUDE_KEY: "sk-ant-good"}
-    config.ensure()
-    onboard.set_provider_config(claude=before, default_provider="claude")
     was = proxy.cli()
-    answers = ("", "") if before == PROXY else ("", "", "")
-    assert "Claude connected" in _in_the_terminal(monkeypatch, *answers)
+    said = _in_the_terminal(monkeypatch, answer, "")
+    assert "your own proxy at http://127.0.0.1:7777, as before" in said
+    assert "Claude connected (as before)" in said
     assert proxy.cli() == was
+    assert proxy.kept == {}
 
 
 def test_the_key_in_place_of_a_proxy_that_works(
@@ -976,80 +1008,24 @@ def test_the_key_in_place_of_a_proxy_that_works(
 ) -> None:
     """2, and then Enter at the key: the user wants the key that is on this Mac."""
     proxy.kept = {CLAUDE_KEY: "sk-ant-good"}
-    config.ensure()
-    onboard.set_provider_config(claude=PROXY, default_provider="claude")
     said = _in_the_terminal(monkeypatch, "2", "", "")
     assert proxy.cli() == {"providers": {"claude": CLAUDE}, "default_provider": "claude"}
     assert "Claude connected (API key)" in said
 
 
-def test_a_proxy_in_the_settings_needs_no_claude_command(
-    monkeypatch: pytest.MonkeyPatch, proxy: Companies
+@pytest.mark.parametrize("kept", [{}, {CLAUDE_KEY: "sk-ant-good"}])
+@pytest.mark.parametrize("key", ["", "sk-ant-good"])
+def test_after_a_proxy_that_does_not_answer_the_key_is_asked(
+    monkeypatch: pytest.MonkeyPatch, proxy: Companies, key: str, kept: dict[str, str]
 ) -> None:
-    """It can be another program, for example LiteLLM. The setup said that it does not answer."""
-    monkeypatch.setattr(onboard, "_claude_cli_ready", lambda: False)
-    config.ensure()
-    onboard.set_provider_config(claude=PROXY, default_provider="claude")
-    was = proxy.cli()
-    said = _in_the_terminal(monkeypatch, "", "")
-    assert "Claude connected (as before)" in said
-    assert "does not answer" not in said
-    assert proxy.cli() == was
-
-
-def test_an_old_address_gives_way_to_the_proxy_that_answers(
-    monkeypatch: pytest.MonkeyPatch, proxy: Companies
-) -> None:
-    """The setup asked only the old address, and then said that no proxy answers."""
-
-    def health(kind: str, cfg: config.Config, key: str | None = None) -> HealthSnapshot:
-        if kind == "claude" and cfg.cli.providers.claude.endpoint.endswith(":2001"):
-            return _bad("ConnectError: refused")
-        return proxy.health(kind, cfg, key)
-
-    monkeypatch.setattr(onboard, "_provider_health", health)
-    config.ensure()
-    old = PROXY | {"endpoint": "http://127.0.0.1:2001"}
-    onboard.set_provider_config(claude=old, default_provider="claude")
-    said = _in_the_terminal(monkeypatch, "", "")
-    assert "Claude connected (the proxy on this Mac)" in said
-    assert proxy.cli() == {"providers": {"claude": PROXY}, "default_provider": "claude"}
-
-
-def test_our_proxy_gets_a_second_try_with_the_settings_that_it_has(
-    monkeypatch: pytest.MonkeyPatch, proxy: Companies
-) -> None:
-    proxy.proxy_answers = False
-    monkeypatch.setattr(
-        onboard, "_ensure_claude_proxy", lambda: setattr(proxy, "proxy_answers", True)
+    """Without a key the proxy stays: it can be back tomorrow."""
+    proxy.proxy_answers, proxy.kept = False, dict(kept)
+    said = _in_the_terminal(monkeypatch, "1", key, "")
+    assert (
+        "Your proxy does not answer for Claude: http://127.0.0.1:7777: ConnectError: refused."
+        in said
     )
-    ours = PROXY | {"endpoint": f"{PROXY['endpoint']}/", "model": "mine"}
-    config.ensure()
-    onboard.set_provider_config(claude=ours, default_provider="claude")
-    was = proxy.cli()
-    assert "Claude connected (the proxy on this Mac)" in _in_the_terminal(monkeypatch, "", "")
-    assert proxy.cli() == was
-
-
-@pytest.mark.parametrize("answers", [True, False])
-def test_a_proxy_at_another_address_stays(
-    monkeypatch: pytest.MonkeyPatch, proxy: Companies, answers: bool
-) -> None:
-    """Also when it does not answer for a moment, and another one does at our address."""
-
-    def health(kind: str, cfg: config.Config, key: str | None = None) -> HealthSnapshot:
-        if kind == "claude" and cfg.cli.providers.claude.endpoint.endswith(":7777") and not answers:
-            return _bad("ConnectError: refused")
-        return proxy.health(kind, cfg, key)
-
-    monkeypatch.setattr(onboard, "_provider_health", health)
-    own = PROXY | {"endpoint": "http://127.0.0.1:7777", "model": "mine"}
-    config.ensure()
-    onboard.set_provider_config(claude=own, default_provider="claude")
-    said = _in_the_terminal(monkeypatch, "1", *([""] if answers else ["", ""]))
-    assert proxy.cli()["providers"]["claude"] == own
-    why = "does not answer for Claude: http://127.0.0.1:7777: ConnectError: refused."
-    assert (why in said) is not answers
+    assert proxy.cli()["providers"] == {"claude": CLAUDE if key else MY_PROXY}
 
 
 def test_listens_tells_an_open_door_from_a_closed_one() -> None:
@@ -1062,32 +1038,3 @@ def test_listens_tells_an_open_door_from_a_closed_one() -> None:
         assert REAL_LISTENS(url) is True
     assert REAL_LISTENS(url) is False
     assert REAL_LISTENS("http://127.0.0.1:port") is False
-
-
-# ── _claude_cli_ready seam (shutil.which + login probe) ──────────────
-
-
-def test_claude_cli_ready_false_when_binary_absent(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No ``claude`` on PATH → not ready, and the login probe is never reached."""
-    monkeypatch.setattr("sanctum_cli.commands.onboard.shutil.which", lambda _b: None)
-    probed = {"n": 0}
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard._claude_logged_in",
-        lambda: probed.__setitem__("n", probed["n"] + 1) or True,
-    )
-    assert onboard._claude_cli_ready() is False
-    assert probed["n"] == 0  # short-circuits before the login probe
-
-
-def test_claude_cli_ready_true_when_binary_and_logged_in(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``claude`` present AND logged in → ready."""
-    monkeypatch.setattr("sanctum_cli.commands.onboard.shutil.which", lambda _b: "/usr/bin/claude")
-    monkeypatch.setattr("sanctum_cli.commands.onboard._claude_logged_in", lambda: True)
-    assert onboard._claude_cli_ready() is True
-
-
-def test_claude_cli_ready_false_when_not_logged_in(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``claude`` present but NOT logged in → not ready (fail-closed)."""
-    monkeypatch.setattr("sanctum_cli.commands.onboard.shutil.which", lambda _b: "/usr/bin/claude")
-    monkeypatch.setattr("sanctum_cli.commands.onboard._claude_logged_in", lambda: False)
-    assert onboard._claude_cli_ready() is False

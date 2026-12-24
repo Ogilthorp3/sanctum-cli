@@ -157,14 +157,6 @@ REGISTRY: tuple[ToolSpec, ...] = (
         "browser hands for agents",
     ),
     ToolSpec(
-        "claude-max-api-proxy",
-        "npm",
-        "claude-max-api-proxy",
-        ("smarter",),
-        "claude bridge (:3456)",
-        restart_hint="restart the claude-max bridge service",
-    ),
-    ToolSpec(
         "grok",
         "npm",
         "@xai-official/grok",

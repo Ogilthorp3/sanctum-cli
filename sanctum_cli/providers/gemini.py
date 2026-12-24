@@ -3,9 +3,8 @@
 ``via=direct`` (default) uses the ``google-genai`` SDK against Google AI
 Studio and bills the API key in Keychain.
 
-``via=proxy`` talks to a local OpenAI-compatible Gemini subscription bridge
-(``sanctum-agy-proxy`` on ``proxy_url``, default ``http://127.0.0.1:6543``);
-billing flows through the subscription with zero marginal API cost.
+``via=proxy`` talks to a program of the user with the OpenAI API, at
+``proxy_url``. Sanctum starts none.
 """
 
 from __future__ import annotations

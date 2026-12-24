@@ -67,16 +67,14 @@ _WITH_AN_API_KEY: dict[str, Any] = {
 class ClaudeProvider(StrictModel):
     """Claude routing config.
 
-    ``via=proxy`` (default) talks to a local OpenAI-compatible proxy that
-    shells out to the ``claude`` CLI — billing happens against the user's
-    Max subscription, not the API. ``via=direct`` uses the official
-    Anthropic SDK and bills against the API key in Keychain.
+    ``via=direct`` uses the official Anthropic SDK and bills against the API key in Keychain:
+    that is what the setup writes. ``via=proxy`` talks to a program of the user with the OpenAI
+    API. Sanctum has none and starts none. It is the default, so that a key never goes to an
+    ``endpoint`` in settings that do not say what it is.
     """
 
     via: Literal["proxy", "direct"] = "proxy"
-    # claude-max-proxy (Max subscription, OpenAI-compat) listens on :3456 and
-    # advertises the un-suffixed id `claude-opus-4` via /v1/models. The old
-    # anthropic-proxy on :2001 was retired (see instance.yaml services).
+    # What older settings with ``via=proxy`` mean when they name no address and no model.
     endpoint: str = "http://127.0.0.1:3456"
     model: str = "claude-opus-4"
     keychain: KeychainRef = Field(
@@ -98,10 +96,8 @@ class GeminiProvider(StrictModel):
     """Gemini routing config.
 
     ``via=direct`` (default) uses the ``google-genai`` SDK against Google AI
-    Studio and bills the API key in Keychain. ``via=proxy`` talks to a local
-    OpenAI-compatible Gemini subscription bridge (``sanctum-agy-proxy`` on
-    ``proxy_url``, default ``http://127.0.0.1:6543``) with zero per-token API
-    charges.
+    Studio and bills the API key in Keychain. ``via=proxy`` talks to a program
+    of the user with the OpenAI API, at ``proxy_url``.
     """
 
     via: Literal["direct", "proxy"] = "direct"

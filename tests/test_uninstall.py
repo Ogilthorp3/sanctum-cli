@@ -593,11 +593,12 @@ def test_every_job_that_sanctum_writes_has_the_prefix_that_the_uninstall_looks_f
         yoda.YODA_PLIST_LABEL,
     }
     pattern = r"""(?:<key>Label</key>\s*<string>|"Label":\s*")([^<"{]+)"""
+    in_files: set[str] = set()
     for path in PACKAGE.rglob("*"):
         if path.suffix in {".py", ".plist", ".tmpl"}:
-            labels.update(re.findall(pattern, path.read_text(encoding="utf-8")))
-    assert "haus.sanctum.agy-proxy" in labels  # the search in the files works
-    assert {label for label in labels if not label.startswith("haus.sanctum.")} == set()
+            in_files.update(re.findall(pattern, path.read_text(encoding="utf-8")))
+    assert "haus.sanctum.memory-vault" in in_files  # the search in the files works
+    assert {x for x in labels | in_files if not x.startswith("haus.sanctum.")} == set()
 
 
 def test_the_hub_of_a_house_is_not_uninstalled(mac: Mac) -> None:

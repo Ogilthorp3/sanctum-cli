@@ -1,16 +1,15 @@
 """ClaudeProvider — two flavours, one interface.
 
-``via=proxy`` (default) talks to a local OpenAI-compatible proxy that
-shells out to the ``claude`` CLI; billing flows through the user's Max
-subscription with zero per-token API charges.
+``via=proxy`` (default) talks to a program of the user with the OpenAI API.
+Sanctum has no such program and starts none.
 
 ``via=direct`` uses the official Anthropic SDK against api.anthropic.com
 and bills the API key in Keychain.
 
 The interface (the ``Provider`` ABC) doesn't care which mode is active —
 ``chat()`` yields text chunks, ``health()`` returns a HealthSnapshot,
-``cost()`` returns USD. ``via=proxy`` reports cost as zero because the
-Max subscription is flat-rate.
+``cost()`` returns USD. ``via=proxy`` reports cost as zero, because only
+the owner of that program knows its price.
 """
 
 from __future__ import annotations
@@ -113,12 +112,12 @@ class ClaudeProvider(Provider):
             if block.type == "text":
                 yield block.text
 
-    # Proxy path — OpenAI-compat HTTP, claude-cli-proxy on :2001
+    # Proxy path — OpenAI-compat HTTP, a program of the user
     def _chat_proxy(self, messages: list[Message], opts: ChatOpts) -> Iterator[str]:
         body: dict[str, Any] = {
             "model": self._cfg.model,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "stream": False,  # claude-cli-proxy does not stream — yield once
+            "stream": False,  # not every proxy can stream — yield once
             "max_tokens": opts.max_tokens or self._cfg.max_tokens,
         }
         if opts.temperature is not None:
@@ -142,10 +141,9 @@ class ClaudeProvider(Provider):
         return self._health_direct()
 
     def _health_proxy(self) -> HealthSnapshot:
-        # Prefer a cheap GET /v1/models — claude-max-proxy (:3456) exposes it and
-        # it returns instantly without spending a model inference on every health
-        # check. Fall back to a one-token chat for proxies that lack it (e.g. the
-        # retired anthropic-proxy :2001, which had no /v1/models).
+        # Prefer a cheap GET /v1/models: it returns instantly without spending a
+        # model inference on every health check. Fall back to a one-token chat for
+        # proxies that lack it.
         try:
             t0 = time.perf_counter_ns()
             r = self._http.get("/v1/models", timeout=HEALTH_TIMEOUT_S)
@@ -227,7 +225,7 @@ class ClaudeProvider(Provider):
 
     def cost(self, usage: Usage) -> Decimal:
         if self._cfg.via == "proxy":
-            # Max subscription is flat-rate — no marginal cost per token.
+            # Only the owner of that program knows its price.
             return Decimal(0)
         return (
             Decimal(usage.tokens_in) * INPUT_USD_PER_M

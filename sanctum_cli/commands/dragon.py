@@ -582,7 +582,7 @@ def local_model(model: str = brain.MODEL) -> tuple[MlxLocalProvider, str] | None
     from sanctum_cli.providers.mlx_local import MlxLocalProvider
 
     if haus_cmd.proxyd_health() and (haus_cmd.sanctum_root() / "certs" / "ca.crt").is_file():
-        who = "on this Mac" if haus_cmd.answers_on_this_mac(model) else "your subscription"
+        who = "on this Mac" if haus_cmd.answers_on_this_mac(model) else "maybe outside this Mac"
         return MlxLocalProvider(LocalConfig(model=model)), f"{who} ({model})"
     if _dragon_health() is not None:
         url = f"http://127.0.0.1:{DEFAULT_DRAGON_PORT}"

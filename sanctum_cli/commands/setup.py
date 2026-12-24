@@ -322,11 +322,7 @@ def gather_state() -> dict[str, Any]:
     steps["ai"] = {
         "status": "unknown",
         "detail": onboard.no_local_brain(),
-        "keys": [
-            kind
-            for kind, cloud in onboard.CLOUDS.items()
-            if keychain.exists(service=cloud.keychain[0], account=cloud.keychain[1])
-        ],
+        "empty": {kind: onboard.what_empty_means(kind) for kind in onboard.CLOUDS},
     }
 
     # Topology is a real (seconds-long) scan — always on-demand via /probe/network.
@@ -684,7 +680,7 @@ def _act_provider(kind: str, key: str) -> dict[str, Any]:
     if kind not in onboard.CLOUDS:
         return {"ok": False, "detail": "unknown provider"}
     key = key.strip()
-    if not key and not onboard.key_on_this_mac(kind):
+    if not key and not onboard.what_empty_means(kind):
         keychain.must_be_open()  # nobody can look into a locked one: a key can be there
         return {"ok": False, "detail": "enter an API key, or skip this step"}
     try:
