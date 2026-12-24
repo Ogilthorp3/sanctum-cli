@@ -86,6 +86,7 @@ def keychain_list(
 
 def keychain_test() -> None:
     """Read every managed entry to confirm Keychain is unlocked + entries exist."""
+    keychain.must_be_open()
     cfg = config.load()
     failures: list[str] = []
     for e in _registry(cfg):

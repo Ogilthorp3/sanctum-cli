@@ -118,6 +118,20 @@ def test_later_or_a_file_without_the_key_is_not_a_copy(
     assert "The backup key is not in this file" in capsys.readouterr().out
 
 
+def test_a_locked_keychain_does_not_end_the_setup(
+    user: User, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def locked(*_a: object) -> None:
+        raise kb.LocalError("Keychain is locked")
+
+    monkeypatch.setattr(kb, "_read_keychain", locked)
+    user.files, user.passphrases = [str(tmp_path / "copy.enc")], [PASSPHRASE] * 2
+    user.yes_or_no = [False]
+    assert kb.offer_a_copy(yes=False) is False
+    assert "Keychain is locked" in capsys.readouterr().out
+    assert list(tmp_path.glob("*.enc")) == []
+
+
 def test_keys_backup_of_an_empty_keychain_is_an_error(
     user: User, keychain: dict[str, str], tmp_path: Path
 ) -> None:

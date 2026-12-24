@@ -25,7 +25,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -41,9 +40,10 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.text import Text
 
-from sanctum_cli import brain, config, proxyd
+from sanctum_cli import brain, config, keychain, proxyd
 from sanctum_cli.commands import banner, council_tools
 from sanctum_cli.endocrine import bloodstream, receptor
+from sanctum_cli.errors import LocalError
 from sanctum_cli.haus import haus_required
 from sanctum_cli.providers.base import lines_of
 
@@ -462,14 +462,8 @@ def _found_proxy_key() -> str:
     key = os.environ.get(PROXYD_KEY_ENV, "").strip()
     if key:
         return key
-    with contextlib.suppress(subprocess.SubprocessError, OSError):
-        out = subprocess.run(
-            ["security", "find-generic-password", "-s", _KEYCHAIN_SERVICE, "-w"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
+    with contextlib.suppress(LocalError, OSError):
+        out = keychain.ask(["security", "find-generic-password", "-s", _KEYCHAIN_SERVICE, "-w"])
         if out.returncode == 0 and out.stdout.strip():
             return out.stdout.strip()
     with contextlib.suppress(OSError, UnicodeDecodeError):

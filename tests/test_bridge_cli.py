@@ -5,11 +5,13 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import httpx
+import pytest
 import respx
 from typer.testing import CliRunner
 
 from sanctum_cli.bridge_client import BridgeCreds
 from sanctum_cli.cli import app
+from sanctum_cli.commands import bridge
 
 runner = CliRunner()
 
@@ -838,3 +840,14 @@ def test_bridge_upload_metadata_kv_parsing(tmp_path):
     body = captured["body"]
     assert b'"company":"Example"' in body
     assert b'"stage":"IC"' in body
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_the_doctor_looks_for_each_entry_of_any_account(
+    there: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        bridge.keychain, "exists", lambda account, _service: there and account is None
+    )
+    states = [check.status for check in bridge._check_keychain()]
+    assert states == (["OK"] * 8 if there else ["FAIL"] * 4 + ["SKIP"] * 4)

@@ -38,6 +38,8 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils
 
 from sanctum_cli import browser_lane
 from sanctum_cli.errors import LocalError, NetworkError, ProviderError, UserError
+from sanctum_cli.keychain import ask as ask_keychain
+from sanctum_cli.keychain import must_be_open as keychain_must_be_open
 
 ASC_API_BASE = "https://api.appstoreconnect.apple.com/v1"
 DEFAULT_FORCE_FLOW_URL = "http://127.0.0.1:4077"
@@ -1273,11 +1275,8 @@ def default_login_keychain() -> Path:
 def import_and_verify_signing_cert(
     key_path: Path,
     cer_path: Path,
-    *,
-    keychain: Path | None = None,
 ) -> str:
-    """Import 0600 private key + .cer into login keychain and verify non-interactive codesign."""
-    kc = keychain or default_login_keychain()
+    """Import 0600 private key + .cer into the default keychain and verify non-interactive codesign."""
     sha1 = _cert_sha1_from_file(cer_path)
 
     trusted_tools = [
@@ -1288,17 +1287,17 @@ def import_and_verify_signing_cert(
     if XCODE_CODESIGN_ALLOCATE.is_file():
         trusted_tools.append(str(XCODE_CODESIGN_ALLOCATE))
 
-    import_key_cmd = ["/usr/bin/security", "import", str(key_path), "-k", str(kc)]
+    import_key_cmd = ["/usr/bin/security", "import", str(key_path)]
     for tool in trusted_tools:
         import_key_cmd.extend(["-T", tool])
 
-    k_proc = _run(import_key_cmd, timeout=20)
+    k_proc = ask_keychain(import_key_cmd)
     if k_proc.returncode != 0:
         raise LocalError(
             f"Keychain private-key import failed: {(k_proc.stderr or k_proc.stdout).strip()[:240]}"
         )
 
-    c_proc = _run(["/usr/bin/security", "import", str(cer_path), "-k", str(kc)], timeout=20)
+    c_proc = ask_keychain(["/usr/bin/security", "import", str(cer_path)])
     if c_proc.returncode != 0 and "already exists" not in (c_proc.stderr + c_proc.stdout).lower():
         raise LocalError(
             f"Keychain certificate import failed: {(c_proc.stderr or c_proc.stdout).strip()[:240]}"
@@ -1342,10 +1341,7 @@ def retire_local_keychain_cert(sha1: str, *, keychain: Path | None = None) -> bo
     clean_sha1 = sha1.strip().upper()
     if not re.fullmatch(r"[0-9A-F]{40}", clean_sha1):
         raise UserError(f"Expected 40-char hex SHA-1 fingerprint, got {sha1!r}")
-    proc = _run(
-        ["/usr/bin/security", "delete-certificate", "-Z", clean_sha1, str(kc)],
-        timeout=15,
-    )
+    proc = ask_keychain(["/usr/bin/security", "delete-certificate", "-Z", clean_sha1, str(kc)])
     return proc.returncode == 0
 
 
@@ -1690,6 +1686,7 @@ def renew_apple_signing_certificates(
     if not before["apple_development_fresh"]:
         if on_progress:
             on_progress("Renewing Apple Development certificate...")
+        keychain_must_be_open()  # the only private key of the new certificate goes there
         key_p, csr_p = generate_signing_csr(
             work_dir, email=resolved_email, common_name=common_name, label="dev"
         )
@@ -1731,6 +1728,7 @@ def renew_apple_signing_certificates(
     if not before["developer_id_fresh"]:
         if on_progress:
             on_progress("Renewing Developer ID Application certificate...")
+        keychain_must_be_open()
         key_p, csr_p = generate_signing_csr(
             work_dir, email=resolved_email, common_name=common_name, label="devid"
         )

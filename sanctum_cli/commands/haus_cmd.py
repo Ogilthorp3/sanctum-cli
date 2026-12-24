@@ -53,6 +53,7 @@ from sanctum_cli import (
     brain,
     config,
     hive_pulse,
+    keychain,
     model_pins,
     preflight,
     release_feed,
@@ -61,6 +62,7 @@ from sanctum_cli import (
 )
 from sanctum_cli.commands import agent
 from sanctum_cli.commands import dragon as dragon_cmd
+from sanctum_cli.errors import LocalError
 from sanctum_cli.mesh.metrics import detect_chip, detect_ram_gb
 from sanctum_cli.upkeep import mint_local_pki
 
@@ -834,28 +836,17 @@ def ensure_local_tokens(secrets_dir: Path, *, sync_keychain: bool = False) -> No
             _write_secret_file(p, (secrets.token_hex(32) + "\n").encode("utf-8"), mode=0o600)
     if sync_keychain and platform.system() == "Darwin" and shutil.which("security"):
         key_path = secrets_dir / "proxyd-api-key"
-        probe = subprocess.run(
-            ["security", "find-generic-password", "-s", "sanctum-proxy-client", "-w"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if probe.returncode != 0 and key_path.is_file():
-            token = key_path.read_text(encoding="utf-8").strip()
-            if token:
-                hex_val = token.encode("utf-8").hex()
-                cmd_line = (
-                    f'add-generic-password -a "sanctum" -s "sanctum-proxy-client" '
-                    f"-X {hex_val} -U\n"
-                )
-                subprocess.run(
-                    ["security", "-i"],
-                    input=cmd_line,
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=False,
-                )
+        with contextlib.suppress(LocalError):  # the Keychain only gets a copy of the file
+            probe = keychain.ask(["security", "find-generic-password", "-s", "sanctum-proxy-client", "-w"])
+            if probe.returncode != 0 and key_path.is_file():
+                token = key_path.read_text(encoding="utf-8").strip()
+                if token:
+                    hex_val = token.encode("utf-8").hex()
+                    cmd_line = (
+                        f'add-generic-password -a "sanctum" -s "sanctum-proxy-client" '
+                        f"-X {hex_val} -U\n"
+                    )
+                    keychain.ask(["security", "-i"], input=cmd_line)
 
 
 SANCTUM_FONT_CASKS: tuple[str, ...] = (

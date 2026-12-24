@@ -581,6 +581,8 @@ def onboard_command(
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation prompts.")] = False,
 ) -> None:
     """One-shot first-run: a narrated arc — Welcome → Your Data → You → Your AI → Your Network."""
+    if not yes:
+        keychain.must_be_open()  # said now, and not after the user has typed keys and passwords
     # ensure() (not load()) so a brand-new Mac with no ~/.sanctum/instance.yaml
     # gets a minimal one scaffolded here instead of hard-failing on first run.
     cfg = config.ensure()

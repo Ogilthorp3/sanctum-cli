@@ -1229,13 +1229,13 @@ class TestProxyKeyFallback:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv(cc.PROXYD_KEY_ENV, raising=False)
-        # keychain miss: stub subprocess.run to a non-zero return
+        # keychain miss: stub keychain.ask to a non-zero return
 
         class _Miss:
             returncode = 1
             stdout = ""
 
-        monkeypatch.setattr(cc.subprocess, "run", lambda *a, **k: _Miss())
+        monkeypatch.setattr(cc.keychain, "ask", lambda *a, **k: _Miss())
         assert cc.proxy_key_provisioned() is False
 
     def test_the_file_of_the_install_has_the_key_when_the_keychain_is_locked(
@@ -1244,12 +1244,24 @@ class TestProxyKeyFallback:
         """macOS keeps the Keychain locked over ssh. So an install there leaves the key in a file."""
         monkeypatch.delenv(cc.PROXYD_KEY_ENV, raising=False)
         locked = subprocess.CompletedProcess(["security"], 36, stdout="", stderr="")
-        monkeypatch.setattr(cc.subprocess, "run", lambda *_a, **_k: locked)
+        monkeypatch.setattr(cc.keychain, "ask", lambda *_a, **_k: locked)
         secrets = haus_cmd.sanctum_root() / "secrets"
         haus_cmd.ensure_local_tokens(secrets, sync_keychain=True)
 
         assert cc.proxy_key_provisioned() is True
         assert cc._proxy_key() == (secrets / "proxyd-api-key").read_text(encoding="utf-8").strip()
+
+    def test_the_file_has_the_key_when_nobody_answers_macos(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def no_answer(*_a: object, **_k: object) -> None:
+            raise cc.LocalError("security CLI timed out")
+
+        monkeypatch.delenv(cc.PROXYD_KEY_ENV, raising=False)
+        monkeypatch.setattr(haus_cmd.platform, "system", lambda: "Darwin")
+        monkeypatch.setattr(cc.keychain, "ask", no_answer)
+        haus_cmd.ensure_local_tokens(haus_cmd.sanctum_root() / "secrets", sync_keychain=True)
+        assert cc.proxy_key_provisioned() is True
 
     def test_proxy_key_warns_once_on_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """CLI-7: when the key is unresolved the resolver returns the non-secret
@@ -1260,7 +1272,7 @@ class TestProxyKeyFallback:
             returncode = 1
             stdout = ""
 
-        monkeypatch.setattr(cc.subprocess, "run", lambda *a, **k: _Miss())
+        monkeypatch.setattr(cc.keychain, "ask", lambda *a, **k: _Miss())
         monkeypatch.setattr(cc, "_proxy_key_fallback_warned", False)
         prints: list[str] = []
         monkeypatch.setattr(cc.console, "print", lambda *a, **k: prints.append(str(a)))

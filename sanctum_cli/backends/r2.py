@@ -358,6 +358,7 @@ def _persist(
 
 def _ask_for_the_token(*, auto_open: bool, account_id: str = "") -> _R2Creds:
     """The user makes a token at Cloudflare and pastes it here."""
+    keychain.must_be_open()
     console.print(
         f"\n[bold]Step 1.[/] Open the R2 API Tokens page and click "
         f"[cyan]Create API Token[/]. Choose the permission [bold]{TOKEN_PERMISSION}[/]: "

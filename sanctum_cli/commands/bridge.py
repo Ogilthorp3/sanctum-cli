@@ -446,15 +446,16 @@ class Check:
 def _check_keychain() -> list[Check]:
     out: list[Check] = []
     for svc in _KEYCHAIN_LOCAL:
+        present = keychain.exists(None, svc)
         out.append(
             Check(
                 name=f"keychain: {svc}",
-                status="OK" if keychain.exists("dummy", svc) or _kc_any(svc) else "FAIL",
-                detail="present" if _kc_any(svc) else "missing — re-run bridge bootstrap",
+                status="OK" if present else "FAIL",
+                detail="present" if present else "missing — re-run bridge bootstrap",
             )
         )
     for svc in _KEYCHAIN_GATEWAY:
-        present = _kc_any(svc)
+        present = keychain.exists(None, svc)
         out.append(
             Check(
                 name=f"keychain: {svc}",
@@ -463,22 +464,6 @@ def _check_keychain() -> list[Check]:
             )
         )
     return out
-
-
-def _kc_any(service: str) -> bool:
-    """``keychain.exists`` accepts an account; we don't always know it. Fall
-    back to a service-only lookup via the security CLI."""
-    import subprocess
-    try:
-        r = subprocess.run(
-            ["/usr/bin/security", "find-generic-password", "-s", service, "-w"],
-            capture_output=True,
-            timeout=3,
-            check=False,
-        )
-        return r.returncode == 0
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return False
 
 
 def _check_health(c: BridgeClient) -> list[Check]:

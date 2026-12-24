@@ -584,7 +584,8 @@ def probe_backup_recent() -> ProbeResult:
         return ProbeResult(
             False, f"last backup {worst.age_human} ago. Make one: sanctum backup run --recipe family"
         )
-    return ProbeResult(False, f"no backup found: {worst.detail or worst.status.lower()}")
+    found = "the backup could not be checked" if worst.status == "UNKNOWN" else "no backup found"
+    return ProbeResult(False, f"{found}: {worst.detail or worst.status.lower()}")
 
 
 # The router's TLS keys for a backend (sanctum-docs: architecture/dynamic-model-routing).

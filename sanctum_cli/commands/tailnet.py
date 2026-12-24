@@ -507,6 +507,8 @@ def tailnet_apply(
         )
     token, source = _resolve_token()
     if token is None:
+        if source == "none":
+            keychain.must_be_open()
         _fail(LocalError("no working Tailscale API credential", fix="run: sanctum tailnet creds"))
 
     # Validate (non-mutating server-side; safe in dry-run).
@@ -580,6 +582,7 @@ def tailnet_creds() -> None:
     what ``apply``/``doctor`` read) + best-effort 1P + a providers.yaml row so the
     daily drift-sync owns cross-tier propagation. Nothing is stored if a scope is
     missing (your keychain is left untouched)."""
+    keychain.must_be_open()
     console.print("\n[bold]🔑 Tailscale OAuth — one-time setup (then never rotate)[/]\n")
     console.print("Opening the OAuth clients page. There:")
     console.print("  • click [bold]Generate OAuth client…[/]")

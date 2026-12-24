@@ -44,7 +44,7 @@ from rich.console import Console
 
 from sanctum_cli import config, keychain
 from sanctum_cli.commands.setup_page import render_page
-from sanctum_cli.errors import ConfigError
+from sanctum_cli.errors import ConfigError, SanctumError
 
 console = Console()
 
@@ -322,7 +322,11 @@ def gather_state() -> dict[str, Any]:
     steps["ai"] = {
         "status": "unknown",
         "detail": onboard.no_local_brain(),
-        "keys": [kind for kind in onboard.CLOUDS if onboard.key_on_this_mac(kind)],
+        "keys": [
+            kind
+            for kind, cloud in onboard.CLOUDS.items()
+            if keychain.exists(service=cloud.keychain[0], account=cloud.keychain[1])
+        ],
     }
 
     # Topology is a real (seconds-long) scan — always on-demand via /probe/network.
@@ -681,6 +685,7 @@ def _act_provider(kind: str, key: str) -> dict[str, Any]:
         return {"ok": False, "detail": "unknown provider"}
     key = key.strip()
     if not key and not onboard.key_on_this_mac(kind):
+        keychain.must_be_open()  # nobody can look into a locked one: a key can be there
         return {"ok": False, "detail": "enter an API key, or skip this step"}
     try:
         found = onboard.connect(kind, key)
@@ -1168,13 +1173,12 @@ def _make_handler(session: _Session) -> type[BaseHTTPRequestHandler]:
                         HTTPStatus.BAD_REQUEST,
                     )
                     return
-                self._write_json(
-                    do_action(
-                        str(data.get("step", "")),
-                        str(data.get("action", "")),
-                        payload,
-                    )
-                )
+                step, action = str(data.get("step", "")), str(data.get("action", ""))
+                try:
+                    result = do_action(step, action, payload)
+                except SanctumError as exc:  # such as a locked Keychain
+                    result = {"ok": False, "detail": exc.words}
+                self._write_json(result)
                 return
             self._write_json({"ok": True})
             session.shutdown.set()

@@ -22,6 +22,7 @@ from rich.table import Table
 
 from sanctum_cli import brain, config, service_user, upkeep
 from sanctum_cli.errors import LocalError
+from sanctum_cli.keychain import KeychainLockedError
 from sanctum_cli.providers import Provider, make_provider
 from sanctum_cli.providers.base import HealthSnapshot
 from sanctum_cli.restic import removable_volume_tcc_receipt, restic_env_for_repo
@@ -304,13 +305,10 @@ def _repos(cfg: config.Config) -> list[RepoRow]:
         try:
             env = restic_env_for_repo(repo_cfg, cache=cache)
         except LocalError as exc:
-            rows.append(
-                RepoRow(
-                    repo=repo_cfg.repo,
-                    status="UNKNOWN",
-                    detail=f"keychain unavailable: {exc.message[:80]}",
-                )
-            )
+            detail = f"keychain unavailable: {exc.message[:80]}"
+            if isinstance(exc, KeychainLockedError):
+                detail = exc.words
+            rows.append(RepoRow(repo=repo_cfg.repo, status="UNKNOWN", detail=detail))
             continue
         rows.append(_restic_check(repo_cfg.repo, env["RESTIC_PASSWORD"], env=env))
     return rows

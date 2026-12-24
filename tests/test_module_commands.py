@@ -434,6 +434,7 @@ def test_real_keychain_mint_delegates_to_keychain_write_and_wraps_error(
     assert seen and seen[0][0] == [keychain.SECURITY_BIN, "-i"]
     assert "-w" not in seen[0][0]
     assert "-X " in seen[0][1]
+    assert " -U" not in seen[0][1]  # never over a secret that is there
 
     def fail_write(**_kwargs: object) -> None:
         from sanctum_cli.errors import LocalError

@@ -432,7 +432,7 @@ Every failure mode is enumerated, has a deterministic recovery path, and is exer
 | Wizard interrupted mid-OAuth | Wizard state on disk | Resume from last completed step on next launch. Idempotent. |
 | Disk full during backup | `restic backup` errors with ENOSPC | Surface clearly. Suggest `sanctum cloud forget` (prune) or external offload. **Never** auto-prune as a side effect. |
 | Both providers rate-limited | Both return 429 in 30s window | Queue request locally with timeout; user can `sanctum chat --queue` to opt in. |
-| Keychain locked | `security` exits 36 | Prompt for unlock via `osascript -e 'tell app "Keychain Access" to unlock'`. |
+| Keychain locked | macOS tells the state, and opens no window for that | Stop before anything is written, and name `security unlock-keychain`. |
 
 **Closed-loop guarantee**: every operation publishes a `result` event. The absence of a `result` event for a started operation is itself an alarm condition picked up by `sanctum doctor`.
 
