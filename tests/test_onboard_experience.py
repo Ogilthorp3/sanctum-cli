@@ -400,7 +400,7 @@ def test_interactive_ai_chapter_rejected_key_persists_nothing_and_recap_says_ski
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
     monkeypatch.setattr(
         "sanctum_cli.commands.onboard._provider_health",
-        lambda kind, cfg: ux_health_bad(),
+        lambda *_: ux_health_bad(),
     )
     monkeypatch.setattr(
         "sanctum_cli.commands.onboard.store_device_secret", lambda **k: None
@@ -435,7 +435,7 @@ def test_interactive_ai_chapter_verified_key_persists_and_recap_says_connected(
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(inst))
     monkeypatch.setattr(
         "sanctum_cli.commands.onboard._provider_health",
-        lambda kind, cfg: ux_health_ok(),
+        lambda *_: ux_health_ok(),
     )
     monkeypatch.setattr(
         "sanctum_cli.commands.onboard.store_device_secret", lambda **k: None

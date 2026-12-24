@@ -490,7 +490,12 @@ def test_nobody_gets_the_way_to_a_brain_that_this_mac_can_never_have(
 ) -> None:
     monkeypatch.setattr(onboard, "_brain_needs", lambda: needs)
     said = _in_the_terminal(monkeypatch, "sk-ant-good", "")
-    assert ("`sanctum chat --provider mlx_local` asks this Mac." in said) is (needs == "")
+    way = "After `sanctum haus install`, `sanctum chat --provider mlx_local` asks this Mac."
+    assert (way in said) is (needs == "")
+    assert ("mlx_local" in said) is (needs == "")
+    monkeypatch.setattr(onboard, "no_local_brain", lambda: "")  # it is installed
+    way = "\n`sanctum chat --provider mlx_local` asks this Mac."
+    assert (way in onboard.where_chat_goes("claude")) is (needs == "")
     assert companies.kept
 
 

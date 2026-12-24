@@ -5,8 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from sanctum_cli import config
+from sanctum_cli.cli import app
 from sanctum_cli.errors import ConfigError
 
 
@@ -397,3 +399,28 @@ def test_claude_with_your_own_key_has_other_defaults_than_the_local_proxy() -> N
     )
     chosen = config.ClaudeProvider.model_validate({"via": "direct", "model": "claude-haiku-5-5"})
     assert chosen.model == "claude-haiku-5-5"
+
+
+@pytest.mark.parametrize("text", ["cli: {}\n", "instance: {}\n", "instance:\n  slug: home\n"])
+def test_a_file_without_a_name_names_the_command_that_repairs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """Every command stopped with "Field required", and nothing said what to do."""
+    target = tmp_path / "instance.yaml"
+    target.write_text(text, encoding="utf-8")
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(target))
+    with pytest.raises(ConfigError) as exc:
+        config.load()
+    assert "Field required" in exc.value.message
+    assert exc.value.fix == "`sanctum init --name NAME` writes the part that is missing"
+    done = CliRunner().invoke(app, ["init", "--name", "Home"])
+    assert done.exit_code == 0, done.output
+    assert config.load().instance.name == "Home"
+
+
+def test_another_fault_in_the_file_gets_no_wrong_advice(tmp_path: Path) -> None:
+    target = tmp_path / "instance.yaml"
+    target.write_text("instance: {name: Home, slug: home}\ncli: {default_provider: x}\n")
+    with pytest.raises(ConfigError) as exc:
+        config.load(target)
+    assert exc.value.fix is None

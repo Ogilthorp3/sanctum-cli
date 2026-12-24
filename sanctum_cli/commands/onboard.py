@@ -1502,7 +1502,8 @@ def where_chat_goes(answers: str, *new: str) -> str:
         f"`sanctum chat --provider {name}` asks {name.title()}." for name in new if name != answers
     ]
     if not _brain_needs():
-        lines.append("`sanctum chat --provider mlx_local` asks this Mac.")
+        first = "After `sanctum haus install`, " if no_local_brain() else ""
+        lines.append(f"{first}`sanctum chat --provider mlx_local` asks this Mac.")
     return "\n".join(lines)
 
 
@@ -2960,13 +2961,11 @@ def _run_haus_scan(*, yes: bool) -> bool:
         if not service or not account:
             console.print(f"  [yellow]skipped {dev.kind}[/] — no Keychain reference")
             continue
-        password = Prompt.ask(f"  {dev.kind} admin password", password=True).strip()
-        store_device_secret(service=service, account=account, secret=password)
         provider = _provider_for(dev.kind, dev.ip)
         probe_net = _NetContext(gateway_ip=dev.ip, runner=system.real_runner)
-        if not _probe_device(provider, net=probe_net, account=account, service=service, secret=password):
-            _revoke_device_secret(service=service, account=account)
-            console.print(f"  [red]✗[/] {dev.kind} not paired — the admin password was rejected")
+        if not _takes_the_password(
+            provider, net=probe_net, service=service, account=account, label=dev.kind
+        ):
             continue
         set_device_reference(
             kind=dev.kind,
@@ -3035,30 +3034,9 @@ def _run_network_gear(*, yes: bool) -> bool:
             )
             continue
 
-        password = Prompt.ask(f"  {label} admin password", password=True).strip()
-
-        # Order matters for a faithful auth-probe. The REAL providers'
-        # ``connect()`` re-read the admin password FROM THE KEYCHAIN under the
-        # resolved (service, account) — they deliberately ignore ``creds.secret``
-        # (base.Creds docstring; sagemcom/orbi.connect). So the probe can only
-        # authenticate with the just-typed password if that password is ALREADY in
-        # the Keychain. We therefore write it FIRST, then probe. This is NOT a
-        # device mutation (the guardrail's "no mutation" is about device state):
-        # connect() opens an authenticated session and changes nothing on the box.
-        # If the probe then FAILS (wrong password / unreachable box), we REVOKE the
-        # Keychain entry we just wrote and persist NO devices block — so a failed
-        # pairing leaves nothing usable behind (a false "paired" is worse than an
-        # honest "not paired", mirroring _run_firewalla_pairing's fail-closed
-        # stance). The keychain write is guarded; the trifecta mirror is
-        # best-effort and never blocks.
-        store_device_secret(service=service, account=account, secret=password)
-        if not _probe_device(provider, net=net, account=account, service=service, secret=password):
-            # Roll back the keychain write so a rejected probe persists nothing.
-            _revoke_device_secret(service=service, account=account)
-            console.print(
-                f"  [red]✗[/] {kind} not paired — the admin password was rejected or the "
-                f"box was unreachable. Nothing written; re-run `sanctum onboard` to retry."
-            )
+        if not _takes_the_password(
+            provider, net=net, service=service, account=account, label=label
+        ):
             continue
 
         # Genuine success → persist the devices.<kind> reference block. The secret
@@ -3085,6 +3063,47 @@ def _run_network_gear(*, yes: bool) -> bool:
         console.print(f"  [green]✓[/] {label} paired — {brand_pin} ({kind})")
         paired_any = True
     return paired_any
+
+
+def _takes_the_password(
+    provider: DeviceProvider, *, net: NetContext, service: str, account: str, label: str
+) -> bool:
+    """Ask for the admin password of a device, and keep it only when the device takes it.
+
+    The providers read the password from the Keychain, so a new one goes in there before the try.
+    When the try fails, the password from before comes back: a typo, Enter, or a router that is
+    off must not cost the user a password that works. Nothing changes on the device.
+    """
+    try:
+        before = keychain.read(account=account, service=service)
+    except KeychainEntryMissingError:
+        before = ""
+    enter = "enter keeps the one on this Mac" if before else "enter to skip"
+    typed = Prompt.ask(
+        f"  {label} admin password ({enter})", password=True, default="", show_default=False
+    ).strip()
+    if not typed and not before:
+        console.print(f"  [dim]no password, so {label} is skipped[/]")
+        return False
+    password = typed or before
+    works = False
+    try:
+        if password != before:
+            store_device_secret(service=service, account=account, secret=password)
+        works = _probe_device(provider, net=net, account=account, service=service, secret=password)
+    finally:  # also when the user stops it with Control-C
+        if not works and password != before:
+            if before:
+                store_device_secret(service=service, account=account, secret=before)
+            else:
+                _revoke_device_secret(service=service, account=account)
+    if not works:
+        stays = "The password on this Mac stays as it is" if before else "Nothing was stored"
+        console.print(
+            f"  [red]✗[/] {label} not paired — it did not take the password, or it did not answer. "
+            f"{stays}. `sanctum onboard` asks again."
+        )
+    return works
 
 
 def _probe_device(

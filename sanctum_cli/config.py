@@ -573,7 +573,10 @@ def load(path: Path | None = None) -> Config:
         return Config.model_validate(relevant)
     except ValidationError as exc:
         msg = _format_validation_error(exc, target)
-        raise ConfigError(msg) from exc
+        block = raw.get("instance", {})
+        no_name = isinstance(block, dict) and "name" not in block
+        fix = "`sanctum init --name NAME` writes the part that is missing" if no_name else None
+        raise ConfigError(msg, fix=fix) from exc
 
 
 def _format_validation_error(exc: ValidationError, target: Path) -> str:
