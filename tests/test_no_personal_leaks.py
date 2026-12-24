@@ -15,7 +15,7 @@ _SKIP_SUFFIXES = frozenset({
 })
 _SCAN_ROOTS = (
     "sanctum_cli", "deploy", "tests", "tools", "docs",
-    "README.md", "pyproject.toml", "CHANGELOG.md", "SPEC.md", "SECURITY.md", ".github",
+    "README.md", "pyproject.toml", "CHANGELOG.md", "docs", "SECURITY.md", ".github",
 )
 
 # Patterns are assembled via concatenation so this file never triggers itself.

@@ -788,7 +788,8 @@ the commands that need the author's full Sanctum haus.
 - self-test coder-cathedral probe repointed `:1338` → `:3301` (the retired
   coder-14b stale endpoint).
 
-[Unreleased]: https://github.com/ogilthorp3/sanctum-cli/compare/v1.0.0...HEAD
-[1.0.0]: https://github.com/ogilthorp3/sanctum-cli/releases/tag/v1.0.0
-[0.10.1]: https://github.com/ogilthorp3/sanctum-cli/compare/v0.10.0...v0.10.1
-[0.10.0]: https://github.com/ogilthorp3/sanctum-cli/releases/tag/v0.10.0
+[Unreleased]: https://github.com/sanctum-haus/sanctum-cli/compare/v1.0.24...HEAD
+[1.0.24]: https://github.com/sanctum-haus/sanctum-cli/releases/tag/v1.0.24
+[1.0.0]: https://github.com/sanctum-haus/sanctum-cli/releases/tag/v1.0.0
+[0.10.1]: https://github.com/sanctum-haus/sanctum-cli/compare/v0.10.0...v0.10.1
+[0.10.0]: https://github.com/sanctum-haus/sanctum-cli/releases/tag/v0.10.0

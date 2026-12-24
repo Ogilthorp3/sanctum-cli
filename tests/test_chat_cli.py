@@ -181,7 +181,7 @@ def test_a_text_with_another_encoding_gets_the_step_that_helps(
 def test_a_file_and_a_question_go_together(
     full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: list[str]
 ) -> None:
-    """The program refused the 2 together, and SPEC.md promises them."""
+    """The program refused the 2 together, and docs/commands.md promises them."""
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
     note = tmp_path / "note.txt"
     note.write_text("Milk, eggs, bread.\n", encoding="utf-8")

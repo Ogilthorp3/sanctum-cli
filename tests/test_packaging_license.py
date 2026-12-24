@@ -25,15 +25,15 @@ def test_pyproject_and_license_canonical_fsl_apache() -> None:
     assert "FSL-1.1-MIT" not in license_text
 
 
-def test_readme_matches_version_and_license() -> None:
-    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    version = pyproject["project"]["version"]
+def test_readme_matches_license_and_release() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert f"v{version}" in readme
+    # The badge shows the version. A number in the text would be old after the next release.
+    assert re.search(r"\bv?1\.\d+\.\d+\b", readme.replace("Version 2.0", "")) is None
+    assert "img.shields.io/github/v/release/sanctum-haus/sanctum-cli" in readme
     assert "FSL-1.1-Apache-2.0" in readme
     assert "Apache License, Version 2.0" in readme
     assert "FSL-1.1-MIT" not in readme
-    assert "Sigstore release signing" in readme
+    assert "gh attestation verify" in readme
     release_wf = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "sigstore/cosign-installer@" in release_wf
     assert "actions/attest-build-provenance@" in release_wf
