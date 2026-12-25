@@ -34,6 +34,13 @@ if TYPE_CHECKING:
 
 runner = CliRunner()
 HOME_ENTRY = {"instance": {"name": "Home", "slug": "home"}}
+# What the proxy says about a brain that has not begun: first nobody listens, then it warms up.
+BRAIN_AT = "https://127.0.0.1:1337/v1/chat/completions"
+NOBODY_LISTENS = f"OpenAI connection error: error sending request for url ({BRAIN_AT})"
+STILL_LOADS = (
+    f'503 {BRAIN_AT}: {{"error":{{"message":"model weights are still warming; retry shortly",'
+    '"type":"model_warming"}}'
+)
 
 
 class Proxy:
@@ -45,6 +52,16 @@ class Proxy:
         self.takes = 10**6  # characters of 1 question. The real one counts tokens.
         self.refusal: dict[str, Any] | None = None  # the body of an answer that is an error
         self.asked: list[dict[str, Any]] = []
+
+    def refuses(self, why: str, seat: str = "council-mlx") -> None:
+        """The 503 of the real proxy, word for word, when ``seat`` gave no answer."""
+        said = f"requested={seat} · [{seat}✗{why[:40]}] · last={why} · double-esc or shrink context"
+        message = f"[sanctum-proxy] ALL SEATS FAILED {said}\n"
+        self.status = 503
+        self.refusal = {"type": "error", "error": {"type": "api_error", "message": message}}
+
+    def answers(self) -> None:
+        self.status, self.refusal = 200, None
 
 
 @pytest.fixture
@@ -280,9 +297,9 @@ def test_the_other_chats_wait_for_a_brain_that_loads(
     proxy: Proxy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def model_is_there(**_: object) -> None:
-        proxy.status = 200
+        proxy.answers()
 
-    proxy.status = 503
+    proxy.refuses(STILL_LOADS)
     monkeypatch.setattr(haus_cmd, "proxyd_health", lambda **_: True)
     monkeypatch.setattr(brain, "_is_on", lambda: True)
     monkeypatch.setattr(brain, "wait_for_answer", model_is_there)
@@ -410,7 +427,7 @@ def test_a_brain_that_loads_for_a_long_time(proxy: Proxy, monkeypatch: pytest.Mo
     def still_loading(**_: object) -> None:
         raise brain.BrainError("the proxy answered with HTTP 503: loading")
 
-    proxy.status = 503
+    proxy.refuses(STILL_LOADS)
     monkeypatch.setattr(brain, "_is_on", lambda: True)
     monkeypatch.setattr(brain, "wait_for_answer", still_loading)
     res = runner.invoke(app, ["chat", "hello"])
@@ -681,9 +698,9 @@ def test_a_question_waits_for_a_brain_that_is_starting(
 
     def model_is_there(*, timeout_s: float) -> None:
         waited.append(timeout_s)
-        proxy.status = 200
+        proxy.answers()
 
-    proxy.status = 503
+    proxy.refuses(NOBODY_LISTENS)
     monkeypatch.setattr(brain, "_is_on", lambda: is_on)
     monkeypatch.setattr(brain, "wait_for_answer", model_is_there)
     res = runner.invoke(app, command, input="hello\n")
@@ -691,6 +708,71 @@ def test_a_question_waits_for_a_brain_that_is_starting(
     assert (res.exit_code == 0) is is_on
     assert len(waited) == is_on
     assert ("sanctum haus start" in res.output) is not is_on
+
+
+@pytest.mark.usefixtures("installed")
+@pytest.mark.parametrize(
+    ("why", "times"),
+    [
+        (NOBODY_LISTENS, 2),
+        (STILL_LOADS, 2),
+        ("upstream timeout (TTFB budget)", 1),
+        ("rate limited (429)", 1),
+        ("OpenAI connection error: error sending request for url (https://api.example.com/v1)", 1),
+    ],
+)
+def test_only_a_question_that_nobody_has_begun_goes_out_again(
+    proxy: Proxy, monkeypatch: pytest.MonkeyPatch, why: str, times: int
+) -> None:
+    """The proxy says 503 for every silence. After a timeout a model has maybe worked, and the same
+    question went out again at once. It cost the time 2 times, and with a company the money too."""
+    waited: list[float] = []
+    proxy.refuses(why)
+    monkeypatch.setattr(brain, "_is_on", lambda: True)
+    monkeypatch.setattr(brain, "wait_for_answer", lambda *, timeout_s: waited.append(timeout_s))
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    assert "HTTP 503" in res.output
+    assert (len(proxy.asked), len(waited)) == (times, times - 1)
+
+
+def test_a_seat_that_goes_somewhere_else_gets_a_question_1_time(
+    proxy: Proxy, seats: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait asks the brain of this Mac. That one was ready, so a seat with a company behind it
+    got the same question again, less than 1 second after its timeout."""
+    _move(seats, "council-finance")
+    proxy.refuses("upstream timeout (TTFB budget)", seat="council-finance")
+    monkeypatch.setattr(brain, "_is_on", lambda: True)
+    monkeypatch.setattr(brain, "wait_for_answer", lambda **_: pytest.fail("it is another model"))
+    works, said, _ = ui_cmd.dispatch_local_chat(model="council-finance", prompt="hello")
+    assert not works
+    assert "HTTP 503: upstream timeout" in said
+    assert [question["body"]["model"] for question in proxy.asked] == ["council-finance"]
+
+
+@pytest.mark.parametrize("fault", [httpx.ConnectError, httpx.ReadError, httpx.ReadTimeout])
+def test_a_question_that_was_on_its_way_does_not_go_out_again(
+    monkeypatch: pytest.MonkeyPatch, fault: type[httpx.TransportError]
+) -> None:
+    """After a start of the Mac the proxy itself does not listen yet, so it never got the question.
+    When the line breaks later, nobody knows what became of it."""
+    asked: list[str] = []
+
+    def ask_once() -> Iterator[str]:
+        asked.append("hello")
+        if len(asked) == 1:
+            raise fault("no line")
+        yield "Hello from this Mac."
+
+    monkeypatch.setattr(brain, "_is_on", lambda: True)
+    monkeypatch.setattr(brain, "wait_for_answer", lambda **_: None)
+    if fault is httpx.ConnectError:
+        assert list(brain.patiently(ask_once)) == ["Hello from this Mac."]
+    else:
+        with pytest.raises(fault):
+            list(brain.patiently(ask_once))
+    assert len(asked) == (2 if fault is httpx.ConnectError else 1)
 
 
 @pytest.mark.usefixtures("installed")

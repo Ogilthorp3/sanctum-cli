@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A question that gets no answer does not go out a second time.** Before, the chats sent it again at
+  once when the local proxy said "HTTP 503", also after a timeout. So a model could work on it 2 times.
+  Now they ask again only when the model was still loading, and they wait for it first.
+
 ## [1.0.25] - 2026-12-24
 
 ### Fixed
