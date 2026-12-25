@@ -105,7 +105,7 @@ macOS can give a Mac a new Wi-Fi address from time to time. That is good for a l
 
 | Command | What it does |
 |---|---|
-| `sanctum browser open / upload / status / audit / clean` | A browser of its own for an agent, with a list of allowed sites |
+| `sanctum browser open / upload / status / audit / clean` | A browser of its own for an agent, with a list of allowed sites. Name your own lists in `~/.sanctum/browser/my-lanes.yaml` |
 | `sanctum apple doctor / devices / profiles / asc / apns / certs / screen-time` | For makers of apps: signing, test devices, push messages, certificates |
 | `sanctum linkedin export` | Your LinkedIn contacts as an Excel file |
 | `sanctum pact templates / create / list / verify / fire / pause / revoke / kill / arm` | An agreement with yourself, for example a slower network at night. You can always stop it |

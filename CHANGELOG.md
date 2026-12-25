@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **You can name your own lanes for `sanctum browser`.** Write a name and its sites into
+  `~/.sanctum/browser/my-lanes.yaml`, for example `my-bank: [forms.example.com]`. Then
+  `sanctum browser open my-bank https://forms.example.com` needs no `--allow-domain`. The built-in
+  lanes are `apple-dev`, `cloudflare`, `github` and `google`. Any other lane belongs in your file.
+
 ### Fixed
 
 - **After an error of the local proxy, a chat does not send your question a second time.** Before, it
@@ -319,7 +326,7 @@ Updates and services:
 - **Lean 4 Gated Ulysses Pacts (`sanctum pact`)**:
   - Ships Lean 4 gated Ulysses Pacts CLI and reversible adapters, including direct Firewalla Bridge MAC Slow Lane with self-MAC guard and Home Assistant `endpoints.json` discovery.
 - **Portal Browser & Door 2 Hands Hardening (`sanctum browser`, `sanctum hands`)**:
-  - Adds persistent headless mode, `rbc-forms` lane, and portal form actions in `sanctum browser`.
+  - Adds persistent headless mode, a lane for web forms, and portal form actions in `sanctum browser`.
   - Enforces the Lean 4 `VOICE.md` Turing Gate on WhatsApp, Mail, and Messages `set_value`, adds `--chat` lock plus `whatsapp-off` / `whatsapp-on` kill switch, and prefers the isolated `~/.sanctum/run/hands` socket with legacy fallback.
 
 ### Fixed
