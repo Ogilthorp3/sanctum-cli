@@ -178,6 +178,17 @@ def is_starting(exc: Exception) -> bool:
     return isinstance(exc, httpx.ConnectError) and "CERTIFICATE" not in str(exc) and _is_on()
 
 
+# The proxy says 503 for every silence, also after a timeout. Only these words of it prove that no
+# model has begun: nobody listens at the address of a brain on this Mac, or it still loads its model.
+# A brain that takes a question opens its answer before it works, so a later crash is no 503.
+_NOT_BEGUN = ("error sending request for url (https://127.0.0.1:", "model_warming")
+
+
+def _nobody_has_begun(exc: httpx.HTTPError) -> bool:
+    """No model has worked on the question, so it may go out again."""
+    return isinstance(exc, httpx.ConnectError) or any(words in reason(exc) for words in _NOT_BEGUN)
+
+
 @contextlib.contextmanager
 def _say_that_it_takes_a_while(line: str) -> Iterator[None]:
     """After some seconds without a word. A program that reads the output gets no such line."""
@@ -207,14 +218,15 @@ def patiently(ask_once: Callable[[], Iterator[str]]) -> Iterator[str]:
     """The answer that ``ask_once`` brings, word by word.
 
     After a start of the Mac the model needs a while to load, and until then nothing answers. So
-    the first refusal is not the end: it waits for the brain, and asks 1 more time.
+    that refusal is not the end: it waits for the brain, and asks 1 more time. Every other refusal
+    is the end: a model has maybe worked on the question, and a second one costs time or money.
     """
     with _say_that_it_takes_a_while(LOADING):
         words = ask_once()
         try:
             first = next(words, None)
         except httpx.HTTPError as exc:
-            if not is_starting(exc):
+            if not (_nobody_has_begun(exc) and is_starting(exc)):
                 raise
             wait_for_answer(timeout_s=LOAD_TIMEOUT_S)
             words = ask_once()

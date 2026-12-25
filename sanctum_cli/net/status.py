@@ -12,6 +12,7 @@ failure degrades that row to UNKNOWN, never crashes the pane).
 Verdict doctrine:
 
 * **GREEN** — nothing is down and nothing needs attention.
+* **UNKNOWN** — no row could be read, so nobody knows.
 * **ATTENTION** — a non-urgent issue that works now but is at-risk (a drifted
   posture that would strand on a foreign LAN, a rotating MAC that is reachable for
   now). The node is fine *right now*.
@@ -19,6 +20,9 @@ Verdict doctrine:
   loaded, the never-strand spine is down, the identity is quarantined, or the
   Firewalla guardian heartbeat is stale. These are the "your safety net has a hole"
   states, so they dominate the roll-up.
+
+NOT SET UP never moves the verdict: nobody gave this Mac a spine or a heal daemon, and a
+normal install does not need them. A layer that somebody set up and that is down stays DOWN.
 
 UNKNOWN rows (a probe that failed or could not verify) are *fail-open* for the
 overall verdict — an unread subsystem is never treated as proof of an outage — so
@@ -45,6 +49,7 @@ class RowStatus(Enum):
     ATTENTION = "attention"
     DOWN = "down"
     UNKNOWN = "unknown"
+    NOT_SET_UP = "not set up"
 
 
 @dataclass(frozen=True)
@@ -52,10 +57,12 @@ class SpineInfo:
     """The never-strand spine: is the tailnet and/or TB5 bridge up? Both ``None``
     is never used — the CLI reads these from ifconfig (``heal._spine_from_ifconfig``),
     which always yields two booleans; feed ``None`` (the whole object) to mark the
-    spine probe as failed → UNKNOWN row."""
+    spine probe as failed → UNKNOWN row. ``set_up`` is False when nobody ever gave this
+    Mac either leg."""
 
     on_tailnet: bool
     tb5_up: bool
+    set_up: bool = True
 
 
 @dataclass(frozen=True)
@@ -70,12 +77,13 @@ class DaemonInfo:
     within the freshness window (``None`` when unknown). A daemon that launchctl
     reports "loaded" but whose heartbeat is hours old is WEDGED — not guarding — so
     the pure row gates on freshness the way the guardian row does, rather than
-    trusting ``loaded`` alone."""
+    trusting ``loaded`` alone. ``set_up`` is False when nobody ever installed it."""
 
     loaded: bool
     last_result: str | None
     age_seconds: int | None = None
     fresh: bool | None = None
+    set_up: bool = True
 
 
 @dataclass(frozen=True)
@@ -126,9 +134,16 @@ def _posture_row(posture: PostureDiagnosis | None) -> StatusRow:
     if posture is None:
         return StatusRow("Posture", RowStatus.UNKNOWN, "probe unavailable")
     verdict = posture.verdict
+    p = posture.posture
+    # No router, and no address or one that macOS made up. No other row notices an offline Mac.
+    if p.iface and not p.gateway and (not p.ip or p.ip.startswith("169.254.")):
+        return StatusRow(
+            "Posture",
+            RowStatus.ATTENTION,
+            "no router found, so this Mac is probably offline. Check the Wi-Fi or the cable",
+        )
     if verdict in _POSTURE_UNVERIFIED:
         return StatusRow("Posture", RowStatus.UNKNOWN, f"{verdict} — {posture.detail}")
-    p = posture.posture
     reach = (
         "reachable"
         if p.gateway_reachable
@@ -145,6 +160,12 @@ def _posture_row(posture: PostureDiagnosis | None) -> StatusRow:
 def _spine_row(spine: SpineInfo | None) -> StatusRow:
     if spine is None:
         return StatusRow("Spine", RowStatus.UNKNOWN, "probe unavailable")
+    if not spine.set_up:
+        return StatusRow(
+            "Spine",
+            RowStatus.NOT_SET_UP,
+            "a second way into this Mac, such as Tailscale. A normal install does not need it",
+        )
     detail = (
         f"{'tailnet ✓' if spine.on_tailnet else 'tailnet ✗'} · "
         f"{'TB5 ✓' if spine.tb5_up else 'TB5 ✗'}"
@@ -157,6 +178,12 @@ def _spine_row(spine: SpineInfo | None) -> StatusRow:
 def _daemon_row(daemon: DaemonInfo | None) -> StatusRow:
     if daemon is None:
         return StatusRow("Heal daemon", RowStatus.UNKNOWN, "probe unavailable")
+    if not daemon.set_up:
+        return StatusRow(
+            "Heal daemon",
+            RowStatus.NOT_SET_UP,
+            "repairs the network of this Mac by itself. A normal install does not need it",
+        )
     last = f"last: {daemon.last_result}" if daemon.last_result else "no heartbeat yet"
     # 1. Not loaded at all → the continuous-protection layer is DOWN.
     if not daemon.loaded:
@@ -269,7 +296,8 @@ def build_status_report(
     * **DEGRADED** if any *continuous-protection* row is ``DOWN`` (spine down, heal
       daemon not loaded, identity quarantined, guardian heartbeat stale),
     * else **ATTENTION** if any row is ``ATTENTION`` (at-risk but working now),
-    * else **GREEN**.
+    * else **GREEN** if any row is ``OK``,
+    * else **UNKNOWN**: nothing was read, so nothing is healthy.
 
     UNKNOWN rows never move the needle for the overall verdict — an unread subsystem
     is not proof of an outage, so a single flaky probe can't false-alarm the pane.
@@ -287,6 +315,8 @@ def build_status_report(
         overall = "DEGRADED"
     elif RowStatus.ATTENTION in statuses:
         overall = "ATTENTION"
-    else:
+    elif RowStatus.OK in statuses:
         overall = "GREEN"
+    else:  # no row could look, for example in a cron job, whose PATH lacks the network programs
+        overall = "UNKNOWN"
     return StatusReport(rows=rows, overall=overall)

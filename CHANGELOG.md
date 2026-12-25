@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **You can name your own lanes for `sanctum browser`.** Write a name and its sites into
+  `~/.sanctum/browser/my-lanes.yaml`, for example `my-bank: [forms.example.com]`. Then
+  `sanctum browser open my-bank https://forms.example.com` needs no `--allow-domain`. The built-in
+  lanes are `apple-dev`, `cloudflare`, `github` and `google`. Any other lane belongs in your file.
+
+### Fixed
+
+- **After an error of the local proxy, a chat does not send your question a second time.** Before, it
+  went out again at once when the proxy said "HTTP 503", also after a timeout. So a model could work on
+  it 2 times. Now a chat asks again only when the model was still loading, and it waits for it first.
+- **`sanctum net status` does not count parts that nobody set up.** Before, 2 of them made a healthy new
+  Mac "degraded": a second way into the Mac, such as Tailscale, and the job that repairs the network.
+  Now both say "not set up". A part that you set up and that is down still says "down". A Mac without a
+  network says "attention".
+- **The setup offers the network job only when it can help.** The job never touches the network of a Mac
+  without a second way in, such as Tailscale. So the setup no longer asks for your password for it there.
+- **`sanctum chat` in a loop names the way out also when the list begins with an empty line.** After
+  `cat list.txt | while read ...`, the first question takes the whole list along. The way out is
+  `sanctum chat "..." < /dev/null`. Before, nothing said so when the first line was empty.
+
 ## [1.0.25] - 2026-12-24
 
 ### Fixed
@@ -304,7 +326,7 @@ Updates and services:
 - **Lean 4 Gated Ulysses Pacts (`sanctum pact`)**:
   - Ships Lean 4 gated Ulysses Pacts CLI and reversible adapters, including direct Firewalla Bridge MAC Slow Lane with self-MAC guard and Home Assistant `endpoints.json` discovery.
 - **Portal Browser & Door 2 Hands Hardening (`sanctum browser`, `sanctum hands`)**:
-  - Adds persistent headless mode, `rbc-forms` lane, and portal form actions in `sanctum browser`.
+  - Adds persistent headless mode, a lane for web forms, and portal form actions in `sanctum browser`.
   - Enforces the Lean 4 `VOICE.md` Turing Gate on WhatsApp, Mail, and Messages `set_value`, adds `--chat` lock plus `whatsapp-off` / `whatsapp-on` kill switch, and prefers the isolated `~/.sanctum/run/hands` socket with legacy fallback.
 
 ### Fixed

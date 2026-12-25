@@ -62,20 +62,28 @@ def doctor_cmd(
     console.print(table)
 
 
-@browser_app.command("lanes", help="List built-in Portal Browser lanes and allowed domains.")
+@browser_app.command("lanes", help="List the lanes and their allowed domains: the built-in ones and yours.")
 def lanes_cmd(
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
+    try:
+        own = browser_lane.own_lanes()
+    except SanctumError as exc:
+        _fail(exc)
+        return
+    every = {**browser_lane.LANE_POLICIES, **own}
     if json_output:
-        typer.echo(json.dumps({k: list(v) for k, v in browser_lane.LANE_POLICIES.items()}, indent=2))
+        typer.echo(json.dumps({k: list(v) for k, v in every.items()}, indent=2))
         return
     table = Table(title="Sanctum Portal Browser Lanes")
     table.add_column("#", justify="right")
     table.add_column("Lane")
     table.add_column("Allowed Domains")
-    for idx, (lane, domains) in enumerate(sorted(browser_lane.LANE_POLICIES.items()), start=1):
+    for idx, (lane, domains) in enumerate(sorted(every.items()), start=1):
         table.add_row(str(idx), lane, ", ".join(domains))
     console.print(table)
+    if not own:
+        console.print(f"Name your own lanes in {browser_lane.own_lanes_file()}", soft_wrap=True)
 
 
 @browser_app.command("open", help="Open an allowlisted HTTPS URL inside an isolated lane.")

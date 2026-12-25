@@ -342,7 +342,7 @@ def test_hands_arm_passes_exact_chat_and_whatsapp_flag_toggle(
             "arm",
             "net.whatsapp.WhatsApp",
             "--chat",
-            "ShapesXR Board",
+            "Book Club",
             "--ttl",
             "90",
             "--socket",
@@ -354,7 +354,7 @@ def test_hands_arm_passes_exact_chat_and_whatsapp_flag_toggle(
     )
     assert res.exit_code == 0, res.output
     arm_calls = [req for m, p, req in srv.requests if m == "POST" and p == "/hands/arm"]
-    assert arm_calls[-1]["chat"] == "ShapesXR Board"
+    assert arm_calls[-1]["chat"] == "Book Club"
     assert arm_calls[-1]["bundle_id"] == "net.whatsapp.WhatsApp"
 
     flag = tmp_path / "hands-disable-whatsapp"
@@ -418,7 +418,7 @@ def test_hands_act_enforces_lean4_turing_gate_on_whatsapp_and_mail(
     sock, tok, srv = fake_hands
     hands_client.hands_arm(
         "net.whatsapp.WhatsApp",
-        chat="ShapesXR Board",
+        chat="Book Club",
         socket_path=sock,
         token_path=tok,
     )
@@ -437,7 +437,7 @@ def test_hands_act_enforces_lean4_turing_gate_on_whatsapp_and_mail(
     res = hands_client.hands_act(
         "e1",
         "set_value",
-        value="Hey Inga, makes sense to me, let's hold numbers until after lunch.",
+        value="Hey Sam, works for me, let's pick the next book after lunch.",
         socket_path=sock,
         token_path=tok,
     )

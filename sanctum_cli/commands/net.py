@@ -851,12 +851,27 @@ def _status_probe_posture() -> heal.PostureDiagnosis:
     return heal.diagnose_posture(posture, overlap=heal.overlap_for(posture))
 
 
+# The network settings that macOS saves. Everybody may read them, and the address of a
+# Thunderbolt link stands there also while its cable is out.
+_NETWORK_SETTINGS = Path("/Library/Preferences/SystemConfiguration/preferences.plist")
+
+
+def _spine_was_set_up() -> bool:
+    """Did somebody give this Mac a second way in: Tailscale, or a Thunderbolt link?"""
+    from sanctum_cli.commands.crypto_cmd import _resolve_tailscale
+
+    if _resolve_tailscale():  # it needs no PATH: over ssh, that one lacks the folder of Homebrew
+        return True
+    return heal._TB5_PREFIX in _NETWORK_SETTINGS.read_text(encoding="utf-8", errors="replace")
+
+
 def _status_probe_spine() -> net_status.SpineInfo:
     """Read the never-strand spine (tailnet / TB5) from ifconfig (reuses heal)."""
     from sanctum_cli.net.link import _real_run
 
     on_tailnet, tb5_up = heal._spine_from_ifconfig(_real_run(["ifconfig"]))
-    return net_status.SpineInfo(on_tailnet=on_tailnet, tb5_up=tb5_up)
+    set_up = on_tailnet or tb5_up or _spine_was_set_up()
+    return net_status.SpineInfo(on_tailnet=on_tailnet, tb5_up=tb5_up, set_up=set_up)
 
 
 def _parse_daemon_heartbeat(
@@ -906,7 +921,12 @@ def _status_probe_daemon() -> net_status.DaemonInfo:
     except OSError:
         text = ""
     last, age, fresh = _parse_daemon_heartbeat(text)
-    return net_status.DaemonInfo(loaded=loaded, last_result=last, age_seconds=age, fresh=fresh)
+    # 1 file of it on this Mac is enough to say that somebody set it up.
+    files = (heal.heal_plist_path(), heal.heal_wrapper_path(), heal._HEAL_HEARTBEAT_FILE)
+    set_up = loaded or any(file.exists() for file in files)
+    return net_status.DaemonInfo(
+        loaded=loaded, last_result=last, age_seconds=age, fresh=fresh, set_up=set_up
+    )
 
 
 def _status_probe_identity() -> IdentityDiagnosis:
@@ -989,6 +1009,7 @@ _STATUS_ROW_STYLE = {
     net_status.RowStatus.ATTENTION: ("yellow", "!"),
     net_status.RowStatus.DOWN: ("red", "✗"),
     net_status.RowStatus.UNKNOWN: ("dim", "?"),
+    net_status.RowStatus.NOT_SET_UP: ("dim", "·"),
 }
 
 _OVERALL_STYLE = {"GREEN": "green", "ATTENTION": "yellow", "DEGRADED": "red"}
@@ -1009,7 +1030,7 @@ def _render_status(report: net_status.StatusReport) -> None:
         table.add_row(
             f"[{style}]{glyph}[/]",
             f"[bold]{escape(row.label)}[/]",
-            f"[{style}]{escape(row.status.name)}[/]",
+            f"[{style}]{escape(row.status.value.upper())}[/]",
             f"[dim]{escape(row.detail)}[/]",
         )
     overall_style = _OVERALL_STYLE.get(report.overall, "dim")

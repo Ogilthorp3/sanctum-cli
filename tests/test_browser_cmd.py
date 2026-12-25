@@ -314,20 +314,22 @@ def test_headless_mode_persists_across_follow_up_actions(
         [
             "browser",
             "open",
-            "rbc-forms",
-            "https://rbc.formhero.cloud/#/pcb-di/test",
+            "my-forms",
+            "https://forms.example.com/#/new",
             "--headless",
+            "--allow-domain",
+            "example.com",
         ],
     )
     assert res_open.exit_code == 0, res_open.output
     assert "AGENT_BROWSER_HEADED" not in seen_envs[-1]
 
-    res_snap = runner.invoke(app, ["browser", "snapshot", "rbc-forms"])
+    res_snap = runner.invoke(app, ["browser", "snapshot", "my-forms"])
     assert res_snap.exit_code == 0, res_snap.output
     assert "AGENT_BROWSER_HEADED" not in seen_envs[-1]
 
 
-def test_rbc_forms_lane_and_new_form_actions_redact_and_quarantine(
+def test_own_lane_and_form_actions_redact_and_quarantine(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "browser"
@@ -335,9 +337,11 @@ def test_rbc_forms_lane_and_new_form_actions_redact_and_quarantine(
     monkeypatch.setattr(browser_lane, "default_browser_root", lambda: root)
     monkeypatch.setattr(browser_lane, "default_browser_audit_log", lambda: audit_path)
 
-    allowed = browser_lane.resolve_allowed_domains("rbc-forms")
-    assert browser_lane.host_matches_allowlist("rbc.formhero.cloud", allowed) is True
-    assert browser_lane.host_matches_allowlist("apps.e-signlive.ca", allowed) is True
+    root.mkdir()
+    (root / "my-lanes.yaml").write_text("my-forms: [Forms.example.com, sign.example.net]\n", encoding="utf-8")
+    allowed = browser_lane.resolve_allowed_domains("my-forms")
+    assert allowed == ["forms.example.com", "sign.example.net"]
+    assert browser_lane.host_matches_allowlist("app.sign.example.net", allowed) is True
     assert browser_lane.host_matches_allowlist("evil.example.org", allowed) is False
 
     seen_argvs: list[list[str]] = []
@@ -347,50 +351,108 @@ def test_rbc_forms_lane_and_new_form_actions_redact_and_quarantine(
         seen_argvs.append(argv)
         if argv[0] in ("screenshot", "pdf"):
             Path(argv[-1]).write_bytes(b"DATA")
-        return subprocess.CompletedProcess(args=argv, returncode=0, stdout="https://rbc.formhero.cloud/", stderr="")
+        return subprocess.CompletedProcess(args=argv, returncode=0, stdout="https://forms.example.com/", stderr="")
 
     monkeypatch.setattr(browser_lane, "_run_agent_browser", fake_ab)
 
     # type redacts value in audit log
-    res_type = runner.invoke(app, ["browser", "type", "rbc-forms", "@e5", "--stdin"], input="999-888-777\n")
+    res_type = runner.invoke(app, ["browser", "type", "my-forms", "@e5", "--stdin"], input="999-888-777\n")
     assert res_type.exit_code == 0, res_type.output
     assert seen_argvs[-1] == ["type", "@e5", "999-888-777"]
     assert "999-888-777" not in audit_path.read_text(encoding="utf-8")
 
     # press, wait, get
-    assert runner.invoke(app, ["browser", "press", "rbc-forms", "Enter"]).exit_code == 0
+    assert runner.invoke(app, ["browser", "press", "my-forms", "Enter"]).exit_code == 0
     assert seen_argvs[-1] == ["press", "Enter"]
-    assert runner.invoke(app, ["browser", "wait", "rbc-forms", "--text", "Thank You"]).exit_code == 0
+    assert runner.invoke(app, ["browser", "wait", "my-forms", "--text", "Thank You"]).exit_code == 0
     assert seen_argvs[-1] == ["wait", "--text", "Thank You"]
-    assert runner.invoke(app, ["browser", "get", "rbc-forms", "url"]).exit_code == 0
+    assert runner.invoke(app, ["browser", "get", "my-forms", "url"]).exit_code == 0
     assert seen_argvs[-1] == ["get", "url"]
-    assert runner.invoke(app, ["browser", "get", "rbc-forms", "cookies"]).exit_code != 0
+    assert runner.invoke(app, ["browser", "get", "my-forms", "cookies"]).exit_code != 0
 
     # screenshot & pdf quarantine enforcement
-    res_ss = runner.invoke(app, ["browser", "screenshot", "rbc-forms", "confirm.png", "--full"])
+    res_ss = runner.invoke(app, ["browser", "screenshot", "my-forms", "confirm.png", "--full"])
     assert res_ss.exit_code == 0, res_ss.output
-    ss_file = root / "downloads" / "rbc-forms" / "confirm.png"
+    ss_file = root / "downloads" / "my-forms" / "confirm.png"
     assert ss_file.is_file() and stat.S_IMODE(ss_file.stat().st_mode) == 0o600
 
-    res_pdf = runner.invoke(app, ["browser", "pdf", "rbc-forms", "confirm.pdf"])
+    res_pdf = runner.invoke(app, ["browser", "pdf", "my-forms", "confirm.pdf"])
     assert res_pdf.exit_code == 0, res_pdf.output
-    pdf_file = root / "downloads" / "rbc-forms" / "confirm.pdf"
+    pdf_file = root / "downloads" / "my-forms" / "confirm.pdf"
     assert pdf_file.is_file() and stat.S_IMODE(pdf_file.stat().st_mode) == 0o600
 
     with pytest.raises(UserError, match="Unsupported artifact extension"):
-        browser_lane.screenshot_in_lane("rbc-forms", "bad.sh", root=root, audit_log=audit_path)
+        browser_lane.screenshot_in_lane("my-forms", "bad.sh", root=root, audit_log=audit_path)
     with pytest.raises(UserError, match="Unsafe download filename"):
-        browser_lane.pdf_in_lane("rbc-forms", "../escape.pdf", root=root, audit_log=audit_path)
+        browser_lane.pdf_in_lane("my-forms", "../escape.pdf", root=root, audit_log=audit_path)
 
     # pick & scrollintoview
-    res_pick = runner.invoke(app, ["browser", "pick", "rbc-forms", "@e9", "HVC - IC Sales Team"])
+    res_pick = runner.invoke(app, ["browser", "pick", "my-forms", "@e9", "Option B"])
     assert res_pick.exit_code == 0, res_pick.output
     assert seen_argvs[-4] == ["scrollintoview", "@e9"]
     assert seen_argvs[-3] == ["click", "@e9"]
     assert seen_argvs[-1][0] == "eval"
-    assert "HVC - IC Sales Team" in seen_argvs[-1][1]
-    assert "HVC - IC Sales Team" not in audit_path.read_text(encoding="utf-8")
+    assert "Option B" in seen_argvs[-1][1]
+    assert "Option B" not in audit_path.read_text(encoding="utf-8")
 
-    res_scroll = runner.invoke(app, ["browser", "scrollintoview", "rbc-forms", "@e20"])
+    res_scroll = runner.invoke(app, ["browser", "scrollintoview", "my-forms", "@e20"])
     assert res_scroll.exit_code == 0, res_scroll.output
     assert seen_argvs[-1] == ["scrollintoview", "@e20"]
+
+
+def test_the_built_in_lanes_are_sites_that_every_user_may_need() -> None:
+    """A lane for the bank or the school of one person belongs in the file of that person."""
+    assert sorted(browser_lane.LANE_POLICIES) == ["apple-dev", "cloudflare", "github", "google"]
+
+
+def test_own_lanes_need_no_file_and_the_error_names_it(tmp_path: Path) -> None:
+    assert browser_lane.own_lanes(root=tmp_path) == {}
+    with pytest.raises(UserError, match="at least one explicit --allow-domain") as err:
+        browser_lane.resolve_allowed_domains("my-forms", root=tmp_path)
+    assert str(tmp_path / "my-lanes.yaml") in str(err.value.fix)
+
+
+@pytest.mark.parametrize("bad", ["'*.example.com'", "localhost", "box.ts.net", "https://example.com/x"])
+def test_own_lanes_get_the_same_check_as_allow_domain(tmp_path: Path, bad: str) -> None:
+    (tmp_path / "my-lanes.yaml").write_text(f"my-forms: [example.com, {bad}]\n", encoding="utf-8")
+    with pytest.raises(UserError, match=r"not allowed|refused"):
+        browser_lane.resolve_allowed_domains("my-forms", root=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("text", "words"),
+    [
+        ("my-forms: [example.com\n", "cannot be read"),
+        ("- example.com\n", "holds no lanes"),
+        ("my-forms:\n", "not written right"),
+        ("my-forms: []\n", "not written right"),
+        ("my-forms: [1, 2]\n", "not written right"),
+        ("My Forms: [example.com]\n", "not written right"),
+        ("yes: [example.com]\n", "not written right"),
+        ("github: [example.com]\n", "built-in browser lane"),
+    ],
+)
+def test_a_wrong_lanes_file_says_what_is_wrong(tmp_path: Path, text: str, words: str) -> None:
+    (tmp_path / "my-lanes.yaml").write_text(text, encoding="utf-8")
+    with pytest.raises(UserError, match=words) as err:
+        browser_lane.own_lanes(root=tmp_path)
+    assert err.value.fix
+
+
+def test_a_wrong_lanes_file_does_not_stop_a_built_in_lane(tmp_path: Path) -> None:
+    (tmp_path / "my-lanes.yaml").write_text("my-forms: [example.com\n", encoding="utf-8")
+    built_in = list(browser_lane.LANE_POLICIES["github"])
+    assert browser_lane.resolve_allowed_domains("github", root=tmp_path) == built_in
+
+
+def test_lanes_command_shows_your_own_lanes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(browser_lane, "default_browser_root", lambda: tmp_path)
+    before = runner.invoke(app, ["browser", "lanes"])
+    assert before.exit_code == 0, before.output
+    assert "my-lanes.yaml" in before.output
+    (tmp_path / "my-lanes.yaml").write_text("my-forms: forms.example.com\n", encoding="utf-8")
+    listed = json.loads(runner.invoke(app, ["browser", "lanes", "--json"]).output)
+    assert listed["my-forms"] == ["forms.example.com"]
+    assert "github" in listed
+    (tmp_path / "my-lanes.yaml").write_text("- wrong\n", encoding="utf-8")
+    assert runner.invoke(app, ["browser", "lanes"]).exit_code != 0

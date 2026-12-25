@@ -254,10 +254,10 @@ def _resolve_prompt(prompt: str | None, file: Path | None) -> str:
     text = ""
     if file is not None:
         text = _text_of(file)
-    elif (prompt is None and not sys.stdin.isatty()) or _text_comes_along():
+    elif (prompt is None and sys.stdin and not sys.stdin.isatty()) or _text_comes_along():
         try:
             text = sys.stdin.read(1)
-            if prompt and text:  # before the rest: that can take long
+            if prompt is not None and text:  # before the rest: that can take long
                 typer.echo(
                     "The text from the pipe goes along with the question. "
                     "In a loop, write `< /dev/null` after the question.",

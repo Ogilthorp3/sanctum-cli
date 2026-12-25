@@ -2060,7 +2060,7 @@ def next_step_of_the_brain(problem: str) -> str:
         )
     if "BrainError" in problem:  # launchd runs it, and a start would begin the load again
         return (
-            "the model may still be loading. Ask again in some minutes. No answer then? "
+            "the model may still be loading or busy. Ask again in some minutes. No answer then? "
             "`sanctum haus start` starts it again"
         )
     if "CERTIFICATE_VERIFY_FAILED" not in problem:

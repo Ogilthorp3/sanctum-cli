@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import yaml
+
 from sanctum_cli.errors import LocalError, UserError
 
 LANE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
@@ -77,6 +79,8 @@ FORBIDDEN_UPLOAD_MARKERS: tuple[bytes, ...] = (
 # already block localhost, *.local, *.internal, RFC1918, CGNAT, and DNS rebinding).
 CHROME_HOST_BLOCK_RULES = "MAP *.ts.net ~NOTFOUND"
 
+#: The lanes that ship with the program: sites that every user may need. A lane for the bank, the
+#: school or the shop of one person belongs in that person's own file (see ``own_lanes``).
 LANE_POLICIES: dict[str, tuple[str, ...]] = {
     "apple-dev": (
         "developer.apple.com",
@@ -102,22 +106,6 @@ LANE_POLICIES: dict[str, tuple[str, ...]] = {
         "console.cloud.google.com",
         "aistudio.google.com",
     ),
-    "rbc-forms": (
-        "rbc.formhero.cloud",
-        "services.formhero.cloud",
-        "cdn-libraries.formhero.cloud",
-        "media.formhero.com",
-        "use.formhero.com",
-        "use.formhero.io",
-        "apps.e-signlive.ca",
-        "e-signlive.ca",
-        "esign.rbc.com",
-        "rbc.com",
-        "rbcroyalbank.com",
-        "rbcdirectinvesting.com",
-        "googleapis.com",
-        "gstatic.com",
-    ),
 }
 
 
@@ -140,6 +128,48 @@ def default_browser_root() -> Path:
     return Path.home() / ".sanctum" / "browser"
 
 
+def own_lanes_file(*, root: Path | None = None) -> Path:
+    return (root or default_browser_root()) / "my-lanes.yaml"
+
+
+def own_lanes(*, root: Path | None = None) -> dict[str, tuple[str, ...]]:
+    """The lanes that the user named in ``~/.sanctum/browser/my-lanes.yaml``, one lane per line.
+
+    The file gives a lane no more than ``--allow-domain`` gives it, and ``resolve_allowed_domains``
+    checks its addresses in the same way.
+    """
+    path = own_lanes_file(root=root)
+    example = "Write one lane per line, for example: my-bank: [forms.example.com, login.example.com]"
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise UserError(f"The file with your browser lanes cannot be read: {path}", fix=example) from exc
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise UserError(f"The file with your browser lanes holds no lanes: {path}", fix=example)
+    lanes: dict[str, tuple[str, ...]] = {}
+    for name, value in raw.items():
+        domains = [value] if isinstance(value, str) else value
+        if name in LANE_POLICIES:
+            raise UserError(
+                f"{name!r} is a built-in browser lane, but it also stands in {path}.",
+                fix="Give your lane another name, or add a site to the built-in one with --allow-domain.",
+            )
+        if (
+            not isinstance(name, str)
+            or not LANE_NAME_RE.match(name)
+            or not isinstance(domains, list)
+            or not domains
+            or not all(isinstance(d, str) and d.strip() for d in domains)
+        ):
+            raise UserError(f"The browser lane {name!r} in {path} is not written right.", fix=example)
+        lanes[name] = tuple(domains)
+    return lanes
+
+
 def default_browser_audit_log() -> Path:
     return Path.home() / ".openclaw" / "logs" / "sanctum-browser-access.jsonl"
 
@@ -154,10 +184,12 @@ def validate_lane_name(lane: str) -> str:
     return clean
 
 
-def resolve_allowed_domains(lane: str, extra_domains: list[str] | None = None) -> list[str]:
+def resolve_allowed_domains(
+    lane: str, extra_domains: list[str] | None = None, *, root: Path | None = None
+) -> list[str]:
     """Return deduplicated strict domain allowlist for a lane; refuse empty or wildcard."""
-    base = list(LANE_POLICIES.get(lane, ()))
-    merged = base + [d.strip().lower().lstrip(".") for d in (extra_domains or []) if d.strip()]
+    base = LANE_POLICIES[lane] if lane in LANE_POLICIES else own_lanes(root=root).get(lane, ())
+    merged = [d.strip().lower().lstrip(".") for d in (*base, *(extra_domains or [])) if d.strip()]
     cleaned: list[str] = []
     for dom in merged:
         if not dom or "*" in dom or "/" in dom or ":" in dom or " " in dom:
@@ -169,7 +201,8 @@ def resolve_allowed_domains(lane: str, extra_domains: list[str] | None = None) -
     if not cleaned:
         raise UserError(
             f"Custom lane {lane!r} requires at least one explicit --allow-domain.",
-            fix="Pass --allow-domain example.com or use a built-in lane (apple-dev, github, cloudflare, google).",
+            fix="Pass --allow-domain example.com, or use a built-in lane (apple-dev, github, cloudflare, "
+            f"google), or name the lane and its sites in {own_lanes_file(root=root)}.",
         )
     return cleaned
 
@@ -426,7 +459,7 @@ def open_lane_url(
 ) -> BrowserActionResult:
     """Open an allowlisted HTTPS URL inside an isolated Sanctum Portal Browser lane."""
     clean_lane = validate_lane_name(lane)
-    allowed = resolve_allowed_domains(clean_lane, extra_domains)
+    allowed = resolve_allowed_domains(clean_lane, extra_domains, root=root)
     try:
         safe_url = validate_url_for_lane(url, allowed, resolve_dns=resolve_dns)
     except UserError as exc:
@@ -504,7 +537,7 @@ def _lane_runtime_context(
 ) -> tuple[str, list[str], Path, bool, dict[str, str]]:
     clean_lane = validate_lane_name(lane)
     meta = _load_lane_meta(clean_lane, root=root)
-    allowed = meta.get("allowed_domains") or resolve_allowed_domains(clean_lane)
+    allowed = meta.get("allowed_domains") or resolve_allowed_domains(clean_lane, root=root)
     ephemeral = bool(meta.get("ephemeral", True))
     headed = bool(meta.get("headed", True))
     idle_seconds = int(meta.get("idle_seconds", DEFAULT_IDLE_TIMEOUT_SECONDS))

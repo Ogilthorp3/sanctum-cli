@@ -412,3 +412,51 @@ def test_daemon_disabled_token_is_attention_kill_switch() -> None:
     daemon_row = next(r for r in rep.rows if r.label == "Heal daemon")
     assert daemon_row.status is RowStatus.ATTENTION
     assert rep.overall == "ATTENTION"
+
+
+# ─── a part that nobody set up is no fault ────────────────────────────
+
+
+def test_a_new_mac_is_green_and_says_what_is_not_set_up() -> None:
+    """DEGRADED told a stranger with a healthy Mac that the install had failed."""
+    inp = _all_green_inputs()
+    inp["spine"] = SpineInfo(on_tailnet=False, tb5_up=False, set_up=False)
+    inp["daemon"] = DaemonInfo(loaded=False, last_result=None, set_up=False)
+    rep = build_status_report(**inp)
+    rows = {row.label: row for row in rep.rows}
+    for label in ("Spine", "Heal daemon"):
+        assert rows[label].status is RowStatus.NOT_SET_UP
+        assert "A normal install does not need it" in rows[label].detail
+    assert rep.overall == "GREEN"
+
+
+def test_not_set_up_never_covers_a_real_fault() -> None:
+    inp = _all_green_inputs()
+    inp["spine"] = SpineInfo(on_tailnet=False, tb5_up=False, set_up=False)
+    inp["daemon"] = DaemonInfo(loaded=False, last_result=None, set_up=True)
+    assert build_status_report(**inp).overall == "DEGRADED"
+    inp["daemon"] = DaemonInfo(loaded=False, last_result=None, set_up=False)
+    inp["identity"] = _quarantined_identity()
+    assert build_status_report(**inp).overall == "DEGRADED"
+
+
+def test_a_mac_without_a_network_is_not_green() -> None:
+    """With both parts not set up, no other row noticed that the Mac was offline."""
+    from dataclasses import replace
+
+    inp = _all_green_inputs()
+    healthy = inp["posture"]
+    inp["spine"] = SpineInfo(on_tailnet=False, tb5_up=False, set_up=False)
+    inp["daemon"] = DaemonInfo(loaded=False, last_result=None, set_up=False)
+    inp["identity"] = inp["topology"] = inp["guardian"] = None
+    for address, router, overall in (
+        ("", "", "ATTENTION"),
+        ("169.254.10.4", "", "ATTENTION"),  # macOS made this address up
+        ("", "192.168.2.1", "GREEN"),  # a cable, and the Wi-Fi is off
+        ("192.168.2.20", "", "GREEN"),  # a VPN takes all traffic
+    ):
+        seen = replace(healthy.posture, ip=address, gateway=router)
+        inp["posture"] = replace(healthy, posture=seen)
+        assert build_status_report(**inp).overall == overall
+    inp["posture"] = None  # a cron job finds no network program, so nobody looked
+    assert build_status_report(**inp).overall == "UNKNOWN"

@@ -151,6 +151,21 @@ def test_healthy_dhcp_installs_daemon_no_flip(monkeypatch: pytest.MonkeyPatch) -
     assert installed == [1]  # the daemon keeps it healthy going forward
 
 
+@pytest.mark.parametrize(
+    ("tailnet", "cable", "offers"), [(False, False, 0), (True, False, 1), (False, True, 1)]
+)
+def test_without_a_second_way_in_no_daemon_is_offered(
+    monkeypatch: pytest.MonkeyPatch, tailnet: bool, cable: bool, offers: int
+) -> None:
+    """The daemon needs root, and without a second way in it never touches the network."""
+    posture = _posture(on_tailnet=tailnet, tb5_up=cable)
+    monkeypatch.setattr(heal, "probe_posture", lambda *a, **k: posture)
+    installed: list[int] = []
+    monkeypatch.setattr(onboard, "_install_net_heal_daemon", lambda: installed.append(1))
+    assert onboard._run_network_resilience(yes=False) is True
+    assert len(installed) == offers
+
+
 def test_static_drift_flips_after_confirm_and_reprobe(monkeypatch: pytest.MonkeyPatch) -> None:
     """STATIC_DRIFT + live spine + confirm → flip; the green check is from a REAL re-probe."""
     postures = iter([_posture(config_method="Manual"), _posture(config_method="DHCP")])
