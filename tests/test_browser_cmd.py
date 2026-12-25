@@ -441,7 +441,8 @@ def test_a_wrong_lanes_file_says_what_is_wrong(tmp_path: Path, text: str, words:
 
 def test_a_wrong_lanes_file_does_not_stop_a_built_in_lane(tmp_path: Path) -> None:
     (tmp_path / "my-lanes.yaml").write_text("my-forms: [example.com\n", encoding="utf-8")
-    assert "github.com" in browser_lane.resolve_allowed_domains("github", root=tmp_path)
+    built_in = list(browser_lane.LANE_POLICIES["github"])
+    assert browser_lane.resolve_allowed_domains("github", root=tmp_path) == built_in
 
 
 def test_lanes_command_shows_your_own_lanes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
