@@ -196,9 +196,12 @@ def _feed(tag: str, **more: str) -> httpx.MockTransport:
         ("26.1", "26.0", False),
         ("14.7.2", "", True),  # no word from the feed: the number next to the built-in suite
         ("14.7.2", "soon", True),
+        ("14.7.2", "14.0", True),  # a mistake in the feed: the suite would not run on this Mac
+        ("15.6", "14.0", False),
+        ("15.1", "15.2", True),
     ],
 )
-def test_the_feed_can_change_the_oldest_macos(
+def test_the_feed_can_only_raise_the_oldest_macos(
     mac: Any, macos: str, min_macos: str, stops: bool
 ) -> None:
     mac(macos=macos)
@@ -209,7 +212,8 @@ def test_the_feed_can_change_the_oldest_macos(
     )
     assert ok is not stops, message
     if stops:
-        assert f"rust-v99.0.0 needs macOS {'28.0' if min_macos == '28.0' else '15'}" in message
+        needs = min_macos if min_macos in ("28.0", "15.2") else "15"
+        assert f"rust-v99.0.0 needs macOS {needs} or newer" in message
         assert "You still have rust-v1.0.0." in message
 
 

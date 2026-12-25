@@ -3,8 +3,7 @@
 ``tests/conftest.py`` fakes HOME per test, points ``SANCTUM_INSTANCE_FILE`` at the fake
 home (and at an absent file for the whole session, so collection-time imports are covered
 too), points the TLS CA variables at a throwaway CA minted for the session, and pins
-``service_user.operator_home()``, which resolves the login user through ``pwd`` rather
-than HOME.
+``service_user.operator_home()``, which finds the person through ``pwd`` under sudo.
 """
 
 from __future__ import annotations
@@ -36,7 +35,8 @@ def test_materializing_the_wave1_plists_stays_in_the_fake_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = tmp_path / "home"
-    # Fail closed: without conftest's pin this is the real home, and nothing may be written.
+    # Fail closed: under sudo and without conftest's pin this is the real home, and nothing may
+    # be written.
     assert su.operator_home() == fake, "operator_home() is not pinned to the fake home"
     monkeypatch.setattr(su, "_package_asset", lambda name: "HOME=@OPERATOR_HOME@\n")
     dest = su.materialize_assets()

@@ -170,8 +170,8 @@ def _backup_state() -> dict[str, Any]:
     secondary = config.instance_value("cli.cloud_backup.secondary.repo")
     default_recipe = config.instance_value("cli.default_recipe") or recipes.DEFAULT_NAME
     return {
-        "repo": str(repo) if repo else None,
-        "secondary": str(secondary) if secondary else None,
+        "repo": config.redact_password(str(repo)) if repo else None,
+        "secondary": config.redact_password(str(secondary)) if secondary else None,
         "recipes": sorted(known),
         "default_recipe": str(default_recipe),
         "keep_daily": int(retention.get("keep_daily", 7)),
@@ -181,6 +181,20 @@ def _backup_state() -> dict[str, Any]:
         # Empty on a Mac whose backups another tool looks after.
         "daily_command": "sanctum backup schedule --on" if haus_cmd.has_daily_upkeep() else "",
     }
+
+
+def _lost_store() -> tuple[str, config.CloudBackupRepo, str] | None:
+    """The backup store in the settings whose keys are not on this Mac, as after an uninstall:
+    its slot, the store, and what it needs in the words of :func:`onboard.lost_keys`."""
+    from sanctum_cli.commands import onboard
+
+    with contextlib.suppress(ConfigError):  # no settings yet, or none that load
+        stores = config.load().cli.cloud_backup
+        for slot in ("primary", "secondary"):
+            store = getattr(stores, slot, None)
+            if store and (needs := onboard.lost_keys(store)):
+                return slot, store, needs
+    return None
 
 
 def _devices_file() -> Path | None:
@@ -281,6 +295,8 @@ def gather_state() -> dict[str, Any]:
     (tailnet health, self-test) are fetched on demand via ``/probe/<id>``."""
     from sanctum_cli.commands import haus_cmd, onboard
     from sanctum_cli.commands import tailnet as tn
+    from sanctum_cli.net import heal
+    from sanctum_cli.restic import new_store_command
 
     tier = _tier()
     name = _instance_name()
@@ -309,7 +325,10 @@ def gather_state() -> dict[str, Any]:
 
     backup = _backup_state()
     restic = _restic_installed()
-    if backup["repo"] and restic:
+    lost = _lost_store()
+    if lost:
+        bstep = {"status": "attention", "detail": "the keys of your store are not on this Mac"}
+    elif backup["repo"] and restic:
         bstep = {"status": "ok", "detail": f"restic → {backup['repo']}"}
     elif backup["repo"]:
         bstep = {"status": "attention", "detail": "destination set, but restic isn't installed"}
@@ -317,7 +336,13 @@ def gather_state() -> dict[str, Any]:
         bstep = {"status": "todo", "detail": "restic is ready — pick a destination"}
     else:
         bstep = {"status": "todo", "detail": "no backups yet — install restic below"}
-    steps["backup"] = {**backup, **bstep, "restic": restic}
+    steps["backup"] = {
+        **backup,
+        **bstep,
+        "restic": restic,
+        "lost": {"slot": lost[0], "needs": lost[2]} if lost else None,
+        "new_store": new_store_command(lost[1].repo) if lost else None,
+    }
 
     steps["ai"] = {
         "status": "unknown",
@@ -400,6 +425,8 @@ def gather_state() -> dict[str, Any]:
         "version": _version(),
         # Only somebody with a policy file of their own can apply one.
         "policy": tn._acl_path().is_file(),
+        # Its job runs as root, and root does not start the program from Homebrew.
+        "net_heal": heal.why_the_job_refuses() is None,
         "steps": steps,
     }
 
@@ -671,33 +698,43 @@ def _act_apply() -> dict[str, Any]:
     return {"ok": proc.returncode == 0, "detail": detail}
 
 
-def _act_provider(kind: str, key: str) -> dict[str, Any]:
-    """Try an API key, and store it with its settings when it works. An empty field means what
-    is on this Mac already. An instance.yaml that does not load stops it first."""
+def _act_providers(typed: dict[str, Any]) -> dict[str, Any]:
+    """Try each API key, and store the ones that work with their settings. ``each`` says how it
+    went for each company. An empty field means what is on this Mac already. An instance.yaml
+    that does not load stops it first."""
     from sanctum_cli.commands import onboard
 
-    kind = kind.strip().lower()
-    if kind not in onboard.CLOUDS:
-        return {"ok": False, "detail": "unknown provider"}
-    key = key.strip()
-    if not key and not onboard.what_empty_means(kind):
+    keys = {kind: str(typed.get(kind, "")).strip() for kind in onboard.CLOUDS}
+    keys = {kind: key for kind, key in keys.items() if key or onboard.what_empty_means(kind)}
+    if not keys:
         keychain.must_be_open()  # nobody can look into a locked one: a key can be there
         return {"ok": False, "detail": "enter an API key, or skip this step"}
     try:
-        found = onboard.connect(kind, key)
+        config.ensure()
     except ConfigError as exc:
         return {"ok": False, "detail": f"nothing stored: {_config_error_detail(exc)}"}
-    if found.problem:
-        return {"ok": False, "detail": f"not connected: {found.problem}. Nothing was changed."}
+    found: dict[str, onboard.Connection] = {}
+    each: dict[str, dict[str, Any]] = {}
+    for kind, key in keys.items():
+        name = onboard.CLOUDS[kind].name
+        try:
+            tried = onboard.connect(kind, key)
+        except SanctumError as exc:  # the Keychain does not take this key. The next one gets its try
+            tried = onboard.Connection(problem=exc.words)
+        if tried.problem:
+            why = f"{tried.problem}. Nothing was stored for {name}."
+            each[kind] = {"ok": False, "detail": why}
+        else:
+            found[kind] = tried
+            each[kind] = {"ok": True, "detail": f"{name} connected."}
+    where = ""
     try:
-        where = onboard.save_connections({kind: found})
+        where = onboard.save_connections(found) if found else ""
     except ConfigError as exc:
-        detail = _config_error_detail(exc)
-        return {
-            "ok": False,
-            "detail": f"the key works and is stored, but routing was not saved: {detail}",
-        }
-    return {"ok": True, "detail": f"{onboard.CLOUDS[kind].name} connected. {where}"}
+        why = _config_error_detail(exc)
+        why = f"the key works and is stored, but routing was not saved: {why}"
+        each |= {kind: {"ok": False, "detail": why} for kind in found}
+    return {"ok": all(one["ok"] for one in each.values()), "detail": where, "each": each}
 
 
 def _act_backup(payload: dict[str, Any]) -> dict[str, Any]:
@@ -706,7 +743,8 @@ def _act_backup(payload: dict[str, Any]) -> dict[str, Any]:
 
     Destination credentials are deliberately NOT collected here — the ``sanctum
     cloud setup`` backend wizards own verify-before-store for those, so the pane
-    hands off to the exact shipped command instead of growing a second cred path."""
+    hands off to the exact shipped command instead of growing a second cred path.
+    A store that lost its keys gets new ones through :func:`_act_backup_keys`."""
     import yaml
 
     from sanctum_cli import recipes
@@ -776,6 +814,25 @@ def _act_backup(payload: dict[str, Any]) -> dict[str, Any]:
             f"sanctum backup schedule --off, then {backup_schedule.on_command(recipe)}"
         )
     return {"ok": True, "detail": saved}
+
+
+def _act_backup_keys(key_id: str, secret: str) -> dict[str, Any]:
+    """Take a new key for the backup store in the settings, as ``sanctum onboard`` does after an
+    uninstall, and with its check: only a key that reaches the store goes into the Keychain."""
+    from sanctum_cli.backends import b2, r2
+
+    keychain.must_be_open()  # nobody can look into a locked one: the keys can be there
+    lost = _lost_store()
+    take = {"r2": r2.take_new_token, "b2": b2.take_new_key}.get(lost[2]) if lost else None
+    if lost is None or take is None:
+        detail = "Nothing was changed: no backup store waits for a new key. Load this page again."
+        return {"ok": False, "detail": detail}
+    take(lost[1].repo, key_id.strip(), secret.strip())
+    detail = "The new keys are in your Keychain."
+    # That command asks both stores. It stops at one without its keys, and without restic.
+    if _restic_installed() and not _lost_store():
+        detail += " To see your backups, run `sanctum backup snapshots` in Terminal."
+    return {"ok": True, "detail": detail}
 
 
 def _act_family(payload: dict[str, Any]) -> dict[str, Any]:
@@ -963,7 +1020,16 @@ def _act_ha(payload: dict[str, Any]) -> dict[str, Any]:
             ),
         }
     host, port = ha_green._url_host_port(url)
-    phone = onboard.phone_without_asking(ha_green.phone_services(url=url, token=token_arg))
+    phones = ha_green.phone_services(url=url, token=token_arg)
+    # Without an answer, from a script for example, the phone in use stays.
+    phone = onboard.phone_without_asking(phones) or ""
+    if payload.get("phone") is not None:
+        phone = str(payload["phone"])
+        if phone and phone not in phones:
+            return {
+                "ok": False,
+                "detail": f"Home Assistant does not list {phone}. Nothing was changed.",
+            }
     try:
         onboard.set_ha_green(
             token=token_arg,
@@ -972,7 +1038,7 @@ def _act_ha(payload: dict[str, Any]) -> dict[str, Any]:
             device_mac=onboard._HA_GREEN_MAC,
             tailnet_node=ha_green._TAILNET_NODE,
             url=url.rstrip("/"),
-            phone=phone or "",
+            phone=phone,
         )
     except ConfigError as exc:  # raised before the pairing or the token is written
         return {"ok": False, "detail": f"not saved — {_config_error_detail(exc)}"}
@@ -980,11 +1046,11 @@ def _act_ha(payload: dict[str, Any]) -> dict[str, Any]:
     version = ha_green.ha_version(url=url, token=token_arg)
     suffix = f" {version}" if version else ""
     detail = f"verified ✓ — Home Assistant{suffix} is running"
-    if phone is None:
-        detail += ". To choose the phone that gets alerts, run `sanctum onboard` in the terminal"
-    elif phone:
-        detail += f". Alerts go to {phone}. `sanctum onboard` in the terminal changes that"
-    return {"ok": True, "detail": detail}
+    if phone:
+        detail += f". The phone for alerts is {phone}"
+    elif phones:
+        detail += ". No phone is chosen for alerts"
+    return {"ok": True, "detail": detail, "phones": phones, "phone": phone}
 
 
 def _os_open(url: str) -> bool:
@@ -1005,9 +1071,11 @@ def do_action(step: str, action: str, payload: dict[str, Any]) -> dict[str, Any]
     if key == "tailscale.apply":
         return _act_apply()
     if key == "provider.save":
-        return _act_provider(str(payload.get("kind", "")), str(payload.get("key", "")))
+        return _act_providers(payload)
     if key == "backup.save":
         return _act_backup(payload)
+    if key == "backup.keys":
+        return _act_backup_keys(str(payload.get("id", "")), str(payload.get("secret", "")))
     if key == "family.save":
         return _act_family(payload)
     if key == "firewalla.save":

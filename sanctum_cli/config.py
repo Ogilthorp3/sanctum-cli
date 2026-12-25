@@ -141,6 +141,8 @@ class RoutingRule(StrictModel):
 
 
 class Routing(StrictModel):
+    """``rules`` come first. A ``fallback`` in the settings wins over ``cli.default_provider``."""
+
     rules: list[RoutingRule] = Field(default_factory=list)
     fallback: Literal["claude", "gemini", "mlx_local"] = "claude"
 
@@ -165,6 +167,15 @@ class Telemetry(StrictModel):
 
 
 # ─── Cloud backup pointers ──────────────────────────────────────────
+
+# The address of a store can have a password in it: rest:https://me:password@example.com/. It ends
+# at the last @ before the path. restic does not take one with a / in it, but its error shows it.
+_PASSWORD_IN_ADDRESS = re.compile(r"(://[^/\s:\[]*):(?:[^/\s]*|(?!\d+/)\S*)@")
+
+
+def redact_password(text: str) -> str:
+    """For a screen, a log or an error: the text with *** for the password in an address."""
+    return _PASSWORD_IN_ADDRESS.sub(r"\1:***@", text)
 
 
 class CloudBackupRepo(StrictModel):
@@ -235,6 +246,7 @@ class Recipe(StrictModel):
 class CliConfig(StrictModel):
     """The ``cli:`` block in instance.yaml."""
 
+    # What the setup writes. It counts only without a ``routing.fallback``: see router.py.
     default_provider: Literal["claude", "gemini", "mlx_local"] = "claude"
     routing: Routing = Field(default_factory=Routing)
     providers: Providers = Field(default_factory=Providers)
@@ -1165,6 +1177,10 @@ def _yaml_load_error(path: Path, text: str, exc: Exception) -> ConfigError:
     culprit is looked up and quoted as written.
     """
     if isinstance(exc, yaml.YAMLError):
+        if re.search("://.*:.*@", text):  # it quotes a part of the line, and that can be a password
+            for mark in (getattr(exc, "context_mark", None), getattr(exc, "problem_mark", None)):
+                if mark is not None:
+                    mark.buffer = None
         msg = f"YAML parse error in {path}: {exc}"
         return ConfigError(msg, fix="fix the YAML syntax error noted above, then re-run")
     if isinstance(exc, RecursionError):
@@ -1309,8 +1325,24 @@ def set_cloud_backup_slot(
     cloud_backup = _block_of_keys(cli, "cli.cloud_backup", path, wanted)
     cloud_backup[slot] = entry
     cloud_backup.setdefault("retention", CloudBackupRetention().model_dump())
+    return _save_slots(path, data, raw)
+
+
+def drop_cloud_backup_slots(path: Path, slots: list[str]) -> Path:
+    """Take the stores of ``slots`` out of ``cli.cloud_backup``. The rest is as in
+    :func:`set_cloud_backup_slot`: the backup that it returns still names them."""
+    raw, _bom, text = _read_for_edit(path)
+    data = _parse_mapping(path, text) or {}
+    for slot in slots:
+        data["cli"]["cloud_backup"].pop(slot, None)
+    return _save_slots(path, data, raw)
+
+
+def _save_slots(path: Path, data: dict[str, Any], raw: bytes) -> Path:
     stamp = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
     backup = path.with_name(f"{path.name}.bak.{stamp}")
+    if backup.exists():  # written in the same second, so it holds the settings from before
+        raw = backup.read_bytes()
     payload = yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
     _replace_file(path, payload.encode("utf-8"), backup=raw, backup_to=backup)
     return backup

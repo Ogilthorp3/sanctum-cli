@@ -511,6 +511,18 @@ def test_wrapper_success_detector_matches_healed_but_not_revert_output() -> None
 # redirected to a temp dir, and stubs the one sudo step (launchctl bootstrap
 # system) so nothing touches /Library/LaunchDaemons or shells out for real.
 
+# A program that root owns, in folders that root owns, on each Mac.
+_ROOTS_OWN = Path("/usr/bin/true")
+
+
+def _a_program_of_the_user(folder: Path) -> Path:
+    """Like the one from Homebrew: a normal user can change it."""
+    program = folder / "homebrew" / "sanctum"
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+    return program
+
 
 def test_net_heal_install_writes_wrapper_and_plist_as_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -520,6 +532,7 @@ def test_net_heal_install_writes_wrapper_and_plist_as_root(
     wrapper = tmp_path / "sanctum" / "net-heal.sh"
     plist = tmp_path / "LaunchDaemons" / "haus.sanctum.net-heal.plist"
     err_log = tmp_path / "logs" / "net-heal.err"
+    monkeypatch.setattr(heal, "HEAL_PROGRAMS", (_ROOTS_OWN,))
     monkeypatch.setattr("sanctum_cli.net.heal.heal_wrapper_path", lambda: wrapper)
     monkeypatch.setattr("sanctum_cli.net.heal.heal_plist_path", lambda: plist)
     monkeypatch.setattr("sanctum_cli.net.heal.heal_err_path", lambda: err_log)
@@ -559,6 +572,7 @@ def test_net_heal_install_non_root_prints_sudo_hint_no_write(
     prints the exact sudo command (never a silent partial install)."""
     wrapper = tmp_path / "sanctum" / "net-heal.sh"
     plist = tmp_path / "LaunchDaemons" / "haus.sanctum.net-heal.plist"
+    monkeypatch.setattr(heal, "HEAL_PROGRAMS", (_ROOTS_OWN,))
     monkeypatch.setattr("sanctum_cli.net.heal.heal_wrapper_path", lambda: wrapper)
     monkeypatch.setattr("sanctum_cli.net.heal.heal_plist_path", lambda: plist)
     monkeypatch.setattr("sanctum_cli.net.heal.heal_err_path", lambda: tmp_path / "x.err")
@@ -572,6 +586,69 @@ def test_net_heal_install_non_root_prints_sudo_hint_no_write(
     # Non-root: nothing written to the system paths.
     assert not wrapper.exists()
     assert not plist.exists()
+
+
+@pytest.mark.parametrize("uid", [0, 501])
+@pytest.mark.parametrize("there", [True, False])
+def test_the_install_refuses_a_job_that_could_never_run_sanctum(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, uid: int, there: bool
+) -> None:
+    """Root starts no program that a normal user can change, and looks in 3 places only."""
+    program = _a_program_of_the_user(tmp_path) if there else tmp_path / "not there"
+    system = tmp_path / "system"
+    asked: list[str] = []
+
+    def launchctl(args: list[str], *, check: bool) -> tuple[bool, str]:
+        asked.append(args[0])
+        return (False, "no such service")
+
+    monkeypatch.setattr(heal, "HEAL_PROGRAMS", (tmp_path / "bin/sanctum", program), raising=False)
+    monkeypatch.setattr(heal, "heal_wrapper_path", lambda: system / "net-heal.sh")
+    monkeypatch.setattr(heal, "heal_plist_path", lambda: system / "net-heal.plist")
+    monkeypatch.setattr(heal, "heal_err_path", lambda: system / "net-heal.err")
+    monkeypatch.setattr("sanctum_cli.commands.net._heal_launchctl", launchctl)
+    monkeypatch.setattr("sanctum_cli.commands.net.os.getuid", lambda: uid)
+    result = runner.invoke(app, ["net", "heal", "--install"])
+    assert result.exit_code == 4, result.output
+    assert not system.exists() and "bootstrap" not in asked
+    assert "cannot work with this installation, so nothing was changed" in result.output
+    assert (f"{program} is not one" if there else "There is none") in result.output
+    assert "sudo sanctum net heal --apply" in result.output
+    assert not any(word in result.output for word in ("✓", "--install", "To remove"))
+
+
+def test_the_refusal_says_how_to_remove_a_job_that_is_there(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Every install before this one put the job there, and it repairs nothing."""
+    monkeypatch.setattr(heal, "HEAL_PROGRAMS", (_a_program_of_the_user(tmp_path),))
+    monkeypatch.setattr(heal, "heal_plist_path", lambda: tmp_path / "net-heal.plist")
+    monkeypatch.setattr(
+        "sanctum_cli.commands.net._heal_launchctl", lambda _args, *, check: (True, "")
+    )
+    (tmp_path / "net-heal.plist").write_text("", encoding="utf-8")
+    result = runner.invoke(app, ["net", "heal", "--install"])
+    assert result.exit_code == 4, result.output
+    assert result.output.splitlines()[-4:] == [
+        "To remove the job from this Mac, run:",
+        "  sudo launchctl bootout system/haus.sanctum.net-heal",
+        f"  sudo rm -f {tmp_path / 'net-heal.plist'}",
+        """  sudo sh -c 'rm -f "/Library/Application Support/sanctum/net-heal."*'""",
+    ]
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_the_hint_for_apply_names_the_install_only_when_it_works(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, works: bool
+) -> None:
+    program = _ROOTS_OWN if works else _a_program_of_the_user(tmp_path)
+    monkeypatch.setattr(heal, "HEAL_PROGRAMS", (program,), raising=False)
+    fake = _HealFakeRunner(_STATIC_DRIFT_BEFORE)
+    monkeypatch.setattr("sanctum_cli.commands.net._build_heal_runner", lambda: fake)
+    monkeypatch.setattr("sanctum_cli.commands.net.os.getuid", lambda: 501)
+    result = runner.invoke(app, ["net", "heal", "--apply"])
+    assert "sudo sanctum net heal --apply" in result.stdout
+    assert ("sanctum net heal --install" in result.stdout) is works
 
 
 # ─── net status (one-glance roll-up pane) ───────────────────
@@ -853,8 +930,10 @@ def test_net_heal_apply_empty_argv_guard_never_invokes_runner() -> None:
 # ─── net status on a new Mac: what nobody set up is no fault ─────────
 
 
-def _net_status_of_a_mac(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
-    """The pane of a healthy Mac with no tailnet, no Thunderbolt link and no loaded heal daemon.
+def _net_status_of_a_mac(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, loaded: bool = False
+) -> str:
+    """The pane of a healthy Mac with no tailnet and no Thunderbolt link.
 
     The spine and the daemon run their real probes. A test sets one up by leaving its trace."""
     from contextlib import ExitStack
@@ -874,7 +953,7 @@ def _net_status_of_a_mac(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str
     )
     monkeypatch.setattr(
         "sanctum_cli.commands.net._heal_launchctl",
-        lambda args, *, check: (False, "no such service"),
+        lambda args, *, check: (loaded, "" if loaded else "no such service"),
     )
     monkeypatch.setattr(
         "sanctum_cli.net.heal._HEAL_HEARTBEAT_FILE", tmp_path / "net-heal.heartbeat"
@@ -917,6 +996,50 @@ def test_net_status_still_names_a_part_that_was_set_up_and_is_down(
     out = _net_status_of_a_mac(monkeypatch, tmp_path)
     assert "DEGRADED" in out
     assert down in out and out.count("DOWN") == 1
+
+
+@pytest.mark.parametrize("loaded", [True, False])
+def test_net_status_names_a_job_that_runs_no_sanctum(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, loaded: bool
+) -> None:
+    """The job says so in a log that only root can read, so the pane must find it out itself."""
+    program = _a_program_of_the_user(tmp_path)
+    monkeypatch.setattr(heal, "HEAL_PROGRAMS", (program,), raising=False)
+    (tmp_path / "net-heal.sh").write_text(heal.HEAL_WRAPPER, encoding="utf-8")
+    out = _net_status_of_a_mac(monkeypatch, tmp_path, loaded=loaded)
+    assert "DEGRADED" in out and "Heal daemon DOWN" in out
+    assert "haus.sanctum.net-heal cannot work with this installation" in out
+    assert "To remove the job from this Mac, run:" in out and "--install" not in out
+    assert ("sudo launchctl bootout system/haus.sanctum.net-heal" in out) is loaded
+
+
+def test_net_status_leaves_a_job_in_peace_that_runs_sanctum(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(heal, "HEAL_PROGRAMS", (_ROOTS_OWN,))
+    (tmp_path / "net-heal.sh").write_text(heal.HEAL_WRAPPER, encoding="utf-8")
+    out = _net_status_of_a_mac(monkeypatch, tmp_path, loaded=True)
+    assert "GREEN" in out and "Heal daemon OK" in out and "To remove" not in out
+
+
+@pytest.mark.parametrize("old_name", [True, False])
+def test_a_job_of_an_old_version_must_go(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, old_name: bool
+) -> None:
+    """Before 0.15.5 it had another name, so macOS does not know the one of now."""
+    monkeypatch.setattr(heal, "HEAL_PROGRAMS", (_a_program_of_the_user(tmp_path),))
+    (tmp_path / "net-heal.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+    if old_name:
+        (tmp_path / "com.sanctum.net-heal.plist").write_text("", encoding="utf-8")
+    out = _net_status_of_a_mac(monkeypatch, tmp_path, loaded=not old_name)
+    assert "Heal daemon DOWN" in out and "--install" not in out
+    assert "It comes from a version of Sanctum before 1.0.0" in out
+    refused = runner.invoke(app, ["net", "heal", "--install"])
+    assert refused.exit_code == 4, refused.output
+    label = "com.sanctum.net-heal" if old_name else "haus.sanctum.net-heal"
+    for text in (out, refused.output):
+        assert "To remove the job from this Mac, run:" in text
+        assert f"sudo launchctl bootout system/{label}" in text
 
 
 def test_a_tailscale_that_the_path_does_not_show_was_set_up(

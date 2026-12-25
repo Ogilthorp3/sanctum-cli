@@ -6,8 +6,11 @@ subprocess seam is faked so posture reads are unit-testable without a network.
 
 from __future__ import annotations
 
+import shlex
+from pathlib import Path
 from typing import TYPE_CHECKING
 
+from sanctum_cli.net import heal
 from sanctum_cli.net.heal import (
     MAX_HEAL_ATTEMPTS,
     NetPosture,
@@ -19,6 +22,8 @@ from sanctum_cli.net.heal import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    import pytest
 
 
 def _run(mapping: dict[str, str]) -> Callable[[list[str]], str]:
@@ -445,3 +450,58 @@ fi
         check=False,
     )
     assert proc_ok.returncode == 0
+
+
+def test_the_install_asks_about_the_programs_that_the_job_tries() -> None:
+    lines = [line.strip() for line in heal.HEAL_WRAPPER.splitlines()]
+    loop = next(line for line in lines if line.startswith("for _cand in "))
+    tried = shlex.split(loop.removeprefix("for _cand in ").removesuffix("; do"))
+    assert tried == [str(program) for program in heal.HEAL_PROGRAMS]
+
+
+def test_the_owner_check_looks_at_each_step_of_the_way(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "of a normal user"
+    folder.mkdir()
+    (folder / "sanctum").symlink_to("/usr/bin/true")
+    (tmp_path / "through").symlink_to(folder / "sanctum")
+    (tmp_path / "direct").symlink_to("/usr/bin/true")
+    stat = tmp_path / "stat"  # nobody is root in a test, so this says who owns what
+    stat.write_text(
+        f"#!/bin/sh\ncase \"$3\" in '{folder}'*) echo '501 755' ;; *) echo '0 755' ;; esac\n",
+        encoding="utf-8",
+    )
+    stat.chmod(0o755)
+    monkeypatch.setattr(heal, "_OWNER_CHECK", heal._OWNER_CHECK.replace("/usr/bin/stat", f"'{stat}'"))
+    assert heal._root_may_run(tmp_path / "direct")
+    assert not heal._root_may_run(tmp_path / "through")
+
+
+def test_why_the_job_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mine = tmp_path / "sanctum"  # a normal user can change it
+    mine.write_text("#!/bin/sh\n", encoding="utf-8")
+    mine.chmod(0o755)
+    brew = tmp_path / "homebrew" / "sanctum"
+    brew.parent.mkdir()
+    brew.symlink_to(mine)
+    dead = tmp_path / "dead"
+    dead.symlink_to(tmp_path / "nowhere")
+    closed = tmp_path / "closed"
+    closed.mkdir(mode=0)
+    roots = Path("/usr/bin/true")
+    none = tmp_path / "none"
+
+    def reason(*programs: Path) -> str | None:
+        monkeypatch.setattr(heal, "HEAL_PROGRAMS", programs)
+        return heal.why_the_job_refuses()
+
+    try:
+        assert (reason(none, mine) or "").endswith(f"{mine} is not one")
+        assert (reason(dead) or "").endswith(f"{dead} is not one")
+        assert "Homebrew needs it that way, so do not change its owner" in (reason(brew) or "")
+        assert f"only in {tmp_path} and {tmp_path}. There is none" in (reason(none, none) or "")
+        assert reason(mine, roots) is None  # the job takes the first one that it may run
+        assert reason(mine, closed / "sanctum") is None  # only root can look into this folder
+    finally:
+        closed.chmod(0o700)

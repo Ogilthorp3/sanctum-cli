@@ -181,7 +181,7 @@ def test_setup_provider_pane_stores_nothing_on_an_unreadable_file(
     stored: list[Any] = []
     monkeypatch.setattr(onboard, "store_device_secret", lambda **k: stored.append(k))
     monkeypatch.setattr(onboard, "_provider_health", lambda *_a: pytest.fail("no probe"))
-    res = setup.do_action("provider", "save", {"kind": "gemini", "key": "k"})
+    res = setup.do_action("provider", "save", {"gemini": "k"})
     assert res["ok"] is False
     assert res["detail"].startswith("nothing stored: ")
     assert pointer in res["detail"]
@@ -201,11 +201,12 @@ def test_setup_provider_pane_keeps_the_verified_key_when_routing_cannot_be_saved
     monkeypatch.setattr(onboard, "_provider_health", lambda *_a: healthy)
     revoked: list[Any] = []
     monkeypatch.setattr(onboard, "_revoke_device_secret", lambda **k: revoked.append(k))
-    res = setup.do_action("provider", "save", {"kind": "claude", "key": "k"})
+    res = setup.do_action("provider", "save", {"claude": "k"})
     [(target, body, pointer)] = broken
     assert res["ok"] is False
-    assert res["detail"].startswith("the key works and is stored, but routing was not saved: ")
-    assert pointer in res["detail"]
+    said = res["each"]["claude"]["detail"]
+    assert said.startswith("the key works and is stored, but routing was not saved: ")
+    assert pointer in said
     assert revoked == []
     _untouched(target, body)
 

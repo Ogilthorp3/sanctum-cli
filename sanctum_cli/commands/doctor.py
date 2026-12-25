@@ -21,11 +21,12 @@ from rich.console import Console
 from rich.table import Table
 
 from sanctum_cli import brain, config, service_user, upkeep
+from sanctum_cli.backends import b2
 from sanctum_cli.errors import LocalError
 from sanctum_cli.keychain import KeychainLockedError
 from sanctum_cli.providers import Provider, make_provider
 from sanctum_cli.providers.base import HealthSnapshot
-from sanctum_cli.restic import removable_volume_tcc_receipt, restic_env_for_repo
+from sanctum_cli.restic import address_for, removable_volume_tcc_receipt, restic_env_for_repo
 from sanctum_cli.service_user import haus_tier_present
 
 console = Console()
@@ -309,13 +310,22 @@ def _repos(cfg: config.Config) -> list[RepoRow]:
         try:
             env = restic_env_for_repo(repo_cfg, cache=cache)
         except LocalError as exc:
-            detail = f"keychain unavailable: {exc.message[:80]}"
+            detail = f"keychain unavailable: {exc.words[:240]}"
             if isinstance(exc, KeychainLockedError):
                 detail = exc.words
             rows.append(RepoRow(repo=repo_cfg.repo, status="UNKNOWN", detail=detail))
             continue
         rows.append(_restic_check(repo_cfg.repo, env["RESTIC_PASSWORD"], env=env))
-    return rows
+    if old := b2.old_restic():
+        rows = [
+            replace(
+                row,
+                status=_worse(row.status, "DEGRADED"),
+                detail=f"{row.detail}. {old.words}" if row.detail else old.words,
+            )
+            for row in rows
+        ]
+    return [replace(row, repo=config.redact_password(row.repo)) for row in rows]
 
 
 def _restic_check(
@@ -326,7 +336,7 @@ def _restic_check(
     proc_env = dict(env) if env is not None else {**_os.environ, "RESTIC_PASSWORD": password}
     try:
         out = subprocess.run(
-            ["restic", "-r", repo, "snapshots", "--json", "--latest", "1", "--no-lock"],
+            ["restic", *address_for(repo), "snapshots", "--json", "--latest", "1", "--no-lock"],
             capture_output=True,
             text=True,
             timeout=RESTIC_PROBE_TIMEOUT_S,
@@ -341,7 +351,7 @@ def _restic_check(
         if receipt is not None and receipt.status != "FAILED":
             return RepoRow(repo=repo, status=receipt.status, detail=receipt.detail)
         last = (out.stderr.strip().splitlines() or ["restic failed"])[-1]
-        return RepoRow(repo=repo, status="FAILED", detail=last[:160])
+        return RepoRow(repo=repo, status="FAILED", detail=config.redact_password(last)[:160])
     return RepoRow(repo=repo, status="OPERATIONAL", detail=None)
 
 

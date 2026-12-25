@@ -21,7 +21,6 @@ cli:
         then: gemini
       - when: { intent: code }
         then: claude
-    fallback: claude
   telemetry:                        # a log on this Mac; it goes nowhere
     enabled: true
     redact_prompts: true
@@ -45,6 +44,21 @@ sanctum config validate
 ```
 
 It names the line, the mistake, and the repair. A password never belongs in this file: `sanctum` keeps them in the Keychain.
+
+There is 1 exception. A backup store on your own server can need its password in the address: `rest:https://me:password@example.com:8000/`. `sanctum` shows it as `***`, and `sanctum keys backup` saves it in the key file.
+
+## Who answers `sanctum chat`
+
+The first of these that is there decides:
+
+1. `--provider`, for 1 question
+2. `SANCTUM_PROVIDER`, for 1 shell
+3. the first line of `cli.routing.rules` that fits
+4. `cli.routing.fallback`
+5. `cli.default_provider`, which `sanctum onboard` and `sanctum setup` write
+6. the model on this Mac
+
+Number 4 and number 5 mean the same, so you need only 1 of them. When both are there and they differ, `sanctum status` and `sanctum config validate` say which one wins.
 
 ## Your own backup recipe
 
@@ -87,6 +101,7 @@ Put these in front of a command, or in your shell profile.
 | Setting | What it does |
 |---|---|
 | `SANCTUM_INSTANCE_FILE` | Reads the settings from another file |
+| `SANCTUM_PROVIDER` | Names who answers `sanctum chat`: `claude`, `gemini` or `mlx_local` |
 | `SANCTUM_NO_TELEMETRY=1` | The installer does not count this install |
 | `SANCTUM_SKIP_PREFLIGHT=1` | Skips the check of macOS, memory, and disk before a big download |
 | `SANCTUM_HAUS_ON_SATELLITE=1` | Lets a second Mac use the council of the first one |

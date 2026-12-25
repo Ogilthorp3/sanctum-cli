@@ -74,6 +74,21 @@ def test_probe_backup_uses_compact_flag_and_parses_latest() -> None:
     assert captured["timeout"] == status.RESTIC_TIMEOUT_S
 
 
+@pytest.mark.parametrize(
+    ("tag", "count", "state"), [("canary", 0, "DEGRADED"), ("daily", 1, "OPERATIONAL")]
+)
+def test_the_test_file_of_the_setup_is_no_backup(tag: str, count: int, state: str) -> None:
+    at = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    said = json.dumps([{"short_id": "1a2b3c4d", "time": at, "tags": [tag]}])
+    done = subprocess.CompletedProcess([], 0, said, "")
+    with (
+        patch("sanctum_cli.commands.status.shutil.which", return_value="/opt/homebrew/bin/restic"),
+        patch("sanctum_cli.commands.status.subprocess.run", return_value=done),
+    ):
+        info = status.probe_backup("b2:sanctum-restic-new", {})
+    assert (info.snapshot_count, info.status) == (count, state)
+
+
 def test_probe_backup_timeout_returns_unknown() -> None:
     def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         raise subprocess.TimeoutExpired(cmd=cmd, timeout=status.RESTIC_TIMEOUT_S)

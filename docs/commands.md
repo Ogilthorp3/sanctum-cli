@@ -21,13 +21,15 @@ The guides for daily use are at [sanctum.run](https://sanctum.run).
 
 | Command | What it does |
 |---|---|
-| `sanctum council` | With a question: 7 answers and a summary. Without one: the council room |
+| `sanctum council` | With a question: 7 answers and a summary. It takes text from another program too. Without a question: the council room |
 | `sanctum ui` | A chat page in your browser, at `http://127.0.0.1:1119` |
 | `sanctum chat` | 1 question, 1 answer. It takes a file with `--file`, or text from another program |
 | `sanctum code` | A question about code, for Claude. It needs your own API key |
 | `sanctum vision` | A question about a picture or a video, for Gemini. It needs your own API key |
 
 `sanctum chat --provider mlx_local "hello"` always stays on your Mac, also when you have added a key.
+
+When Claude or Gemini does not answer, `sanctum chat` asks the model on your Mac instead, if `sanctum haus install` put one there. 1 line says so. With `--provider claude`, only Claude gets the question.
 
 ## The engine on your Mac
 
@@ -62,6 +64,8 @@ sanctum backup snapshots                  # what is there, and from which Mac
 sanctum backup restore latest ~/Restored  # your files
 sanctum onboard                           # then the daily backup again
 ```
+
+Is the copy of your key lost too? Then nobody can open the old store. `sanctum onboard` offers a new one.
 
 ## Is it healthy?
 

@@ -42,11 +42,15 @@ def binary_path() -> Path:
 def _run_armor(args: list[str], timeout: int = 45) -> dict[str, object]:
     bin_p = binary_path()
     try:
-        if not bin_p.exists():
-            raise LocalError(
-                f"sanctum-vault-armor binary not found at {bin_p}",
-                fix=f"build and install from sanctum-rs: {_BUILD}",
-            )
+        bin_p.stat()  # not exists(): Python 3.14 and newer say no for a locked folder too
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise LocalError(
+            f"sanctum-vault-armor binary not found at {bin_p}",
+            fix=f"build and install from sanctum-rs: {_BUILD}",
+        ) from exc
+    except OSError as exc:
+        raise _cannot_run(bin_p, exc) from exc
+    try:
         proc = subprocess.run(
             [str(bin_p), *args],
             capture_output=True,

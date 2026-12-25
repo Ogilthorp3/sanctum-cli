@@ -12,6 +12,10 @@ Override hierarchy (highest first):
     5. Connectivity gate (offline → mlx_local if always_available)
     6. Fallback: config.routing.fallback, else config.default_provider, else the brain on
        this Mac when it is installed, else the built-in default
+
+The 2 settings of step 6 mean the same. Their order stays as it is: another one could send the
+questions of an old installation to a company without a word. ``chat.two_providers`` tells the user
+when they differ, and the setup writes a new choice into both.
 """
 
 from __future__ import annotations

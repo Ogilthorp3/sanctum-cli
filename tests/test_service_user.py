@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -11,6 +12,8 @@ from sanctum_cli import service_user as su
 from sanctum_cli.cli import app
 from sanctum_cli.commands import service_user_cmd  # noqa: F401 — register
 from sanctum_cli.errors import ConfigError
+
+REAL_OPERATOR_HOME = su.operator_home  # conftest.py puts the fake home in its place
 
 
 @pytest.fixture
@@ -221,6 +224,31 @@ def test_install_dry_run(runner, monkeypatch, tmp_path, programs):
     assert "dry-run" in result.output
     assert not (su.operator_home() / ".sanctum/launchdaemons").exists()
     assert not (su.operator_home() / ".sanctum/scripts/service-user/README.md").exists()
+
+
+@pytest.mark.parametrize(
+    ("root", "names", "home"),
+    [
+        (False, {"USER": "alice"}, "HOME"),
+        (False, {}, "HOME"),
+        (True, {"SUDO_USER": "alice", "USER": "root"}, "/Users/alice"),
+        (False, {"SUDO_USER": "alice", "USER": "sanctum"}, "/Users/alice"),  # sudo -u sanctum
+        (True, {"USER": "alice"}, "/Users/alice"),  # a root shell of su
+        (True, {"SUDO_USER": "root", "USER": "root"}, "HOME"),
+        (True, {}, "HOME"),  # launchd
+        (True, {"SUDO_USER": "somebody-who-left"}, "HOME"),
+    ],
+)
+def test_only_root_and_sudo_ask_the_user_database(monkeypatch, root, names, home):
+    """A test or a script with another HOME wrote into the real home folder."""
+    for name in ("SUDO_USER", "USER"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in names.items():
+        monkeypatch.setenv(name, value)
+    database = {name: SimpleNamespace(pw_dir=f"/Users/{name}") for name in ("alice", "root")}
+    monkeypatch.setattr(su.pwd, "getpwnam", database.__getitem__)
+    monkeypatch.setattr(su.os, "geteuid", lambda: 0 if root else 501)
+    assert REAL_OPERATOR_HOME() == (Path.home() if home == "HOME" else Path(home))
 
 
 def test_materialize_expands_operator_home(tmp_path, monkeypatch):

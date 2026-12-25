@@ -30,6 +30,7 @@ from sanctum_cli import config
 from sanctum_cli.cli import app
 from sanctum_cli.commands import node as node_cmd
 from sanctum_cli.errors import ConfigError
+from tests.bad_dates import why_not
 
 runner = CliRunner()
 
@@ -824,7 +825,7 @@ def test_node_list_reports_an_impossible_date_as_a_config_error(
     assert isinstance(result.exception, SystemExit)
     assert result.stderr.splitlines() == [
         f"error: cannot read {inst}: 2026-02-30 on line 4 is not a valid date "
-        "(day is out of range for month)",
+        f"({why_not(2026, 2, 30)})",
         "fix: correct the value on line 4, or quote it to keep it as text, then re-run",
     ]
 
@@ -844,7 +845,7 @@ def test_node_names_notes_an_unreadable_instance_yaml_and_exits_0(
     assert "Live roster stems" not in result.stdout
     assert result.stdout.splitlines()[-1] == (
         f"live roster not shown: cannot read {inst}: 2026-02-30 on line 4 is not a valid date "
-        "(day is out of range for month)"
+        f"({why_not(2026, 2, 30)})"
     )
     assert result.stderr == ""
 

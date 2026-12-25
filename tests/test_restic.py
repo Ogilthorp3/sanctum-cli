@@ -76,6 +76,23 @@ def test_restic_env_for_repo_generic_s3_falls_back_to_base_env() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("service", "words"),
+    [
+        ("sanctum-backup-key", "the key of your backup store is not on this Mac. Bring it back"),
+        ("made-by-hand", "nothing there. type it in again"),
+    ],
+)
+def test_a_missing_password_names_its_own_way_back(service: str, words: str) -> None:
+    gone = KeychainEntryMissingError("nothing there", fix="type it in again")
+    with (
+        patch("sanctum_cli.keychain.read", side_effect=gone),
+        pytest.raises(KeychainEntryMissingError) as error,
+    ):
+        restic_env_for_repo(_repo("/Volumes/MyDisk/restic", service=service), base_env={})
+    assert error.value.words.startswith(words)
+
+
 def test_restic_env_for_repo_local_and_cache_dedup() -> None:
     cache: dict[tuple[str, str], str] = {}
     with patch("sanctum_cli.keychain.read", return_value="local-pw") as kc:

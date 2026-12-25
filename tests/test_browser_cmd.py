@@ -38,8 +38,11 @@ def test_is_forbidden_ip_blocks_loopback_private_and_cgnat() -> None:
         "100.64.0.5",
         "100.64.0.99",
         "0.0.0.0",
+        "::ffff:127.0.0.1",
+        "::ffff:100.64.0.5",
     ):
         assert browser_lane.is_forbidden_ip(blocked) is True
+    assert browser_lane.is_forbidden_ip("::ffff:17.253.144.10") is False
     assert browser_lane.is_forbidden_ip("17.253.144.10") is False
     assert browser_lane.is_forbidden_ip("93.184.216.34") is False
 

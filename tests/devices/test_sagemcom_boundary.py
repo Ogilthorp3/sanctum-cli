@@ -45,6 +45,11 @@ pytest.importorskip("sagemcom_api")
 
 from sanctum_cli.devices.base import Creds
 
+# backoff, a package behind the library, still calls it. Python 3.16 takes it away.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning:backoff"
+)
+
 BRIDGE_PATH = "Device/Services/BellNetworkCfg/SetBridgeMode"
 
 # A deliberately hostile path/value: a literal '%', a space, and a non-ASCII

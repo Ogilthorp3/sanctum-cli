@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 from sanctum_cli import config
 from sanctum_cli.cli import app
 from sanctum_cli.errors import ConfigError
+from tests.bad_dates import why_not
 
 
 def test_load_minimal(minimal_instance_yaml: Path) -> None:
@@ -190,7 +191,7 @@ _DEEP = "v: " + "[" * 5000 + "]" * 5000 + "\n"
 UNBUILDABLE = [
     pytest.param(
         _HEAD + "since: 2026-02-30\n",
-        "2026-02-30 on line 4 is not a valid date (day is out of range for month)",
+        f"2026-02-30 on line 4 is not a valid date ({why_not(2026, 2, 30)})",
         id="impossible-date",
     ),
     pytest.param(
@@ -208,7 +209,7 @@ UNBUILDABLE = [
     ),
     pytest.param(
         _HEAD + "seen:\n  - ok\n  - 2026-13-45\n",
-        "2026-13-45 on line 6 is not a valid date (month must be in 1..12)",
+        f"2026-13-45 on line 6 is not a valid date ({why_not(2026, 13, 45)})",
         id="date-in-a-list",
     ),
 ]
@@ -346,7 +347,7 @@ def test_a_merge_key_is_never_the_value_blamed(tmp_path: Path) -> None:
     )
     assert error.message == (
         f"cannot read {tmp_path / 'instance.yaml'}: 2026-02-30 on line 7 is not a valid date "
-        "(day is out of range for month)"
+        f"({why_not(2026, 2, 30)})"
     )
     assert error.fix is not None
     assert "line 7" in error.fix
@@ -357,7 +358,7 @@ def test_the_first_bad_value_is_reported_with_its_own_reason(tmp_path: Path) -> 
     error = _load_error(tmp_path, _HEAD + "seen:\n  first: 2026-02-30\nlast: 2026-13-01\n")
     assert error.message == (
         f"cannot read {tmp_path / 'instance.yaml'}: 2026-02-30 on line 5 is not a valid date "
-        "(day is out of range for month)"
+        f"({why_not(2026, 2, 30)})"
     )
 
 
@@ -366,7 +367,7 @@ def test_a_value_that_fails_with_a_yaml_error_alone_is_passed_over(tmp_path: Pat
     error = _load_error(tmp_path, _HEAD + "nested:\n  blob: !!binary abc\nlast: 2026-13-01\n")
     assert error.message == (
         f"cannot read {tmp_path / 'instance.yaml'}: 2026-13-01 on line 6 is not a valid date "
-        "(month must be in 1..12)"
+        f"({why_not(2026, 13, 1)})"
     )
 
 
@@ -382,7 +383,7 @@ def test_read_yaml_parses_any_top_level_and_reports_like_load_raw(tmp_path: Path
         config.read_yaml(target)
     assert ei.value.message == (
         f"cannot read {target}: 2026-02-30 on line 2 is not a valid date "
-        "(day is out of range for month)"
+        f"({why_not(2026, 2, 30)})"
     )
 
 

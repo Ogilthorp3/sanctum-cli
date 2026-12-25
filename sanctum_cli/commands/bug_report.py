@@ -48,6 +48,7 @@ _KEY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     *_KEY_PATTERNS,
     (re.compile(r"\b[a-f0-9]{48,64}\b", re.IGNORECASE), "<REDACTED_HEX>"),
+    (re.compile(r"://\S*@[^/\s]*"), "://<REDACTED_ADDRESS>"),  # https://me:password@example.com
     (re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"), "<REDACTED_EMAIL>"),
     (re.compile(r"(?<!\d)\+[1-9]\d{7,14}\b"), "<REDACTED_PHONE>"),
     (re.compile(r"/Users/[^/\s'\"`]+"), "/Users/<redacted>"),

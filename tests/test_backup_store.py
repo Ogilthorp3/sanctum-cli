@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from sanctum_cli import upkeep
 from sanctum_cli.cli import app
 from sanctum_cli.commands import backup
 from sanctum_cli.commands import backup_schedule as daily
@@ -180,7 +181,7 @@ class Haus:
         monkeypatch.setattr(backup, "host_name", lambda: "Test-Mac.local")
         monkeypatch.setattr("sanctum_cli.hive_pulse.maybe_heartbeat", lambda _what: None)
         monkeypatch.setattr(daily, "_keep_awake", lambda: None)
-        monkeypatch.setattr(daily, "_tell", self.told.append)
+        monkeypatch.setattr(upkeep, "show_on_screen", lambda text, title: self.told.append(text))
         self.on_mac("this")
         self.sources(self.docs)
         self.at(MONDAY)

@@ -38,9 +38,16 @@ from sanctum_cli.backends.b2 import (  # reuse helpers
     KEYCHAIN_ACCOUNT_RESTIC,
     KEYCHAIN_SERVICE_RESTIC,
     _ensure_keychain_entry,
+    _gen_bucket_name,
     _gen_passphrase,
     _prompt_validated,
     _round_trip,
+    _store_to_use_again,
+    free_slot,
+    let_go,
+    lost_stores,
+    offer_a_new_store,
+    old_restic,
 )
 from sanctum_cli.errors import LocalError, UserError
 
@@ -49,6 +56,7 @@ console = Console()
 CLIENT_ID_RE = re.compile(r"^\d{9,14}-[a-z0-9]{20,40}\.apps\.googleusercontent\.com$")
 CLIENT_SECRET_RE = re.compile(r"^GOCSPX-[A-Za-z0-9_-]{20,60}$")
 RCLONE_REMOTE = "gdrive-sanctum"
+FOLDER = "sanctum-restic"
 RCLONE_TIMEOUT_S = 30
 RECONNECT_TIMEOUT_S = 300  # 5 minutes for the OAuth click-through
 
@@ -79,6 +87,8 @@ def _preflight() -> None:
     if not shutil.which("restic"):
         msg = "restic not installed"
         raise UserError(msg, fix="brew install restic")
+    if old := old_restic():
+        raise old
 
 
 def _existing_remote() -> bool:
@@ -290,6 +300,21 @@ def _rclone_reconnect() -> None:
         )
 
 
+def _rclone_folders() -> list[str]:
+    """The names of the folders at the top of this Drive."""
+    proc = subprocess.run(
+        ["rclone", "lsf", "--dirs-only", f"{RCLONE_REMOTE}:"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=RCLONE_TIMEOUT_S,
+    )
+    if proc.returncode != 0:
+        msg = f"rclone lsf {RCLONE_REMOTE}: failed: {proc.stderr.strip() or 'unknown'}"
+        raise UserError(msg)
+    return [line.rstrip("/") for line in proc.stdout.splitlines()]
+
+
 def _rclone_mkdir(remote_path: str) -> None:
     proc = subprocess.run(
         ["rclone", "mkdir", remote_path],
@@ -321,16 +346,16 @@ def run_wizard(*, auto_open: bool = True, persist: bool = True) -> _SetupResult:
     cfg = config.load()
     _preflight()
 
-    cb = cfg.cli.cloud_backup
-    target_slot: str = "primary"
-    if cb is not None and cb.primary is not None:
-        target_slot = "secondary"
-        if cb.secondary is not None:
-            msg = "both cloud_backup.primary and .secondary already set"
-            raise UserError(
-                msg,
-                fix="edit ~/.sanctum/instance.yaml manually to free a slot before re-running",
-            )
+    lost = lost_stores(cfg)
+    target_slot = free_slot(cfg, lost)
+    if target_slot is None:
+        msg = "both cloud_backup.primary and .secondary already set"
+        raise UserError(
+            msg,
+            fix="edit ~/.sanctum/instance.yaml manually to free a slot before re-running",
+        )
+    if lost:
+        offer_a_new_store(list(lost.values()))
 
     console.print(
         Panel.fit(
@@ -348,7 +373,7 @@ def run_wizard(*, auto_open: bool = True, persist: bool = True) -> _SetupResult:
     _walk_console(auto_open=auto_open)
 
     # 2. Paste client_id + secret with regex validation
-    console.print()
+    console.print("\n  No client_id yet? Type [cyan]later[/].")
     client_id = _prompt_validated(
         "client_id (NNNNNN-...apps.googleusercontent.com)",
         validator=lambda v: bool(CLIENT_ID_RE.match(v.strip())),
@@ -377,13 +402,16 @@ def run_wizard(*, auto_open: bool = True, persist: bool = True) -> _SetupResult:
         raise UserError(msg, fix="OAuth may not have completed; retry the wizard")
     console.print("  [green]✓[/] OAuth complete — token persisted by rclone")
 
-    # 4. Bucket path under Drive
-    bucket_path = "sanctum-restic"
+    # 4. Folder under Drive: the one from before, or a new one beside it
+    stores = {name: f"rclone:{RCLONE_REMOTE}:{name}" for name in _rclone_folders()}
+    old = _store_to_use_again(cfg, stores, dict(os.environ))
+    bucket_path = old or (_gen_bucket_name() if FOLDER in stores else FOLDER)
     console.print(f"\n[bold]Ensuring [cyan]{RCLONE_REMOTE}:{bucket_path}[/] exists…[/]")
     _rclone_mkdir(f"{RCLONE_REMOTE}:{bucket_path}")
     console.print("  [green]✓[/] folder ready")
 
     # 5. Keychain — restic passphrase. Reuse existing or generate.
+    let_go(lost, persist=persist)
     passphrase: str
     if keychain.exists(account=KEYCHAIN_ACCOUNT_RESTIC, service=KEYCHAIN_SERVICE_RESTIC):
         passphrase = keychain.read(account=KEYCHAIN_ACCOUNT_RESTIC, service=KEYCHAIN_SERVICE_RESTIC)

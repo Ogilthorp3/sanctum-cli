@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Fail when a package in ``uv.lock`` has a known security problem.
+"""Fail when a package that we fixed to 1 version has a known security problem.
+
+These are the packages of ``uv.lock`` and of the Python Dragon.
 
 The answer comes from the GitHub advisory list. No answer is a failure, not a pass. So the
 first question is about an old package that is on the list for sure. When that one does not
@@ -8,7 +10,7 @@ come back, the check itself is broken, and it says so.
 The list writes some names in its own way, for example ``Pygments``. A question with a version
 finds only that spelling, so the tool first asks how the list writes our names.
 
-Usage: python3 tools/audit_lock.py [uv.lock]
+Usage: python3 tools/audit_lock.py [FILE ...]
 """
 
 from __future__ import annotations
@@ -23,6 +25,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+ROOT = Path(__file__).resolve().parents[1]
+LOCK = ROOT / "uv.lock"
+DRAGON = ROOT / "sanctum_cli" / "data" / "dragon-packages.txt"
 API = "https://api.github.com/advisories"
 KNOWN_BAD = ("pygments", "2.7.3")  # CVE-2021-20270. The list writes "Pygments".
 BATCH = 50
@@ -35,12 +40,15 @@ class AuditError(RuntimeError):
 
 def locked(lock: Path) -> list[tuple[str, str]]:
     """Name and version of every package in the lock file that comes from a registry."""
-    data = tomllib.loads(lock.read_text(encoding="utf-8"))
-    found = {
-        (str(p["name"]), str(p["version"]))
-        for p in data.get("package", [])
-        if "registry" in p.get("source", {})
-    }
+    text = lock.read_text(encoding="utf-8")
+    if lock.suffix == ".txt":  # the format of pip: name==version
+        found = set(re.findall(r"^([\w.-]+)==([^\s;]+)", text, re.MULTILINE))
+    else:
+        found = {
+            (str(p["name"]), str(p["version"]))
+            for p in tomllib.loads(text).get("package", [])
+            if "registry" in p.get("source", {})
+        }
     if not found:
         raise AuditError(f"no packages in {lock}")
     return sorted(found)
@@ -119,7 +127,12 @@ def _line(advisory: dict[str, Any], names: set[str]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    lock = Path(args[0]) if args else Path(__file__).resolve().parents[1] / "uv.lock"
+    locks = [Path(arg) for arg in args] or [LOCK, DRAGON]
+    return max(audit(lock) for lock in locks)
+
+
+def audit(lock: Path) -> int:
+    """Print the answer about 1 file. Returns 0 for clean, 1 for a problem, 2 for no answer."""
     try:
         packages = locked(lock)
         if not advisories([KNOWN_BAD]):
@@ -134,7 +147,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{len(found)} known problem(s) in {lock.name}:")
         for advisory in found:
             print("  " + _line(advisory, {name for name, _ in packages}))
-        print("Raise a package with: uv lock --upgrade-package NAME")
+        cure = "make dragon-packages" if lock.suffix == ".txt" else "uv lock --upgrade-package NAME"
+        print(f"Raise a package with: {cure}")
         return 1
     print(f"{len(packages)} packages in {lock.name}: no known problem")
     return 0

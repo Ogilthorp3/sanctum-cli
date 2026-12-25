@@ -3,7 +3,7 @@
 Downloads the signed, Jedi-Trials-verified Dragon champion release (default:
 ``dragon-3`` — ``arete-dragon3-e01c1e96e728`` on ``Duckets/Arete-27B-MLX-4bit`` for
 32 GB+ Macs, or ``Qwen3.5-9B-4bit`` for 16 GB Macs), verifies SHA-256 before
-extracting, creates an isolated ``uv`` venv with the latest tested ``mlx-lm``,
+extracting, creates an isolated ``uv`` venv with exactly the packages of :data:`PACKAGES`,
 and exposes an OpenAI-compatible loopback API (``127.0.0.1:8787/v1``) for
 ``sanctum yoda`` and local tools.
 """
@@ -68,6 +68,9 @@ DEFAULT_DRAGON_URL = (
     "dragon-3/sanctum-dragon-guest.zip"
 )
 DEFAULT_DRAGON_SHA256 = "6830c387450f4c49d2a85fb6dac85334b81742cb18c92d9e980d7cf0c98ea109"
+# mlx-lm and every package behind it, each with 1 version and its checksums.
+# `make dragon-packages` renews the file.
+PACKAGES = Path(__file__).resolve().parents[1] / "data" / "dragon-packages.txt"
 DEFAULT_MLX_LM_VERSION = "0.32.2"
 DEFAULT_DRAGON_PORT = 8787
 MODEL_27B = "Duckets/Arete-27B-MLX-4bit"
@@ -170,7 +173,8 @@ def fetch_latest_dragon_release(
         "dragon_adapter": str(data.get("dragon_adapter") or DEFAULT_DRAGON_ADAPTER).strip(),
         "dragon_url": url,
         "dragon_sha256": sha,
-        "mlx_lm_version": str(data.get("mlx_lm_version") or DEFAULT_MLX_LM_VERSION).strip(),
+        # Not from the feed: only the version in PACKAGES comes with checksums.
+        "mlx_lm_version": DEFAULT_MLX_LM_VERSION,
     }
 
 
@@ -282,7 +286,18 @@ def _download_and_verify_bundle(
         return actual_sha
 
 
-def _ensure_venv(target_dir: Path, mlx_lm_version: str) -> Path:
+def _has_other_packages(mf: dict[str, Any]) -> bool:
+    """True for a Python Dragon whose packages are not the ones of :data:`PACKAGES`.
+
+    The Rust brain has none. An mlx-lm that is newer than ours stays: no update goes back."""
+    return (
+        mf.get("runtime") != "sanctum-mlx-rust"
+        and mf.get("packages_sha256") != _sha256_file(PACKAGES)
+        and not release_feed.is_newer(str(mf.get("mlx_lm_version") or ""), DEFAULT_MLX_LM_VERSION)
+    )
+
+
+def _ensure_venv(target_dir: Path) -> Path:
     uv_bin = shutil.which("uv")
     if not uv_bin:
         brew_bin = shutil.which("brew")
@@ -296,10 +311,9 @@ def _ensure_venv(target_dir: Path, mlx_lm_version: str) -> Path:
     py_bin = venv_dir / "bin" / "python"
     if not py_bin.is_file():
         subprocess.run([uv_bin, "venv", "--python", "3.12", str(venv_dir)], check=True)
-    subprocess.run(
-        [uv_bin, "pip", "install", "--python", str(py_bin), f"mlx-lm=={mlx_lm_version}"],
-        check=True,
-    )
+    # Only finished packages: to build one, uv would fetch build tools that nobody checked.
+    exactly = ["--require-hashes", "--only-binary", ":all:", "-r", str(PACKAGES)]
+    subprocess.run([uv_bin, "pip", "install", "--python", str(py_bin), *exactly], check=True)
     return py_bin
 
 
@@ -338,7 +352,7 @@ def update_dragon_if_needed(
     dry_run: bool = False,
     transport: httpx.BaseTransport | None = None,
 ) -> tuple[bool, str]:
-    """Check and apply latest Dragon release + mlx-lm if installed.
+    """Check and apply latest Dragon release + our Python packages if installed.
 
     Returns ``(ok, human_summary)``. Never raises.
     """
@@ -360,19 +374,23 @@ def update_dragon_if_needed(
     needs_bundle = (
         release_feed.is_newer(new_tag, cur_tag) or cur_sha.lower() != latest["dragon_sha256"].lower()
     )
-    # The Rust brain does not use mlx-lm.
-    needs_mlx = not is_rust_runtime and release_feed.is_newer(latest["mlx_lm_version"], cur_mlx)
+    needs_packages = _has_other_packages(mf)
 
-    if not needs_bundle and not needs_mlx:
+    if not needs_bundle and not needs_packages:
         return True, f"already up-to-date ({cur_tag} · mlx-lm {cur_mlx})"
-    new_mlx = latest["mlx_lm_version"] if needs_mlx else cur_mlx
+    new_mlx = latest["mlx_lm_version"] if needs_packages else cur_mlx
 
     if dry_run:
+        if not needs_bundle:
+            return True, f"would renew the Python packages of {cur_tag} (mlx-lm {new_mlx})"
         return (
             True,
             f"would upgrade {cur_tag or '?'} -> {new_tag} "
             f"(mlx-lm {cur_mlx or '?'} -> {new_mlx or '?'})",
         )
+    done = f"renewed the Python packages of {cur_tag}"
+    if needs_bundle:
+        done = f"upgraded {cur_tag} -> {new_tag}"
 
     was_running = _dragon_health() is not None
     try:
@@ -393,8 +411,9 @@ def update_dragon_if_needed(
                     if dst_ad.exists():
                         shutil.rmtree(dst_ad)
                     shutil.copytree(src_ad, dst_ad)
-        if needs_mlx:
-            _ensure_venv(target, new_mlx)
+        if needs_packages:
+            _ensure_venv(target)
+            mf["packages_sha256"] = _sha256_file(PACKAGES)
 
         mf.update(
             {
@@ -409,7 +428,7 @@ def update_dragon_if_needed(
         if is_rust_runtime:
             from sanctum_cli.commands import haus_cmd
 
-            done, needed = f"upgraded {cur_tag} -> {new_tag}", (upkeep.PROXY, upkeep.BRAIN)
+            needed = (upkeep.PROXY, upkeep.BRAIN)
             refused = upkeep.restart([upkeep.BRAIN])[upkeep.BRAIN]
             if refused not in ("", upkeep.STOPPED):
                 return False, f"{done}, but macOS did not restart the brain: {refused}"
@@ -425,12 +444,8 @@ def update_dragon_if_needed(
             return True, f"{done}, and it answered in {answer.seconds:.1f}s"
         if was_running:
             _stop_server_process()
-            return (
-                True,
-                f"upgraded {cur_tag} -> {new_tag} "
-                "(stopped old server; restart with `sanctum dragon start`)",
-            )
-        return True, f"upgraded {cur_tag} -> {new_tag} (mlx-lm {new_mlx})"
+            return True, f"{done} (stopped old server; restart with `sanctum dragon start`)"
+        return True, f"{done} (mlx-lm {new_mlx})"
     except Exception as exc:
         return False, f"failed: {exc}"
 
@@ -508,7 +523,7 @@ def dragon_install(
 
     console.print(f"[bold]Step 2.[/] Setting up isolated Python venv (mlx-lm=={latest['mlx_lm_version']})…")
     try:
-        _ensure_venv(target, latest["mlx_lm_version"])
+        _ensure_venv(target)
     except Exception as exc:
         console.print(f"[red]Venv setup failed:[/] {exc}")
         raise typer.Exit(code=1) from exc
@@ -520,6 +535,7 @@ def dragon_install(
             "champion_id": latest["dragon_adapter"],
             "zip_sha256": actual_sha,
             "mlx_lm_version": latest["mlx_lm_version"],
+            "packages_sha256": _sha256_file(PACKAGES),
             "tier": chosen_tier,
             "model_id": model_id,
             "installed_at": datetime.now(UTC).isoformat(),
@@ -539,7 +555,7 @@ def dragon_install(
     )
 
 
-@app.command("update", help="Update the installed Dragon champion adapter and mlx-lm to latest.")
+@app.command("update", help="Update the champion adapter of the installed Dragon, and the packages of a Python Dragon.")
 def dragon_update(
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Check only, do not apply.")] = False,
 ) -> None:
@@ -806,10 +822,7 @@ def dragon_status(
         feed_error = str(exc)
     update_available = bool(mf and latest) and (
         release_feed.is_newer(latest["dragon_tag"], str(mf.get("release_tag") or ""))
-        or (
-            mf.get("runtime") != "sanctum-mlx-rust"
-            and release_feed.is_newer(latest["mlx_lm_version"], str(mf.get("mlx_lm_version") or ""))
-        )
+        or _has_other_packages(mf)
     )
     info = {
         "installed": bool(mf) or haus_cmd.is_rust_suite_installed(),

@@ -78,9 +78,12 @@ def test_public_http_url_is_refused() -> None:
     assert url_is_allowed("http://127.0.0.1:8788/v1/file")
     # ip-allow: Tailscale CGNAT example, not a host address
     assert url_is_allowed("http://100.64.0.2:8788/v1/file")
+    # ip-allow: Tailscale CGNAT example, not a host address
+    assert url_is_allowed("http://[::ffff:100.64.0.2]:8788/v1/file")
     assert url_is_allowed("https://example.ts.net/v1/file")
     assert not url_is_allowed("http://8.8.8.8/v1/file")
     assert not url_is_allowed("http://169.254.169.254/latest")
+    assert not url_is_allowed("http://[::ffff:169.254.169.254]/latest")
     assert not url_is_allowed("file:///etc/passwd")
 
 

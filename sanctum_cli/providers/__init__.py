@@ -11,6 +11,7 @@ from sanctum_cli.providers.base import (
     Provider,
     Usage,
     is_key_problem,
+    is_outage,
 )
 from sanctum_cli.providers.registry import make_provider
 
@@ -23,5 +24,6 @@ __all__ = [
     "Provider",
     "Usage",
     "is_key_problem",
+    "is_outage",
     "make_provider",
 ]

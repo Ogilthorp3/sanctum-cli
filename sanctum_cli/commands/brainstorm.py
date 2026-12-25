@@ -99,7 +99,6 @@ import math
 import os
 import ssl
 import subprocess
-import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -113,6 +112,7 @@ from rich.markup import escape
 from rich.panel import Panel
 
 from sanctum_cli import config, telemetry
+from sanctum_cli.commands import chat
 from sanctum_cli.commands.council import COUNCIL_SEAT_MODELS
 from sanctum_cli.errors import (
     LocalError,
@@ -120,8 +120,6 @@ from sanctum_cli.errors import (
     ProviderError,
     SanctumError,
     UserError,
-    not_plain_text,
-    plain_text,
 )
 from sanctum_cli.haus import haus_required
 from sanctum_cli.providers.base import lines_of
@@ -1246,28 +1244,11 @@ def _bumped_tokens(tokens: int) -> int:
 
 
 def _resolve_topic(topic: str | None, file: Path | None) -> str:
-    if topic and file:
-        raise UserError("pass either a positional topic or --file, not both")
-    if file is not None:
-        try:
-            text = file.read_text(encoding="utf-8")
-        except UnicodeDecodeError as exc:
-            raise not_plain_text(str(file)) from exc
-        except OSError as exc:
-            raise UserError(f"cannot read --file {file}: {exc}", fix="check the path and permissions") from exc
-    elif topic is not None:
-        text = topic
-    else:
-        if sys.stdin.isatty():
-            raise UserError("no topic provided",
-                            fix='pass a topic: sanctum brainstorm "..."  (or pipe text on stdin)')
-        try:
-            text = sys.stdin.read()
-        except UnicodeDecodeError as exc:
-            raise not_plain_text("the text from the pipe") from exc
+    text = chat.whole_text(topic, file)
     if not text.strip():
-        raise UserError("empty topic", fix='pass a non-empty topic: sanctum brainstorm "..."')
-    return plain_text(text)
+        raise UserError("no topic provided",
+                        fix='pass a topic: sanctum brainstorm "..."  (or pipe text on stdin)')
+    return text
 
 
 def _select_seats(seats: str | None) -> list[str]:
@@ -1414,6 +1395,8 @@ def _is_connect_error(error: str | None) -> bool:
 
 def _failure_fix(results: list[SeatResult]) -> str:
     """Fix text chosen by WHY the seats failed — not a blanket 'check routing'."""
+    if all("HTTP 413" in (r.error or "") for r in results):
+        return "this text is too long for the model. Give it a shorter one"
     outcomes = {_outcome_of(r) for r in results}
     hints = []
     if Outcome.TIMEOUT in outcomes:
@@ -1567,7 +1550,8 @@ def _summon(
     except Exception as exc:
         raise LocalError(
             f"council fan-out failed: {type(exc).__name__}: {exc}",
-            fix="this is a CLI bug — re-run with --traceback and report it",
+            fix="this is a bug in sanctum. Run `sanctum --traceback brainstorm ...` "
+            "and report what it says",
         ) from exc
 
 

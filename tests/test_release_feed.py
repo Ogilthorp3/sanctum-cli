@@ -44,9 +44,8 @@ def _have_suite(tag: str, sha: str = haus_cmd.DEFAULT_RUST_SHA256) -> None:
 
 
 def _have_dragon(tag: str, sha: str = dragon_cmd.DEFAULT_DRAGON_SHA256, **more: str) -> None:
-    dragon_cmd.save_manifest(
-        {"release_tag": tag, "zip_sha256": sha, "mlx_lm_version": "0.32.2", **more}
-    )
+    has = {"mlx_lm_version": "0.32.2", "packages_sha256": dragon_cmd._sha256_file(dragon_cmd.PACKAGES)}
+    dragon_cmd.save_manifest({"release_tag": tag, "zip_sha256": sha, **has, **more})
 
 
 def _down(_request: httpx.Request) -> httpx.Response:

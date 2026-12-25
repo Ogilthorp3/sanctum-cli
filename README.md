@@ -131,9 +131,11 @@ gh attestation verify sanctum_cli-*.whl --repo sanctum-haus/sanctum-cli
 ```bash
 git clone https://github.com/sanctum-haus/sanctum-cli.git
 cd sanctum-cli
-make install   # needs uv, Python 3.12, and restic
+make install   # needs uv, Python 3.12, and restic 0.17.1 or newer
 make check     # style, types, and all tests; on a Mac only
 ```
+
+Homebrew gives users Python 3.12. All versions from 3.11 to 3.15 work, for example with `make install PYTHON=python3.15`.
 
 Then read [how to contribute](https://github.com/sanctum-haus/.github/blob/main/CONTRIBUTING.md). You do not need to write code to help: a clear bug report is worth as much.
 

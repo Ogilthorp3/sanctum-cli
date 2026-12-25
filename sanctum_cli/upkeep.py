@@ -48,6 +48,8 @@ PORTS = {PROXY: 4040, BRAIN: 1337, "haus.sanctum.mlx-coder": 3301}
 # These services read only ca.crt, so only a new CA concerns them.
 CA_READERS = ("haus.sanctum.triage", "haus.sanctum.watchdog", "haus.sanctum.yoda-signal")
 STOPPED = "stopped"
+# Only root can restart a service of the system, such as the proxy after `sanctum service-user install`.
+AS_ROOT = "sudo launchctl kickstart -k system/"
 
 LOG_BYTES = 10_000_000
 PROXY_LOG_DAYS = 30
@@ -137,6 +139,23 @@ def _pem_key(key: ec.EllipticCurvePrivateKey) -> bytes:
     )
 
 
+def _key_mode(old_key: Path) -> int:
+    """Only the owner can read a new key.
+
+    1 exception: the proxy of ``sanctum service-user install`` is another user. When its group could
+    read the old key, it can read the new one too. Else the proxy could not start again.
+    """
+    try:
+        old, folder = old_key.stat(), old_key.parent.stat()
+    except OSError:
+        return 0o600
+    # A new file gets the group of its folder. A key that everybody could read was open to it too.
+    shared = old.st_mode & stat.S_IROTH or (
+        old.st_mode & stat.S_IRGRP and old.st_gid == folder.st_gid
+    )
+    return 0o640 if shared and _system_has(PROXY) else 0o600
+
+
 def _new_leaves(
     paths: dict[str, Path], ca_key: ec.EllipticCurvePrivateKey, days: int
 ) -> list[tuple[Path, bytes, int]]:
@@ -150,8 +169,8 @@ def _new_leaves(
         ("client", "sanctum-client", ExtendedKeyUsageOID.CLIENT_AUTH),
         ("server", "localhost", ExtendedKeyUsageOID.SERVER_AUTH),
     ):
-        key = ec.generate_private_key(ec.SECP384R1())
-        files.append((paths[f"{side}_key"], _pem_key(key), 0o600))
+        key, key_file = ec.generate_private_key(ec.SECP384R1()), paths[f"{side}_key"]
+        files.append((key_file, _pem_key(key), _key_mode(key_file)))
         files.append(
             (paths[f"{side}_cert"], _certificate(common_name, key, ca_key, days, usage), 0o644)
         )
@@ -238,6 +257,10 @@ def _fits(
     """True when the certificate belongs to this key, and this CA signed it."""
     if cert is None or key is None or cert.public_key() != key.public_key():
         return False
+    return _signed(ca, cert)
+
+
+def _signed(ca: x509.Certificate, cert: x509.Certificate) -> bool:
     try:
         cert.verify_directly_issued_by(ca)
     except (InvalidSignature, TypeError, ValueError):
@@ -324,7 +347,7 @@ def renew_at_install(certs_dir: Path) -> tuple[bool, str]:
 
 
 def restart(labels: Iterable[str]) -> dict[str, str]:
-    """Restart background services. Per label: empty, or ``STOPPED``, or what launchctl said.
+    """Restart services of the user's session. Per label: empty, ``STOPPED``, or what launchctl said.
 
     ``STOPPED`` means that launchd does not know the service, for example after
     ``sanctum haus stop``. It reads the files of now when somebody starts it.
@@ -361,14 +384,41 @@ def _shown(port: int) -> x509.Certificate | None:
         return None
 
 
-def _time_left(labels: Iterable[str], now: dt.datetime) -> dict[str, dt.timedelta]:
-    """How long the certificate of each service still lasts, when it answers with one of ours."""
+def _time_left(
+    labels: Iterable[str], now: dt.datetime, certs_dir: Path
+) -> dict[str, dt.timedelta]:
+    """How long the certificate of each service still lasts, when it answers with one of ours.
+
+    No time at all when the CA on the disk did not sign it. Then no client accepts it.
+    """
+    ca = _read_certificate(certs_dir / "ca.crt")
     shown = {label: _shown(PORTS[label]) for label in labels if label in PORTS}
     return {
-        label: cert.not_valid_after_utc - now
+        label: cert.not_valid_after_utc - now if ca and _signed(ca, cert) else dt.timedelta()
         for label, cert in shown.items()
         if cert is not None and cert.issuer == _name(CA_NAME)
     }
+
+
+def _system_has(label: str) -> bool:
+    """True when launchd has this service for the whole Mac. :func:`restart` cannot reach it there."""
+    try:
+        done = subprocess.run(
+            ["launchctl", "print", f"system/{label}"], capture_output=True, timeout=20, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def _waits_for_the_user(now: dt.datetime, certs_dir: Path) -> str:
+    """The services of the system that still show an old certificate, each with the command."""
+    return " ".join(
+        f"The certificates are new, but {label} still shows an old one. It is a service of the "
+        f"system, so Sanctum cannot restart it. Run `{AS_ROOT}{label}`."
+        for label, left in _time_left(PORTS, now, certs_dir).items()
+        if left < RENEW and _system_has(label)
+    )
 
 
 def _proxy_answers(timeout_s: float = 60.0) -> bool:
@@ -380,7 +430,9 @@ def _proxy_answers(timeout_s: float = 60.0) -> bool:
     return True
 
 
-def _restart_and_ask(labels: list[str], now: dt.datetime, *, has_brain: bool) -> str:
+def _restart_and_ask(
+    labels: list[str], now: dt.datetime, certs_dir: Path, *, has_brain: bool
+) -> str:
     """Let the services read the new files. Empty when a connection works again."""
     outcome = restart(labels)
     refused = [f"{label} ({said})" for label, said in outcome.items() if said not in ("", STOPPED)]
@@ -389,6 +441,8 @@ def _restart_and_ask(labels: list[str], now: dt.datetime, *, has_brain: bool) ->
             f"The certificates are new, but macOS did not restart {', '.join(refused)}. "
             "Run `sanctum haus start`."
         )
+    if waiting := _waits_for_the_user(now, certs_dir):
+        return waiting
     running = {label for label in PORTS if outcome.get(label) != STOPPED}
     if has_brain and {PROXY, BRAIN} <= running:
         try:
@@ -403,7 +457,7 @@ def _restart_and_ask(labels: list[str], now: dt.datetime, *, has_brain: bool) ->
             f"The certificates are new, but the proxy on port {PORTS[PROXY]} does not answer. "
             "Run `sanctum haus start`."
         )
-    old = [label for label, left in _time_left(labels, now).items() if left < RENEW]
+    old = [label for label, left in _time_left(labels, now, certs_dir).items() if left < RENEW]
     if old:
         return (
             f"The certificates are new, but {', '.join(old)} still shows an old one after a "
@@ -429,13 +483,14 @@ def _care_for_certificates(
         labels = [*PORTS, *(CA_READERS if found.signer is None else ())]
     else:
         # After a run that stopped halfway, a service can still hold the old certificate.
-        old = {k: left for k, left in _time_left(PORTS, now).items() if left < RENEW}
+        left_now = _time_left(PORTS, now, root / "certs")
+        old = {label: left for label, left in left_now.items() if left < RENEW}
         if not old and not failed_before:
             return ""
         if old and not night and min(old.values()) >= ANY_HOUR:
             return None
         labels = list(old)
-    return _restart_and_ask(labels, now, has_brain=has_brain)
+    return _restart_and_ask(labels, now, root / "certs", has_brain=has_brain)
 
 
 # ── The logs ─────────────────────────────────────────────────────────
@@ -521,12 +576,15 @@ def _open_problems(state: dict[str, dict[str, str]]) -> list[str]:
     return [entry["problem"] for entry in state.values() if entry.get("problem")]
 
 
-def _show_on_screen(text: str) -> None:
-    """A message on the screen, because nobody reads the log of a background job."""
-    script = 'display notification (item 1 of argv) with title "Sanctum"'
+def show_on_screen(text: str, title: str = "Sanctum") -> None:
+    """A message on the screen, because nobody reads the log of a background job.
+
+    The words are arguments, never a part of the script.
+    """
+    script = "display notification (item 2 of argv) with title (item 1 of argv)"
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         subprocess.run(
-            ["/usr/bin/osascript", "-e", "on run argv", "-e", script, "-e", "end run", text],
+            ["/usr/bin/osascript", "-e", "on run argv", "-e", script, "-e", "end run", title, text],
             capture_output=True,
             timeout=20,
             check=False,
@@ -557,10 +615,16 @@ def run(
         "certificates": certificates,
         "logs": lambda: _care_for_logs(root, now),
     }
+
+    def look_again(name: str, problem: str) -> bool:
+        """Can this problem of today be gone, without a word to Sanctum?"""
+        if name == "services":  # macOS can take a lost service back, for example after a restart
+            return bool(problem)
+        return AS_ROOT in problem and not _waits_for_the_user(now, root / "certs")
+
     for name, work in parts.items():
         before = state.get(name, {}) if state.get(name, {}).get("day") == today else {}
-        # macOS can take a lost service back, for example after a restart. So look at it each time.
-        if before and not (name == "services" and before.get("problem")):
+        if before and not look_again(name, before.get("problem", "")):
             continue
         try:
             problem = work()
@@ -577,7 +641,7 @@ def run(
             # from now, does the same work again. It must not say the same again.
             speak = now.hour % 4 == 0 and now.minute < 5
         if problem and speak:
-            _show_on_screen(problem)
+            show_on_screen(problem)
     return _open_problems(state)
 
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -537,9 +538,32 @@ _check_root_owner_perms() {{
   return 0
 }}
 
+# Checks each step on the way to a file: the folders, the links, and where they lead.
+_is_way_of_root() {{
+  _rest="$1"
+  _at=""
+  _links=0
+  while [ -n "$_rest" ]; do
+    _part="${{_rest%%/*}}"
+    case "$_rest" in */*) _rest="${{_rest#*/}}" ;; *) _rest="" ;; esac
+    case "$_part" in ''|.) continue ;; ..) _at="${{_at%/*}}"; continue ;; esac
+    _check_root_owner_perms "$_at/$_part" || return 1
+    if [ -L "$_at/$_part" ]; then
+      _links=$((_links + 1))
+      [ "$_links" -le 32 ] || return 1
+      _to=$(/usr/bin/readlink "$_at/$_part") || return 1
+      case "$_to" in /*) _at="" ;; esac
+      _rest="$_to/$_rest"
+    else
+      _at="$_at/$_part"
+    fi
+  done
+}}
+
 _is_root_trusted() {{
   _target="$1"
   [ -n "$_target" ] || return 1
+  _is_way_of_root "$_target" || return 1
   if [ -L "$_target" ]; then
     _sinfo=$(/usr/bin/stat -f '%u %Lp' "$_target" 2>/dev/null) || return 1
     _suid="${{_sinfo%% *}}"
@@ -568,6 +592,7 @@ _is_root_trusted() {{
   if [ "$_hdr" = "#!" ]; then
     _shebang=$(/usr/bin/head -n 1 "$_resolved" 2>/dev/null | /usr/bin/sed 's/^#![[:space:]]*//' | /usr/bin/awk '{{print $1}}')
     [ -n "$_shebang" ] || return 1
+    _is_way_of_root "$_shebang" || return 1
     _sreal=$(/bin/realpath "$_shebang" 2>/dev/null) || return 1
     [ -f "$_sreal" ] && [ -x "$_sreal" ] || return 1
     _check_root_owner_perms "$_shebang" || return 1
@@ -667,6 +692,53 @@ else
 fi
 exit 0
 """
+
+# Where the job looks for sanctum, in this order.
+HEAL_PROGRAMS = (
+    _HEAL_STATE_DIR / "bin/sanctum",
+    Path("/usr/local/bin/sanctum"),
+    Path("/opt/homebrew/bin/sanctum"),
+)
+# The lines of the wrapper that decide if root may run a program. The install and `net status` ask
+# these same lines, so they can never disagree with the job.
+_OWNER_CHECK = HEAL_WRAPPER[
+    HEAL_WRAPPER.index("_check_root_owner_perms()") : HEAL_WRAPPER.index('if [ "$(/usr/bin/id -u)"')
+]
+
+
+def _root_may_run(program: Path) -> bool:
+    argv = ["/bin/bash", "-c", f'{_OWNER_CHECK}\n_is_root_trusted "$1"', "bash", str(program)]
+    return subprocess.run(argv, capture_output=True, check=False).returncode == 0
+
+
+def why_the_job_refuses() -> str | None:
+    """Why the job runs no sanctum on this Mac, in words for the user. None: it runs one."""
+    refused = []
+    for program in HEAL_PROGRAMS:
+        try:
+            program.open("rb").close()
+        except PermissionError:
+            return None  # only root can look, so nobody else can say it
+        except OSError:
+            if not program.is_symlink():
+                continue
+        if _root_may_run(program):
+            return None
+        refused.append(program)
+    if not refused:
+        places = [str(program.parent) for program in HEAL_PROGRAMS]
+        return (
+            "It runs as root, so it looks for sanctum only in "
+            f"{', '.join(places[:-1])} and {places[-1]}. There is none"
+        )
+    reason = (
+        "It runs as root, so it only starts a program that root owns and that nobody else can "
+        f"change. {refused[0]} is not one"
+    )
+    if "homebrew" in refused[0].parts:
+        reason += ". Homebrew needs it that way, so do not change its owner"
+    return reason
+
 
 # The LaunchDaemon template. launchd does NOT expand ``~``, so the wrapper path +
 # error-log path MUST be absolute — :func:`render_heal_plist` fills them. Mirrors

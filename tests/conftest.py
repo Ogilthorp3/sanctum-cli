@@ -131,8 +131,8 @@ def _home_is_never_the_operators(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
     Two more escape HOME. The default instance file is resolved at import time, so without
     ``SANCTUM_INSTANCE_FILE`` every test reads the developer's real ``instance.yaml`` (and a
-    satellite's ``instance.role`` silently regrades every tier test). And
-    ``service_user.operator_home()`` finds the login user through ``pwd``, so anything that
+    satellite's ``instance.role`` silently regrades every tier test). And under sudo,
+    ``service_user.operator_home()`` finds the person through ``pwd``, so anything that
     materializes the service plists (``onboard --recipe operator --yes``) would write them into
     the real ``~/.sanctum/launchdaemons``. Both point at the fake home instead.
     """

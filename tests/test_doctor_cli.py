@@ -322,7 +322,7 @@ cli:
         return f"{account}:{service}"
 
     def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        seen_envs.append(dict(kwargs["env"]))  # type: ignore[arg-type]
+        seen_envs.append(dict(kwargs.get("env") or {}))  # type: ignore[call-overload]
         return _completed(stdout="[]")
 
     with (

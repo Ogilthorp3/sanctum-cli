@@ -24,6 +24,7 @@ from sanctum_cli import config
 from sanctum_cli.cli import app
 from sanctum_cli.commands import init_cmd
 from sanctum_cli.errors import ExitCode
+from tests.bad_dates import why_not
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -627,7 +628,7 @@ def test_init_help_describes_the_in_place_edit() -> None:
         pytest.param(
             b"instance:\n  name: Box\n  slug: box\nsince: 2026-02-30\n",
             "cannot read {target}: 2026-02-30 on line 4 is not a valid date "
-            "(day is out of range for month)",
+            f"({why_not(2026, 2, 30)})",
             id="impossible-date",
         ),
         pytest.param(

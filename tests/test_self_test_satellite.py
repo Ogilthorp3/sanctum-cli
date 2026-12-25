@@ -14,10 +14,8 @@ CA, so the router's TLS keys (``ca_cert_path`` / ``client_cert_path`` /
 from __future__ import annotations
 
 import contextlib
-import datetime
 import gc
 import http.server
-import ipaddress
 import json
 import socketserver
 import ssl
@@ -28,13 +26,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import pytest
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from cryptography.hazmat.primitives import serialization
 from rich.console import Console
 from typer.testing import CliRunner
 
+from sanctum_cli import upkeep
 from sanctum_cli.cli import app
 from sanctum_cli.commands import self_test as st
 
@@ -272,73 +268,24 @@ class _PKI:
 
 
 def _mint_pki(d: Path) -> _PKI:
-    """CA + a 127.0.0.1 server leaf + a client leaf (plain and encrypted key)."""
-    now = datetime.datetime.now(datetime.UTC)
-    ca_key = ec.generate_private_key(ec.SECP256R1())
-    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "satellite-test-ca")])
-    ca = (
-        x509.CertificateBuilder()
-        .subject_name(ca_name)
-        .issuer_name(ca_name)
-        .public_key(ca_key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - datetime.timedelta(days=1))
-        .not_valid_after(now + datetime.timedelta(days=2))
-        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-        .sign(ca_key, hashes.SHA256())
+    """The certificates that an install makes, and the client key again with a passphrase."""
+    paths = upkeep.mint_local_pki(d)
+    client_key = serialization.load_pem_private_key(paths["client_key"].read_bytes(), None)
+    encrypted = d / "client-encrypted.key"
+    encrypted.write_bytes(
+        client_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.BestAvailableEncryption(b"correct horse"),
+        )
     )
-
-    def leaf(
-        cn: str, usage: x509.ObjectIdentifier, ip: str | None = None
-    ) -> tuple[ec.EllipticCurvePrivateKey, x509.Certificate]:
-        key = ec.generate_private_key(ec.SECP256R1())
-        builder = (
-            x509.CertificateBuilder()
-            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
-            .issuer_name(ca_name)
-            .public_key(key.public_key())
-            .serial_number(x509.random_serial_number())
-            .not_valid_before(now - datetime.timedelta(days=1))
-            .not_valid_after(now + datetime.timedelta(days=2))
-            .add_extension(x509.ExtendedKeyUsage([usage]), critical=False)
-        )
-        if ip:
-            builder = builder.add_extension(
-                x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(ip))]),
-                critical=False,
-            )
-        return key, builder.sign(ca_key, hashes.SHA256())
-
-    def cert_pem(cert: x509.Certificate, name: str) -> Path:
-        p = d / name
-        p.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-        return p
-
-    def key_pem(
-        key: ec.EllipticCurvePrivateKey, name: str, passphrase: bytes | None = None
-    ) -> Path:
-        enc: serialization.KeySerializationEncryption = (
-            serialization.BestAvailableEncryption(passphrase)
-            if passphrase
-            else serialization.NoEncryption()
-        )
-        p = d / name
-        p.write_bytes(
-            key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, enc)
-        )
-        p.chmod(0o600)
-        return p
-
-    d.mkdir(parents=True, exist_ok=True)
-    server_key, server = leaf("127.0.0.1", ExtendedKeyUsageOID.SERVER_AUTH, ip="127.0.0.1")
-    client_key, client = leaf("satellite-client", ExtendedKeyUsageOID.CLIENT_AUTH)
     return _PKI(
-        ca=cert_pem(ca, "ca.crt"),
-        server_cert=cert_pem(server, "server.crt"),
-        server_key=key_pem(server_key, "server.key"),
-        client_cert=cert_pem(client, "client.crt"),
-        client_key=key_pem(client_key, "client.key"),
-        client_key_encrypted=key_pem(client_key, "client-encrypted.key", b"correct horse"),
+        ca=paths["ca_cert"],
+        server_cert=paths["server_cert"],
+        server_key=paths["server_key"],
+        client_cert=paths["client_cert"],
+        client_key=paths["client_key"],
+        client_key_encrypted=encrypted,
     )
 
 

@@ -9,12 +9,15 @@ fires the non-mutating validate but NEVER the mutating push.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
+import pytest
 from typer.testing import CliRunner
 
+from sanctum_cli import config, keychain
 from sanctum_cli.cli import app
+from sanctum_cli.commands import crypto_cmd, node, tailnet
 from sanctum_cli.net.tailnet import (
     AclDrift,
     CredState,
@@ -25,8 +28,6 @@ from sanctum_cli.net.tailnet import (
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 runner = CliRunner()
 
@@ -133,6 +134,146 @@ def test_doctor_never_crashes_when_every_probe_fails() -> None:
         result = runner.invoke(app, ["tailnet", "doctor"])
     assert result.exit_code == 0, result.stdout
     assert "UNKNOWN" in result.stdout
+
+
+# ─── doctor: what nobody set up is no fault ───────────────────────────
+
+
+@pytest.fixture
+def new_mac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A Mac that never had Tailscale. The probes are the real ones."""
+    for name in (
+        "SANCTUM_TAILNET_PEER",
+        "SANCTUM_PROVIDERS_FILE",
+        "TS_OAUTH_CLIENT_ID",
+        "TS_OAUTH_SECRET",
+        "TS_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(tailnet, "_ifconfig_text", lambda: "en0:\n\tinet 192.168.1.42 netmask")
+    monkeypatch.setattr(tailnet, "_tailscale_bin", lambda: None)
+    monkeypatch.setattr(tailnet, "_magicdns_suffix", lambda: "")
+    monkeypatch.setattr(tailnet, "_LAUNCH_DAEMONS", tmp_path, raising=False)
+    monkeypatch.setattr(tailnet, "_api_request", _Api())
+    monkeypatch.setattr(crypto_cmd, "_resolve_tailscale", lambda: None)
+    monkeypatch.setattr(keychain, "exists", lambda _account, _service: False)
+    return tmp_path
+
+
+def _doctor(*options: str) -> tuple[str, dict[str, tuple[str, str]]]:
+    result = runner.invoke(app, ["tailnet", "doctor", "--json", *options])
+    assert result.exit_code == 0, result.output
+    data: dict[str, Any] = json.loads(result.stdout)
+    return data["overall"], {r["label"]: (r["status"], r["detail"]) for r in data["rows"]}
+
+
+def test_a_mac_without_tailscale_has_no_fault(new_mac: Path) -> None:
+    overall, rows = _doctor()
+    assert overall == "NOT SET UP"
+    assert len(rows) == 5 and {status for status, _ in rows.values()} == {"NOT_SET_UP"}
+    assert rows["Tailnet"][1].endswith("To set it up, run: sanctum setup")
+
+    shown = runner.invoke(app, ["tailnet", "doctor"])
+    assert shown.exit_code == 0, shown.output
+    assert "Tailnet — NOT SET UP" in shown.stdout and "NOT_SET_UP" not in shown.stdout
+    assert "DOWN" not in shown.stdout and "DEGRADED" not in shown.stdout
+
+
+@pytest.mark.parametrize(
+    "trace",
+    [
+        *("program", "peer", "settings", "policy", "launchd", "api key", "keychain", "custody"),
+        *("studio", "100.64.0.9", "studio.tailnet-abc.ts.net"),
+    ],
+)
+def test_a_tailscale_that_was_set_up_and_is_away_is_a_fault(
+    new_mac: Path, monkeypatch: pytest.MonkeyPatch, trace: str
+) -> None:
+    next_step = "sanctum setup"
+    match trace:
+        case "program":
+            monkeypatch.setattr(crypto_cmd, "_resolve_tailscale", lambda: "/a/tailscale")
+            next_step = "sudo tailscale up"
+        case "peer":
+            monkeypatch.setenv("SANCTUM_TAILNET_PEER", "alice-mbp")
+        case "settings":
+            config.instance_path().write_text("tailnet: {peer: alice-mbp}\n", encoding="utf-8")
+        case "policy":
+            monkeypatch.setattr(tailnet, "_DEFAULT_ACL_PATH", new_mac / "acl.hujson")
+            (new_mac / "acl.hujson").write_text("{}", encoding="utf-8")
+        case "launchd":  # an update of Homebrew can take the program away, and this file stays
+            (new_mac / "homebrew.mxcl.tailscale.plist").write_text("", encoding="utf-8")
+        case "api key":
+            monkeypatch.setenv("TS_API_KEY", "a-key")
+        case "keychain":
+            monkeypatch.setattr(keychain, "exists", lambda _a, name: name.startswith("tailscale-"))
+        case "custody":
+            providers = new_mac / "providers.yaml"
+            providers.write_text("sync_mirrors: {tailscale_oauth_id: {}}\n", encoding="utf-8")
+            monkeypatch.setenv("SANCTUM_PROVIDERS_FILE", str(providers))
+        case _:  # another Mac, as `sanctum node adopt` writes it
+            node.register_node("studio", host=trace, user="alex")
+    overall, rows = _doctor()
+    assert overall == "DEGRADED"
+    assert rows["Tailnet"][0] == "DOWN" and rows["Tailnet"][1].endswith(next_step)
+
+
+def test_this_mac_and_one_in_the_home_network_need_no_tailnet(new_mac: Path) -> None:
+    assert runner.invoke(app, ["node", "ensure-hub"]).exit_code == 0
+    node.register_node("studio", host="192.168.1.5", user="alex")
+    assert _doctor()[0] == "NOT SET UP"
+
+
+def test_the_doctor_looks_at_a_peer_that_the_user_names(new_mac: Path) -> None:
+    """Also without Tailscale: the user asks about this one."""
+    overall, rows = _doctor("--peer", "alice-mbp")
+    assert overall == "DEGRADED"
+    assert rows["Peer alice-mbp"][0] == "DOWN"
+
+
+def test_a_credential_that_nobody_made_is_no_fault(
+    new_mac: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tailscale works without one. Only the policy of a tailnet needs it."""
+    monkeypatch.setattr(tailnet, "_ifconfig_text", lambda: "\tinet 100.64.0.7 netmask")
+    overall, rows = _doctor()
+    assert overall == "GREEN"
+    assert rows["Tailnet"][0] == "OK"
+    assert rows["API credential"][0] == rows["Key storage"][0] == "NOT_SET_UP"
+    assert "sanctum tailnet creds" in rows["API credential"][1]
+
+    # Somebody made one, and it is gone.
+    monkeypatch.setattr(tailnet, "_providers_row_present", lambda: True)
+    overall, rows = _doctor()
+    assert overall == "DEGRADED"
+    assert rows["API credential"][0] == "DOWN" and rows["Key storage"][0] == "ATTENTION"
+
+
+# ─── the place of the policy ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize("place", ["none", "settings", "option"])
+def test_a_missing_policy_names_its_place_and_how_to_name_another(
+    new_mac: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    looked_at = ".sanctum/tailnet/acl.hujson"  # with the other settings of Sanctum
+    option: list[str] = []
+    if place == "settings":
+        looked_at = str(new_mac / "my.hujson")
+        config.instance_path().write_text(f"tailnet: {{acl_path: {looked_at}}}", encoding="utf-8")
+    if place == "option":
+        looked_at = str(new_mac / "other.hujson")
+        option = ["--acl", looked_at]
+    result = runner.invoke(app, ["tailnet", "apply", *option])
+    assert result.exit_code == 4, result.output
+    assert f"{looked_at}\n" in result.output
+    assert "--acl <path>" in result.output and "tailnet.acl_path in instance.yaml" in result.output
+
+    if place != "option":  # the doctor has no option for it
+        monkeypatch.setattr(tailnet, "_ifconfig_text", lambda: "\tinet 100.64.0.7 netmask")
+        status, detail = _doctor()[1]["ACL drift"]
+        assert status == "UNKNOWN" and f"{looked_at}. " in detail
+        assert "tailnet.acl_path in instance.yaml" in detail
 
 
 # ─── apply ────────────────────────────────────────────────────────────

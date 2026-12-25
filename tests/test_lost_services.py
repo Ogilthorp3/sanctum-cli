@@ -99,7 +99,7 @@ def whole(launchd: Launchd) -> Launchd:
 @pytest.fixture
 def on_screen(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     said: list[str] = []
-    monkeypatch.setattr(upkeep, "_show_on_screen", said.append)
+    monkeypatch.setattr(upkeep, "show_on_screen", said.append)
     return said
 
 

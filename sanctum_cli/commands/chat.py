@@ -24,7 +24,8 @@ from sanctum_cli import brain, config, haus, proxyd, telemetry
 from sanctum_cli.commands import haus_cmd
 from sanctum_cli.errors import LocalError, ProviderError, UserError, not_plain_text, plain_text
 from sanctum_cli.keychain import KeychainEntryMissingError
-from sanctum_cli.providers import ChatOpts, Message, is_key_problem, make_provider
+from sanctum_cli.providers import ChatOpts, Message, is_key_problem, is_outage, make_provider
+from sanctum_cli.providers.base import without_the_key
 from sanctum_cli.router import Decision, Flags, Intent, route, usual
 
 if TYPE_CHECKING:
@@ -50,6 +51,10 @@ _TOO_LONG = (
 )
 #: So long can a slow command in front of the pipe need for its first word.
 _PIPE_WAIT_S = 3.0
+
+
+class OutageError(ProviderError):
+    """Nobody answers at the provider, and no word of an answer came."""
 
 
 def chat_command(
@@ -104,12 +109,46 @@ def chat_command(
             intent="chat",
             prompt=text,
         )
-        if _goes_through_the_proxy(decision.provider, cfg.cli):
-            answer = brain.patiently(lambda: p.chat(messages, opts))
-        else:
-            notice = f"{decision.provider} is thinking."
-            answer = brain.with_a_notice(lambda: p.chat(messages, opts), notice)
-        say(decision.provider, p, answer, cfg.cli)
+        try:
+            _ask(decision.provider, p, messages, opts, cfg.cli)
+        except OutageError as exc:
+            if not _the_brain_steps_in(decision, cfg.cli):
+                raise
+            who, why = _SET_UP[decision.provider][0], _why(p, cast("Exception", exc.__cause__))
+            print(
+                f"{who} does not answer ({' '.join(why.split())[:160]}). "
+                "The question goes to your local model instead.",
+                file=sys.stderr,
+            )
+            span.set(provider="mlx_local", route_rule=f"outage.{decision.provider}")
+            _ask("mlx_local", open_provider("mlx_local", cfg.cli), messages, opts, cfg.cli)
+
+
+def _ask(
+    name: ProviderName, p: Provider, messages: list[Message], opts: ChatOpts, cfg: config.CliConfig
+) -> None:
+    if _goes_through_the_proxy(name, cfg):
+        answer = brain.patiently(lambda: p.chat(messages, opts))
+    else:
+        answer = brain.with_a_notice(lambda: p.chat(messages, opts), f"{name} is thinking.")
+    say(name, p, answer, cfg)
+
+
+def _the_brain_steps_in(decision: Decision, cfg: config.CliConfig) -> bool:
+    """The usual company is away: may the brain on this Mac answer in its place?
+
+    Not for a provider that the user named for this 1 question. And only our own brain may:
+    another server, or another seat of the proxy, can belong to a company.
+    """
+    named_now = decision.rule.startswith(("flag.", "env.", "intent."))
+    return (
+        not named_now
+        and decision.provider != "mlx_local"
+        and not _nobody_set_it_up(decision.provider, cfg)
+        and _goes_through_the_proxy("mlx_local", cfg)
+        and haus_cmd.answers_on_this_mac(cfg.providers.mlx_local.model)
+        and is_ready("mlx_local", cfg)
+    )
 
 
 def open_provider(name: ProviderName, cfg: config.CliConfig) -> Provider:
@@ -133,7 +172,9 @@ def say(name: ProviderName, p: Provider, answer: Iterator[str], cfg: config.CliC
         return
     except Exception as exc:
         _end_the_line(said_something)
-        msg = f"{name} call failed: {type(exc).__name__}: {brain.reason(exc)}"
+        msg = f"{name} call failed: {type(exc).__name__}: {_why(p, exc)}"
+        if is_outage(exc) and not said_something:
+            raise OutageError(msg, fix=_next_step(name, msg, cfg)) from exc
         raise ProviderError(msg, fix=_next_step(name, msg, cfg)) from exc
     ended = p.stop_reason or ""
     if ended == "refusal":
@@ -153,6 +194,11 @@ def say(name: ProviderName, p: Provider, answer: Iterator[str], cfg: config.CliC
         raise ProviderError(msg, fix=_next_step(name, msg, cfg))
     if ended in _STOPS_THERE:
         print(f"The answer stops there because {_STOPS_THERE[ended]}", file=sys.stderr)
+
+
+def _why(p: Provider, exc: Exception) -> str:
+    """The reason of an error. A company, or a gateway, can quote the key in it."""
+    return without_the_key(brain.reason(exc), getattr(p, "_api_key", None))
 
 
 def _end_the_line(said_something: bool) -> None:
@@ -189,6 +235,19 @@ def usual_provider(cfg: config.CliConfig) -> ProviderName:
     return usual(cfg, local_brain=haus_cmd.is_rust_suite_installed()).provider
 
 
+def two_providers(cfg: config.CliConfig) -> str:
+    """What to say when the settings name 2 providers for the same questions, else ""."""
+    wins, other = cfg.routing.fallback, cfg.default_provider
+    named = cfg.routing.model_fields_set | cfg.model_fields_set
+    if wins == other or not named >= {"fallback", "default_provider"}:
+        return ""
+    return (
+        f"Your settings name 2 providers. `cli.routing.fallback` ({wins}) wins over "
+        f"`cli.default_provider` ({other}). To change that, open {config.instance_path()} and write "
+        "the one that you want in both places."
+    )
+
+
 def is_ready(provider: ProviderName, cfg: config.CliConfig) -> bool:
     """The user set it up, or this Mac has the engine. The brain of our suite needs its model too."""
     if _is_set_up_by_the_user(provider, cfg):
@@ -210,6 +269,11 @@ def _is_set_up_by_the_user(provider: ProviderName, cfg: config.CliConfig) -> boo
     return provider in cfg.providers.model_fields_set and not _goes_through_the_proxy(provider, cfg)
 
 
+def _nobody_set_it_up(provider: ProviderName, cfg: config.CliConfig) -> bool:
+    """Without settings, Claude means a proxy on this Mac, and nobody set one up."""
+    return provider == "claude" and provider not in cfg.providers.model_fields_set
+
+
 def _no_model(wanted: ProviderName | None) -> UserError:
     if wanted in _SET_UP:
         name, step = _SET_UP[wanted]
@@ -225,9 +289,7 @@ def _next_step(provider: ProviderName, problem: str, cfg: config.CliConfig) -> s
     """What the user can do about ``problem``."""
     if provider in _SET_UP:
         no_key = "Keychain entry missing" in problem or is_key_problem(problem)
-        # Without settings, Claude means a proxy on this Mac, and nobody set one up.
-        no_proxy = provider == "claude" and provider not in cfg.providers.model_fields_set
-        if no_key or no_proxy:
+        if no_key or _nobody_set_it_up(provider, cfg):
             return _SET_UP[provider][1]
         if "NotFoundError" in problem:
             return (
@@ -250,11 +312,29 @@ def _next_step(provider: ProviderName, problem: str, cfg: config.CliConfig) -> s
 
 
 def _resolve_prompt(prompt: str | None, file: Path | None) -> str:
-    """The text of ``--file`` or of a pipe, and after it the question."""
+    whole = whole_text(prompt, file)
+    if not whole.strip():
+        msg = "no prompt provided"
+        raise UserError(msg, fix='pass a prompt: sanctum chat "..."  (or pipe text on stdin)')
+    return whole
+
+
+def whole_text(
+    prompt: str | None,
+    file: Path | None = None,
+    *,
+    for_a_slow_command: str = "add `-f /dev/stdin`, which waits",
+) -> str:
+    """The text of ``--file`` or of a pipe, and after it the question.
+
+    ``sanctum council`` and ``sanctum brainstorm`` take a text along in the same way.
+    """
     text = ""
     if file is not None:
         text = _text_of(file)
-    elif (prompt is None and sys.stdin and not sys.stdin.isatty()) or _text_comes_along():
+    elif (prompt is None and sys.stdin and not sys.stdin.isatty()) or _text_comes_along(
+        for_a_slow_command
+    ):
         try:
             text = sys.stdin.read(1)
             if prompt is not None and text:  # before the rest: that can take long
@@ -266,11 +346,7 @@ def _resolve_prompt(prompt: str | None, file: Path | None) -> str:
             text += sys.stdin.read()
         except UnicodeDecodeError as exc:
             raise not_plain_text("the text from the pipe") from exc
-    whole = "\n\n".join(part for part in (text, prompt) if part)
-    if not whole.strip():
-        msg = "no prompt provided"
-        raise UserError(msg, fix='pass a prompt: sanctum chat "..."  (or pipe text on stdin)')
-    return plain_text(whole)
+    return plain_text("\n\n".join(part for part in (text, prompt) if part))
 
 
 def _text_of(file: Path) -> str:
@@ -283,7 +359,7 @@ def _text_of(file: Path) -> str:
         raise UserError(msg, fix="check the path and permissions") from exc
 
 
-def _text_comes_along() -> bool:
+def _text_comes_along(for_a_slow_command: str) -> bool:
     """True for ``cat notes.txt | sanctum chat "Sum this up"``.
 
     A pipe can stay open and silent: over ssh, or in a script. That is no text. And the list of
@@ -303,7 +379,7 @@ def _text_comes_along() -> bool:
     if not ready:
         typer.echo(
             f"Nothing came through the pipe in {_PIPE_WAIT_S:.0f} seconds. The question goes without it. "
-            "For a slow command, add `-f /dev/stdin`, which waits.",
+            f"For a slow command, {for_a_slow_command}.",
             err=True,
         )
     return bool(ready)

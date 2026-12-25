@@ -93,7 +93,7 @@ def test_backup_verify_succeeds_for_all_repos(
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
 
     with (
-        patch("sanctum_cli.commands.backup.subprocess.run", return_value=_completed()),
+        patch("sanctum_cli.commands.backup._on_the_screen", return_value=0),
         patch("sanctum_cli.commands.backup.keychain.read", return_value="pwd"),
         patch("sanctum_cli.commands.backup.shutil.which", return_value="/usr/local/bin/restic"),
     ):
@@ -109,10 +109,7 @@ def test_backup_verify_failure_returns_local_error(
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
 
     with (
-        patch(
-            "sanctum_cli.commands.backup.subprocess.run",
-            return_value=_completed(returncode=1, stderr="corrupted"),
-        ),
+        patch("sanctum_cli.commands.backup._on_the_screen", return_value=1),
         patch("sanctum_cli.commands.backup.keychain.read", return_value="pwd"),
         patch("sanctum_cli.commands.backup.shutil.which", return_value="/usr/local/bin/restic"),
     ):

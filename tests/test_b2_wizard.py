@@ -58,6 +58,8 @@ def test_keychain_account_restic_pins_legacy_value() -> None:
 
 def test_b2_app_key_regex() -> None:
     assert b2.B2_APP_KEY_RE.match("K003" + "a" * 50)
+    assert b2.B2_APP_KEY_RE.match("K004" + "a" * 27)  # the length in the docs of Backblaze
+    assert not b2.B2_APP_KEY_RE.match("K004" + "a" * 26)
     assert not b2.B2_APP_KEY_RE.match("X003" + "a" * 50)
     assert not b2.B2_APP_KEY_RE.match("K003abc")  # too short
 

@@ -3,11 +3,10 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import socket
 import subprocess
 import time
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -577,6 +576,10 @@ def _heal_launchctl(args: list[str], *, check: bool) -> tuple[bool, str]:
     return (ok, proc.stderr.strip()[:160])
 
 
+def _heal_daemon_is_loaded() -> bool:
+    return _heal_launchctl(["print", f"system/{heal.HEAL_DAEMON_LABEL}"], check=True)[0]
+
+
 def _bootstrap_heal_daemon(plist_path: Path) -> tuple[bool, str]:
     """Best-effort (re)load the net-heal LaunchDaemon. Returns (loaded, detail).
 
@@ -592,9 +595,24 @@ def _bootstrap_heal_daemon(plist_path: Path) -> tuple[bool, str]:
     return (False, detail or "launchctl bootstrap failed")
 
 
+def _how_to_remove_the_job(*, loaded: bool) -> None:
+    """The commands of ``sanctum uninstall`` for this job. Only root can see all of its files."""
+    commands = [f"sudo launchctl bootout system/{heal.HEAL_DAEMON_LABEL}"] if loaded else []
+    commands.append(f"sudo rm -f {heal.heal_plist_path()}")
+    old = heal.heal_plist_path().with_name("com.sanctum.net-heal.plist")  # before 0.15.5
+    if old.is_file():
+        commands += [f"sudo launchctl bootout system/{old.stem}", f"sudo rm -f {old}"]
+    commands.append(f"""sudo sh -c 'rm -f "{heal.heal_wrapper_path().with_suffix('')}."*'""")
+    console.print("To remove the job from this Mac, run:")
+    for command in commands:
+        console.print(f"  [cyan]{escape(command)}[/]", soft_wrap=True)
+
+
 def _install_heal_daemon() -> None:
     """Write the net-heal wrapper (0755) + LaunchDaemon plist and load it (root).
 
+    It writes nothing when the job could not run sanctum: root takes no program that a
+    normal user can change, and the program from Homebrew is one.
     The one sudo step. A non-root shell never partially installs a system daemon:
     it prints the exact ``sudo sanctum net heal --install`` command and returns.
     File writes are the real contract; the ``launchctl`` load is best-effort.
@@ -602,6 +620,17 @@ def _install_heal_daemon() -> None:
     wrapper_path = heal.heal_wrapper_path()
     plist_path = heal.heal_plist_path()
     err_path = heal.heal_err_path()
+
+    if reason := heal.why_the_job_refuses():
+        refusal = LocalError(
+            f"this job cannot work with this installation, so nothing was changed. {reason}",
+            fix="when the network needs a repair, start it by hand: sudo sanctum net heal --apply",
+        )
+        _report(refusal)
+        # A job of each version has this wrapper, also under its old name.
+        if (loaded := _heal_daemon_is_loaded()) or plist_path.exists() or wrapper_path.exists():
+            _how_to_remove_the_job(loaded=loaded)
+        raise typer.Exit(code=int(refusal.exit_code))
 
     if os.getuid() != 0:
         console.print(
@@ -633,16 +662,6 @@ def _install_heal_daemon() -> None:
         )
         _report(err)
         raise typer.Exit(code=int(err.exit_code)) from exc
-
-    active_bin = shutil.which("sanctum")
-    if active_bin:
-        with suppress(OSError):
-            st = Path(active_bin).resolve().stat()
-            if st.st_uid != 0 or (st.st_mode & 0o022) != 0:
-                console.print(
-                    f"[yellow]![/] active sanctum binary {escape(active_bin)} is not root-owned "
-                    "(or is group/world-writable); root net-heal daemon refuses untrusted binaries."
-                )
 
     console.print(f"[green]✓[/] wrote wrapper     {escape(str(wrapper_path))} [dim](0755)[/]")
     console.print(f"[green]✓[/] wrote LaunchDaemon {escape(str(plist_path))}")
@@ -679,7 +698,8 @@ def net_heal(
         bool,
         typer.Option(
             "--install",
-            help="Install the self-healing LaunchDaemon (system, root — the one sudo step).",
+            help="Install the self-healing LaunchDaemon (a job of the system, with sudo). "
+            "It does not work with a sanctum from Homebrew, because root must own the program.",
         ),
     ] = False,
 ) -> None:
@@ -753,10 +773,10 @@ def net_heal(
             "\n[yellow]![/] --apply needs root to change the interface "
             "(the net-heal daemon runs as root)."
         )
-        console.print(
-            "  → run it with sudo: [bold]sudo sanctum net heal --apply[/], "
-            "or install the daemon: [bold]sanctum net heal --install[/]"
+        daemon = "" if heal.why_the_job_refuses() else (
+            ", or install the daemon: [bold]sanctum net heal --install[/]"
         )
+        console.print(f"  → run it with sudo: [bold]sudo sanctum net heal --apply[/]{daemon}")
         _emit_heal_result("noop")
         return
 
@@ -911,8 +931,9 @@ def _status_probe_daemon() -> net_status.DaemonInfo:
 
     Read-only: `launchctl print system/<label>` returns 0 when the daemon is
     loaded, non-zero otherwise. The last-known result comes from the daemon's own
-    heartbeat log (never a live heal)."""
-    loaded, _ = _heal_launchctl(["print", f"system/{heal.HEAL_DAEMON_LABEL}"], check=True)
+    heartbeat log (never a live heal). Only root can read that log, so the job is
+    also asked if it would run sanctum at all."""
+    loaded = _heal_daemon_is_loaded()
     try:
         text = heal._HEAL_HEARTBEAT_FILE.read_text(encoding="utf-8")
     except OSError:
@@ -921,8 +942,20 @@ def _status_probe_daemon() -> net_status.DaemonInfo:
     # 1 file of it on this Mac is enough to say that somebody set it up.
     files = (heal.heal_plist_path(), heal.heal_wrapper_path(), heal._HEAL_HEARTBEAT_FILE)
     set_up = loaded or any(file.exists() for file in files)
+    try:
+        wrapper = heal.heal_wrapper_path().read_text(encoding="utf-8")
+    except OSError:
+        wrapper = ""
+    refuses = heal.why_the_job_refuses() if set_up else None
+    if wrapper and "sanctum-binary-untrusted" not in wrapper:
+        refuses = "It comes from a version of Sanctum before 1.0.0"
     return net_status.DaemonInfo(
-        loaded=loaded, last_result=last, age_seconds=age, fresh=fresh, set_up=set_up
+        loaded=loaded,
+        last_result=last,
+        age_seconds=age,
+        fresh=fresh,
+        set_up=set_up,
+        refuses=refuses,
     )
 
 
@@ -1048,15 +1081,18 @@ def net_status_cmd() -> None:
     crash, never a block). The Firewalla trust-guardian read is best-effort over the
     existing SSH seam and shows UNKNOWN when the box is unreachable or no key is
     present. Nothing here mutates anything or needs sudo."""
+    daemon = _safe_probe(_status_probe_daemon)
     report = net_status.build_status_report(
         posture=_safe_probe(_status_probe_posture),
         spine=_safe_probe(_status_probe_spine),
-        daemon=_safe_probe(_status_probe_daemon),
+        daemon=daemon,
         identity=_safe_probe(_status_probe_identity),
         topology=_safe_probe(_status_probe_topology),
         guardian=_safe_probe(_status_probe_guardian),
     )
     _render_status(report)
+    if daemon is not None and daemon.refuses:
+        _how_to_remove_the_job(loaded=daemon.loaded)
 
 
 # ─── hub (network-gear provider surface) ─────────────────────────────

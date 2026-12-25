@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 from sanctum_cli import config
 from sanctum_cli.backends import r2
 from sanctum_cli.cli import app
+from tests.bad_dates import why_not
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -303,7 +304,7 @@ def test_wizard_reports_a_file_that_broke_before_the_persist_step(
     assert isinstance(result.exception, SystemExit)  # a clean error, not a traceback
     assert result.stderr.splitlines() == [
         f"error: cannot read {target}: 2026-02-30 on line 4 is not a valid date "
-        "(day is out of range for month)",
+        f"({why_not(2026, 2, 30)})",
         "fix: correct the value on line 4, or quote it to keep it as text, then re-run",
     ]
     assert target.read_text(encoding="utf-8") == broken

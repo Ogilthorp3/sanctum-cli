@@ -54,7 +54,8 @@ CONTENT_PATTERNS: list[tuple[str, re.Pattern[bytes]]] = [
         "jwt-with-likely-secret",
         re.compile(rb"eyJ[A-Za-z0-9_\-]{20,}\.eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}"),
     ),
-    ("b2-application-key", re.compile(rb"K00[0-9][A-Za-z0-9+/_-]{42,}")),
+    # A key of Backblaze has 31 characters.
+    ("b2-application-key", re.compile(rb"(?<![A-Za-z0-9+/_-])K00[0-9][A-Za-z0-9+/_-]{27,}")),
     (
         "r2-secret-access-key-context",
         re.compile(rb"r2[_-]?secret[_-]?access[_-]?key\s*[:=]\s*['\"]?[0-9a-f]{64}", re.IGNORECASE),
