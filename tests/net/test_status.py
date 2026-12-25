@@ -412,3 +412,29 @@ def test_daemon_disabled_token_is_attention_kill_switch() -> None:
     daemon_row = next(r for r in rep.rows if r.label == "Heal daemon")
     assert daemon_row.status is RowStatus.ATTENTION
     assert rep.overall == "ATTENTION"
+
+
+# ─── a part that nobody set up is no fault ────────────────────────────
+
+
+def test_a_new_mac_is_green_and_says_what_is_not_set_up() -> None:
+    """DEGRADED told a stranger with a healthy Mac that the install had failed."""
+    inp = _all_green_inputs()
+    inp["spine"] = SpineInfo(on_tailnet=False, tb5_up=False, set_up=False)
+    inp["daemon"] = DaemonInfo(loaded=False, last_result=None, set_up=False)
+    rep = build_status_report(**inp)
+    rows = {row.label: row for row in rep.rows}
+    for label in ("Spine", "Heal daemon"):
+        assert rows[label].status is RowStatus.NOT_SET_UP
+        assert "A normal install does not need it" in rows[label].detail
+    assert rep.overall == "GREEN"
+
+
+def test_not_set_up_never_covers_a_real_fault() -> None:
+    inp = _all_green_inputs()
+    inp["spine"] = SpineInfo(on_tailnet=False, tb5_up=False, set_up=False)
+    inp["daemon"] = DaemonInfo(loaded=False, last_result=None, set_up=True)
+    assert build_status_report(**inp).overall == "DEGRADED"
+    inp["daemon"] = DaemonInfo(loaded=False, last_result=None, set_up=False)
+    inp["identity"] = _quarantined_identity()
+    assert build_status_report(**inp).overall == "DEGRADED"

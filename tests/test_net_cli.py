@@ -1,18 +1,15 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
 from unittest.mock import patch
 
+import pytest
 from typer.testing import CliRunner
 
 from sanctum_cli.cli import app
 from sanctum_cli.commands.net import _firewalla_key_path
 from sanctum_cli.net import heal
 from tests.net import fixtures as fx
-
-if TYPE_CHECKING:
-    import pytest
 
 runner = CliRunner()
 
@@ -851,3 +848,92 @@ def test_net_heal_apply_empty_argv_guard_never_invokes_runner() -> None:
     assert result.exit_code == 0, result.stdout
     assert [] not in fake.calls
     assert heal.HEAL_RESULT_NOOP in result.stdout
+
+
+# ─── net status on a new Mac: what nobody set up is no fault ─────────
+
+
+def _net_status_of_a_mac(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
+    """The pane of a healthy Mac with no tailnet, no Thunderbolt link and no loaded heal daemon.
+
+    The spine and the daemon run their real probes. A test sets one up by leaving its trace."""
+    from contextlib import ExitStack
+
+    settings = tmp_path / "preferences.plist"
+    if not settings.exists():
+        settings.write_text("<string>DHCP</string>", encoding="utf-8")
+    tailscale = tmp_path / "tailscale"
+    monkeypatch.setattr("sanctum_cli.commands.net._NETWORK_SETTINGS", settings)
+    monkeypatch.setattr(
+        "sanctum_cli.commands.crypto_cmd._resolve_tailscale",
+        lambda: str(tailscale) if tailscale.exists() else None,
+    )
+    monkeypatch.setattr(
+        "sanctum_cli.net.link._real_run",
+        lambda _argv: "en0: flags=8863<UP>\n\tinet 192.168.1.42 netmask 0xffffff00\n",
+    )
+    monkeypatch.setattr(
+        "sanctum_cli.commands.net._heal_launchctl",
+        lambda args, *, check: (False, "no such service"),
+    )
+    monkeypatch.setattr(
+        "sanctum_cli.net.heal._HEAL_HEARTBEAT_FILE", tmp_path / "net-heal.heartbeat"
+    )
+    monkeypatch.setattr("sanctum_cli.net.heal.heal_wrapper_path", lambda: tmp_path / "net-heal.sh")
+    monkeypatch.setattr("sanctum_cli.net.heal.heal_plist_path", lambda: tmp_path / "net-heal.plist")
+    with ExitStack() as stack:
+        for cm in _patch_all_green_status():
+            if cm.attribute not in ("_status_probe_spine", "_status_probe_daemon"):
+                stack.enter_context(cm)
+        result = runner.invoke(app, ["net", "status"])
+    assert result.exit_code == 0, result.stdout
+    return " ".join(result.stdout.replace("│", " ").split())
+
+
+def test_net_status_does_not_call_a_new_mac_degraded(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    out = _net_status_of_a_mac(monkeypatch, tmp_path)
+    assert "GREEN" in out
+    assert "DEGRADED" not in out and "DOWN" not in out
+    assert "Spine NOT SET UP" in out and "Heal daemon NOT SET UP" in out
+    assert out.count("A normal install does not need it") == 2
+
+
+@pytest.mark.parametrize(
+    ("trace", "down"),
+    [
+        ("net-heal.plist", "Heal daemon DOWN"),
+        ("net-heal.sh", "Heal daemon DOWN"),
+        ("net-heal.heartbeat", "Heal daemon DOWN"),  # it ran once, and its other files are gone
+        ("tailscale", "Spine DOWN"),
+        ("preferences.plist", "Spine DOWN"),  # the address of a Thunderbolt link
+    ],
+)
+def test_net_status_still_names_a_part_that_was_set_up_and_is_down(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, trace: str, down: str
+) -> None:
+    (tmp_path / trace).write_text("<string>10.0.5.1</string>", encoding="utf-8")
+    out = _net_status_of_a_mac(monkeypatch, tmp_path)
+    assert "DEGRADED" in out
+    assert down in out and out.count("DOWN") == 1
+
+
+def test_a_tailscale_that_the_path_does_not_show_was_set_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Over ssh the PATH lacks the folder of Homebrew. A Tailscale that is down is still a fault."""
+    from sanctum_cli.commands.net import _spine_was_set_up
+
+    program = Path("/opt/homebrew/bin/tailscale")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setattr(Path, "is_file", lambda path: path == program)
+    monkeypatch.setattr("sanctum_cli.commands.net._NETWORK_SETTINGS", tmp_path / "not there")
+    assert _spine_was_set_up()
+
+
+def test_net_status_cannot_say_not_set_up_when_it_cannot_look(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "preferences.plist").mkdir()  # unreadable as a file
+    assert "Spine UNKNOWN" in _net_status_of_a_mac(monkeypatch, tmp_path)
