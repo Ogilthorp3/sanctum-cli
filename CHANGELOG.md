@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`sanctum net status` does not call a healthy new Mac "degraded".** Before, it counted 2 parts that
   nobody had set up: a second way into the Mac, such as Tailscale, and the job that repairs the network.
   Now both say "not set up". A part that you set up and that is down still says "down".
+- **`sanctum chat` in a loop names the way out also when the list begins with an empty line.** After
+  `cat list.txt | while read ...`, the first question takes the whole list along. The way out is
+  `sanctum chat "..." < /dev/null`. Before, nothing said so when the first line was empty.
 
 ## [1.0.25] - 2026-12-24
 
