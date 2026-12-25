@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.server
+import importlib
 import io
 import json
 import os
@@ -27,6 +28,7 @@ from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.commands import yoda as yoda_cmd
 from sanctum_cli.errors import ProviderError, UserError
 from sanctum_cli.keychain import KeychainEntryMissingError
+from sanctum_cli.providers import is_outage
 from sanctum_cli.providers.mlx_local import MAX_TOKENS, MlxLocalProvider
 
 if TYPE_CHECKING:
@@ -1076,6 +1078,322 @@ def test_a_server_of_the_user_that_does_not_answer_is_named(
     res = runner.invoke(app, ["chat", "hello"])
     assert res.exit_code == 2, res.output
     assert f"check that the server at {server} runs" in " ".join(res.output.split())
+
+
+# ── An outage of a company ───────────────────────────────────────────
+
+
+# Both companies, asked with a key of the user. The class Company below gives the addresses.
+BY_KEY: dict[str, dict[str, Any]] = {
+    "claude": {"via": "direct", "max_retries": 0},
+    "gemini": {"via": "direct"},
+}
+OVERLOADED = b'{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
+FIRST_WORDS = b"".join(
+    f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
+    for event in (
+        {
+            "type": "message_start",
+            "message": {
+                "id": "m",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude",
+                "content": [],
+                "stop_reason": None,
+                "stop_sequence": None,
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        },
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": "Hello from far away"},
+        },
+    )
+)
+
+
+class Company:
+    """A stand-in for the servers of a company. Until it says something, nobody listens there."""
+
+    def __init__(self, port: int, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.asked = 0
+        self.answer = (200, "", b"")
+        self._port = port
+        self._monkeypatch = monkeypatch
+        self._listen_at(9)  # a closed port
+
+    def _listen_at(self, port: int) -> None:
+        url = f"http://127.0.0.1:{port}"
+        self._monkeypatch.setitem(BY_KEY["claude"], "endpoint", url)
+        self._monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", url)
+
+    def says(self, status: int, body: bytes, kind: str = "application/json") -> None:
+        self.answer = (status, kind, body)
+        self._listen_at(self._port)
+
+
+@pytest.fixture
+def company(monkeypatch: pytest.MonkeyPatch) -> Iterator[Company]:
+    monkeypatch.setattr("sanctum_cli.keychain.read", lambda **_: "sk-not-a-real-key")
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            state.asked += 1
+            status, kind, body = state.answer
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        state = Company(server.server_port, monkeypatch)
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        yield state
+        server.shutdown()
+
+
+def _last_event() -> dict[str, Any]:
+    log = Path.home() / ".sanctum" / "telemetry" / "cli.jsonl"
+    return dict(json.loads(log.read_text(encoding="utf-8").splitlines()[-1]))
+
+
+INSTEAD = "The question goes to your local model instead."
+
+
+@pytest.mark.usefixtures("installed", "company")
+@pytest.mark.parametrize(
+    "chosen",
+    [
+        {"default_provider": "claude"},
+        {"routing": {"fallback": "claude"}},
+        {"routing": {"rules": [{"when": {"intent": "chat"}, "then": "claude"}]}},
+    ],
+)
+def test_the_brain_answers_when_the_usual_company_is_away(
+    proxy: Proxy, chosen: dict[str, Any]
+) -> None:
+    """The question was lost, although the model on this Mac was there."""
+    _write_settings({**chosen, "providers": BY_KEY})
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 0, res.output
+    assert res.stdout == "Hello from this Mac.\n"
+    [line] = res.stderr.splitlines()
+    assert line.startswith("Claude does not answer (Connection to 127.0.0.1:9 failed: ")
+    assert line.endswith(f"). {INSTEAD}")
+    [question] = proxy.asked
+    assert question["body"]["messages"] == [{"role": "user", "content": "hello"}]
+    assert question["x-sanctum-no-fallback"] == "1"
+    event = _last_event()
+    assert (event["provider"], event["route_rule"], event["status"]) == (
+        "mlx_local",
+        "outage.claude",
+        "ok",
+    )
+
+
+@pytest.mark.usefixtures("installed")
+@pytest.mark.parametrize("flags", [[], ["--no-stream"]])
+@pytest.mark.parametrize(
+    ("kind", "answer", "why"),
+    [
+        ("claude", (529, OVERLOADED), "529 Overloaded"),
+        ("claude", (500, b"{}"), "500"),
+        ("claude", (502, b"<html>\n<body>Bad Gateway</body></html>"), "502 <html> <body>Bad Gateway"),
+        ("claude", (500, b"nobody has the key sk-not-a-real-key"), "nobody has the key <your key>"),
+        ("gemini", None, "no test opened port 9"),
+        (
+            "gemini",
+            (503, b'{"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}'),
+            "503 UNAVAILABLE",
+        ),
+    ],
+)
+def test_every_outage_counts(
+    proxy: Proxy,
+    company: Company,
+    kind: str,
+    answer: tuple[int, bytes] | None,
+    why: str,
+    flags: list[str],
+) -> None:
+    if answer:
+        company.says(*answer)
+    _write_settings({"default_provider": kind, "providers": BY_KEY})
+    res = runner.invoke(app, ["chat", *flags, "hello"])
+    assert res.exit_code == 0, res.output
+    assert res.stdout == "Hello from this Mac.\n"
+    [line] = res.stderr.splitlines()
+    assert line.startswith(f"{kind.title()} does not answer (")
+    assert why in line
+    assert INSTEAD in line
+    assert company.asked == (1 if answer else 0)
+
+
+@pytest.mark.usefixtures("installed")
+@pytest.mark.parametrize("words_first", [False, True])
+def test_an_outage_inside_an_answer_that_began(
+    proxy: Proxy, company: Company, words_first: bool
+) -> None:
+    """After the first words, a second answer would only confuse."""
+    stream = b"event: error\ndata: " + OVERLOADED + b"\n\n"
+    company.says(200, FIRST_WORDS * words_first + stream, "text/event-stream")
+    _write_settings({"default_provider": "claude", "providers": BY_KEY})
+    res = runner.invoke(app, ["chat", "hello"])
+    assert (INSTEAD in res.stderr) is not words_first
+    if words_first:
+        assert res.exit_code == 2, res.output
+        assert res.stdout == "Hello from far away\n"
+        assert "claude call failed" in res.stderr
+        assert not proxy.asked
+    else:
+        assert res.exit_code == 0, res.output
+        assert res.stdout == "Hello from this Mac.\n"
+
+
+@pytest.mark.usefixtures("installed", "company")
+@pytest.mark.parametrize("how", ["option", "environment", "code"])
+def test_who_is_named_for_this_question_is_never_replaced(
+    proxy: Proxy, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    _write_settings({"default_provider": "claude", "providers": BY_KEY})
+    if how == "environment":
+        monkeypatch.setenv("SANCTUM_PROVIDER", "claude")
+    command = {"option": ["chat", "-p", "claude"], "environment": ["chat"], "code": ["code"]}[how]
+    res = runner.invoke(app, [*command, "hello"])
+    assert res.exit_code == 2, res.output
+    assert "claude call failed" in res.stderr
+    assert res.stdout == ""
+    assert not proxy.asked
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_question_to_the_brain_never_goes_to_a_company(
+    monkeypatch: pytest.MonkeyPatch, company: Company
+) -> None:
+    company.says(200, b"{}")
+    monkeypatch.setattr(proxyd, "DEFAULT_URL", "https://127.0.0.1:9")
+    for cli in ({"default_provider": "mlx_local"}, {"routing": {"fallback": "mlx_local"}}, {}):
+        _write_settings({**cli, "providers": BY_KEY})
+        res = runner.invoke(app, ["chat", "hello"])
+        assert res.exit_code == 2, res.output
+        assert "mlx_local call failed" in res.stderr
+    assert company.asked == 0
+
+
+@pytest.mark.usefixtures("installed")
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (400, b'{"error":{"type":"invalid_request_error","message":"prompt is too long"}}'),
+        (401, b'{"error":{"type":"authentication_error","message":"invalid x-api-key"}}'),
+        (402, b'{"error":{"type":"billing_error","message":"no credit"}}'),
+        (404, b'{"error":{"type":"not_found_error","message":"model: x"}}'),
+        (429, b'{"error":{"type":"rate_limit_error","message":"slow down"}}'),
+    ],
+)
+def test_a_refusal_is_no_outage(proxy: Proxy, company: Company, status: int, body: bytes) -> None:
+    """The user can repair these. A quiet answer of another model would hide them."""
+    company.says(status, body)
+    _write_settings({"default_provider": "claude", "providers": BY_KEY})
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    assert "claude call failed" in res.stderr
+    assert INSTEAD not in res.stderr
+    assert not proxy.asked
+
+
+@pytest.mark.usefixtures("installed", "company")
+def test_a_mistake_in_the_address_is_no_outage(proxy: Proxy) -> None:
+    claude = BY_KEY["claude"] | {"endpoint": "ftp://127.0.0.1:9"}
+    _write_settings({"default_provider": "claude", "providers": {"claude": claude}})
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    assert not proxy.asked
+
+
+@pytest.mark.parametrize("library", ["httpx", "httpx2"])
+@pytest.mark.parametrize(
+    ("name", "outage"),
+    [
+        ("ConnectError", True),
+        ("ReadTimeout", True),
+        ("RemoteProtocolError", True),
+        ("ProxyError", True),
+        ("LocalProtocolError", False),
+        ("UnsupportedProtocol", False),
+    ],
+)
+def test_the_sdks_have_2_libraries_for_the_same_errors(library: str, name: str, outage: bool) -> None:
+    """Our own calls go through httpx, and Anthropic's SDK takes httpx2 and wraps its errors."""
+    error = getattr(importlib.import_module(library), name)("why")
+    assert is_outage(error) is outage
+    wrapped = RuntimeError("Connection error.")
+    wrapped.__cause__ = error
+    assert is_outage(wrapped) is outage
+
+
+@pytest.mark.usefixtures("company")
+@pytest.mark.parametrize("engine", ["no_engine", "installed"])
+def test_without_a_brain_of_our_own_an_outage_is_an_error(
+    request: pytest.FixtureRequest, proxy: Proxy, engine: str
+) -> None:
+    """Another server of the user can belong to a company, so it gets no question by itself."""
+    request.getfixturevalue(engine)
+    server = {"mlx_local": {"endpoint": "http://127.0.0.1:1234"}} if engine == "installed" else {}
+    _write_settings({"default_provider": "claude", "providers": BY_KEY | server})
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    assert "claude call failed" in res.stderr
+    assert INSTEAD not in res.stderr
+    assert not proxy.asked
+
+
+@pytest.mark.usefixtures("installed", "company")
+@pytest.mark.parametrize("moved", [True, False])
+def test_a_seat_that_goes_somewhere_else_does_not_step_in(
+    proxy: Proxy, seats: Path, moved: bool
+) -> None:
+    """The proxy can send a seat to a company, and the line promised the local model."""
+    if moved:
+        _move(seats, "council-finance")
+    seat = {"mlx_local": {"model": "council-finance"}}
+    _write_settings({"default_provider": "claude", "providers": BY_KEY | seat})
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == (2 if moved else 0), res.output
+    assert (INSTEAD in res.stderr) is not moved
+    assert len(proxy.asked) == (0 if moved else 1)
+
+
+@pytest.mark.usefixtures("installed")
+@pytest.mark.parametrize("chosen", [{"default_provider": "claude"}, {"routing": {"fallback": "claude"}}])
+def test_a_claude_that_nobody_set_up_is_no_outage(proxy: Proxy, chosen: dict[str, Any]) -> None:
+    """The step that sets it up would be lost."""
+    _write_settings(chosen)
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    assert "`sanctum onboard` asks for your Anthropic API key" in res.stderr
+    assert not proxy.asked
+
+
+@pytest.mark.usefixtures("installed", "company")
+def test_nobody_answers_at_all(proxy: Proxy) -> None:
+    proxy.refuses("no memory left")
+    _write_settings({"default_provider": "claude", "providers": BY_KEY})
+    res = runner.invoke(app, ["chat", "hello"])
+    assert res.exit_code == 2, res.output
+    text = " ".join(res.stderr.split())
+    assert "Claude does not answer (Connection to 127.0.0.1:9 failed: " in text
+    assert "error: mlx_local call failed" in text
+    assert "no memory left" in text
+    assert _last_event()["status"] == "error"
 
 
 # ── sanctum dragon chat, serve, start ────────────────────────────────

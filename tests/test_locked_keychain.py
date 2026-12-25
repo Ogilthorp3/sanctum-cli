@@ -19,6 +19,7 @@ from sanctum_cli.cli import app
 from sanctum_cli.commands import doctor, module, onboard, self_test, setup, status, tailnet
 from sanctum_cli.errors import ExitCode
 from sanctum_cli.modules.manifest import ManifestError
+from sanctum_cli.net.tailnet import SpineState
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -96,6 +97,73 @@ def test_tailnet_apply_does_not_send_the_user_for_a_new_credential(
     assert "tailnet creds" not in result.output
 
 
+def test_a_keychain_that_only_says_no_counts_as_locked_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over ssh, macOS can refuse an entry also when it calls the Keychain open."""
+    for name in ("TS_OAUTH_CLIENT_ID", "TS_OAUTH_SECRET", "TS_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+    def no(*_a: str) -> str:
+        raise keychain._locked_error()
+
+    monkeypatch.setattr(keychain, "_locked", lambda: False)
+    monkeypatch.setattr(keychain, "read", no)
+    policy = tmp_path / "acl.hujson"
+    policy.write_text("{}", encoding="utf-8")
+    result = CliRunner().invoke(app, ["tailnet", "apply", "--acl", str(policy)])
+    assert result.exit_code == ExitCode.LOCAL_ERROR
+    assert "Keychain is locked" in result.output and "tailnet creds" not in result.output
+
+
+def _tailnet_doctor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **env: str) -> dict[str, Any]:
+    """The rows of a Mac that is on the tailnet and has a policy of its own."""
+    for name in ("TS_OAUTH_CLIENT_ID", "TS_OAUTH_SECRET", "TS_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    policy = tmp_path / "acl.hujson"
+    policy.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(tailnet, "_DEFAULT_ACL_PATH", policy)
+    monkeypatch.setattr(tailnet, "_resolve_peer", lambda: None)
+    monkeypatch.setattr(tailnet, "_probe_spine", lambda: SpineState(True, ""))
+    monkeypatch.setattr(tailnet, "_api_request", lambda *_a, **_kw: (200, "{}"))
+    result = CliRunner().invoke(app, ["tailnet", "doctor", "--json"])
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    rows = {row["label"]: (row["status"], row["detail"]) for row in report["rows"]}
+    return {"overall": report["overall"], **rows}
+
+
+def test_the_tailnet_doctor_does_not_call_the_credential_bad(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Over ssh it said DEGRADED and "no working credential". The Keychain was only locked."""
+    monkeypatch.setattr(keychain, "exists", lambda *_a: True)
+    seen = _tailnet_doctor(monkeypatch, tmp_path)
+    assert seen["API credential"] == seen["ACL drift"] == ("UNKNOWN", UNLOCK)
+    assert seen["Key storage"][0] == "OK"
+    assert seen["overall"] == "GREEN"
+
+
+def test_the_tailnet_doctor_asks_nobody_to_unlock_an_empty_keychain(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(keychain, "exists", lambda *_a: False)
+    seen = _tailnet_doctor(monkeypatch, tmp_path)
+    assert seen["API credential"][0] == "NOT_SET_UP"
+    assert "locked" not in seen["API credential"][1] + seen["ACL drift"][1]
+
+
+def test_the_tailnet_doctor_still_takes_a_key_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(keychain, "exists", lambda *_a: True)
+    seen = _tailnet_doctor(monkeypatch, tmp_path, TS_API_KEY="a-key")
+    assert seen["API credential"] == ("OK", "valid (GET /acl → 200) [env api-key]")
+    assert seen["ACL drift"][0] == "OK"
+
+
 def _stores(*repos: str) -> config.Config:
     key = {"service": "sanctum-backup-key", "account": "sanctum-backup"}
     slots = zip(("primary", "secondary"), repos, strict=False)
@@ -111,6 +179,8 @@ def test_a_good_backup_does_not_look_broken(monkeypatch: pytest.MonkeyPatch) -> 
     asked: list[str] = []
 
     def no(cmd: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        if cmd[1] == "version":
+            return subprocess.CompletedProcess(cmd, 0, "restic 0.18.0 compiled with go1.24.1", "")
         asked.append(cmd[2])
         assert kw["stdin"] is subprocess.DEVNULL, "restic waits for a password from the keyboard"
         return subprocess.CompletedProcess(cmd, 1, "", "an empty password is not allowed")
@@ -163,7 +233,12 @@ def test_a_module_that_needs_a_secret_names_the_command() -> None:
 def test_the_setup_page_does_not_say_that_there_is_no_key() -> None:
     """With an empty field, which means the key that is on this Mac."""
     with pytest.raises(keychain.KeychainLockedError):
-        setup._act_provider("gemini", "")
+        setup._act_providers({"claude": "", "gemini": ""})
+
+
+def test_the_setup_page_does_not_say_that_the_backup_store_has_its_keys() -> None:
+    with pytest.raises(keychain.KeychainLockedError):
+        setup._act_backup_keys("a" * 32, "b" * 64)
 
 
 def test_tailnet_apply_does_not_blame_the_keychain_for_a_credential_from_the_environment(

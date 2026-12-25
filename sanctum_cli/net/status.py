@@ -77,13 +77,16 @@ class DaemonInfo:
     within the freshness window (``None`` when unknown). A daemon that launchctl
     reports "loaded" but whose heartbeat is hours old is WEDGED — not guarding — so
     the pure row gates on freshness the way the guardian row does, rather than
-    trusting ``loaded`` alone. ``set_up`` is False when nobody ever installed it."""
+    trusting ``loaded`` alone. ``set_up`` is False when nobody ever installed it.
+    ``refuses`` is the reason why it runs no sanctum on this Mac, for example because
+    Homebrew installed the program."""
 
     loaded: bool
     last_result: str | None
     age_seconds: int | None = None
     fresh: bool | None = None
     set_up: bool = True
+    refuses: str | None = None
 
 
 @dataclass(frozen=True)
@@ -183,6 +186,12 @@ def _daemon_row(daemon: DaemonInfo | None) -> StatusRow:
             "Heal daemon",
             RowStatus.NOT_SET_UP,
             "repairs the network of this Mac by itself. A normal install does not need it",
+        )
+    if daemon.refuses:
+        return StatusRow(
+            "Heal daemon",
+            RowStatus.DOWN,
+            f"haus.sanctum.net-heal cannot work with this installation. {daemon.refuses}",
         )
     last = f"last: {daemon.last_result}" if daemon.last_result else "no heartbeat yet"
     # 1. Not loaded at all → the continuous-protection layer is DOWN.

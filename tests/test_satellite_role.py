@@ -33,6 +33,7 @@ from sanctum_cli.commands import (
 )
 from sanctum_cli.errors import ConfigError, ExitCode
 from sanctum_cli.providers.base import HealthSnapshot, Provider
+from tests.bad_dates import why_not
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -570,7 +571,7 @@ def test_service_user_install_fails_closed_on_a_file_that_does_not_load(
     line = SATELLITE.count("\n") + 1
     assert result.stderr.splitlines() == [
         f"error: cannot read {target}: 2026-02-30 on line {line} is not a valid date "
-        "(day is out of range for month)",
+        f"({why_not(2026, 2, 30)})",
         f"fix: correct the value on line {line}, or quote it to keep it as text, then re-run",
     ]
     assert not (Path.home() / ".sanctum/launchdaemons").exists()

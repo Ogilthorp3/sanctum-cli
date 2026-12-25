@@ -50,6 +50,11 @@ from sanctum_cli.backends.b2 import (
     _prompt_validated,
     _store_to_use_again,
     check_the_store_is_there,
+    free_slot,
+    let_go,
+    lost_stores,
+    offer_a_new_store,
+    old_restic,
 )
 from sanctum_cli.errors import LocalError, UserError
 
@@ -93,7 +98,7 @@ class _SetupResult:
 # ─── Pre-flight ─────────────────────────────────────────────────────
 
 
-def _preflight(cfg: config.Config) -> str:
+def _preflight(cfg: config.Config, lost: dict[str, str]) -> str:
     """Return the slot to populate: ``primary`` or ``secondary``.
 
     The "already configured" guard runs BEFORE the restic precheck: a user
@@ -101,12 +106,8 @@ def _preflight(cfg: config.Config) -> str:
     would be a misdirecting fix. Only when there is a slot to populate do we
     insist on the restic binary the wizard will actually drive.
     """
-    cb = cfg.cli.cloud_backup
-    if cb is None or cb.primary is None:
-        slot = "primary"
-    elif cb.secondary is None:
-        slot = "secondary"
-    else:
+    slot = free_slot(cfg, lost)
+    if slot is None:
         msg = "both cloud_backup.primary and .secondary already configured"
         raise UserError(
             msg,
@@ -117,6 +118,8 @@ def _preflight(cfg: config.Config) -> str:
     if not shutil.which("restic"):
         msg = "restic not installed"
         raise UserError(msg, fix="brew install restic && re-run `sanctum cloud setup`")
+    if old := old_restic():
+        raise old
     return slot
 
 
@@ -403,15 +406,32 @@ def _keep_the_token(creds: _R2Creds, *, replace: bool = True) -> None:
 
 def renew_token(repo: str, *, auto_open: bool = True) -> None:
     """The store is in the settings, but its R2 token is not in the Keychain: take a new one."""
-    account_id = repo.partition("://")[2].partition(".")[0]
-    creds = _ask_for_the_token(auto_open=auto_open, account_id=account_id)
+    creds = _ask_for_the_token(auto_open=auto_open, account_id=_account_of(repo))
+    take_new_token(repo, creds.access_key, creds.secret_key)
+
+
+def take_new_token(repo: str, access_key: str, secret_key: str) -> None:
+    """Keep this token for a store that is in the settings, but only if it reaches the store."""
+    creds = _R2Creds(_account_of(repo), access_key.lower(), secret_key.lower())
+    if not (R2_HEX32_RE.match(creds.access_key) and R2_HEX64_RE.match(creds.secret_key)):
+        msg = "this is not a whole R2 token"
+        fix = "the access key ID has 32 characters, and the secret access key has 64. Copy both again"
+        raise UserError(msg, fix=fix)
     check_the_store_is_there(repo, _list_buckets(creds))
     _keep_the_token(creds)
 
 
+def _account_of(repo: str) -> str:
+    """The Cloudflare account ID stands in the address of the store, with or without https://."""
+    return re.split("[:/]", repo.partition(".")[0])[-1]
+
+
 def run_wizard(*, auto_open: bool = True, persist: bool = True) -> _SetupResult:
     cfg = config.load()
-    target_slot = _preflight(cfg)
+    lost = lost_stores(cfg)
+    target_slot = _preflight(cfg, lost)
+    if lost:
+        offer_a_new_store(list(lost.values()))
 
     console.print(
         Panel.fit(
@@ -449,6 +469,7 @@ def run_wizard(*, auto_open: bool = True, persist: bool = True) -> _SetupResult:
     console.print("\n[bold]Step 4.[/] Storing credentials + restic passphrase in Keychain …")
     replace = Confirm.ask("  overwrite existing R2 entries if present?", default=True)
     _keep_the_token(creds, replace=replace)
+    let_go(lost, persist=persist)
     if not keychain.exists(KEYCHAIN_ACCOUNT_RESTIC, KEYCHAIN_SERVICE_RESTIC):
         passphrase = _gen_passphrase()
         _ensure_keychain_entry(

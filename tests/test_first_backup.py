@@ -6,10 +6,12 @@ https://developers.cloudflare.com/r2/api/tokens/#permissions
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import os
 import re
 import subprocess
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import httpx
@@ -23,6 +25,7 @@ from sanctum_cli.commands import self_test as st
 from sanctum_cli.errors import UserError
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 runner = CliRunner()
@@ -108,7 +111,13 @@ def _restic_that_needs(hours: float, monkeypatch: pytest.MonkeyPatch) -> list[li
             raise subprocess.TimeoutExpired(cmd, limit)  # type: ignore[arg-type]
         return subprocess.CompletedProcess(cmd, 0, "[]", "")
 
+    @contextlib.contextmanager
+    def popen(cmd: list[str], **_kw: object) -> Iterator[SimpleNamespace]:
+        calls.append(cmd)
+        yield SimpleNamespace(stderr=[], returncode=0, wait=lambda **kw: run(cmd, **kw).returncode)
+
     monkeypatch.setattr(backup.subprocess, "run", run)
+    monkeypatch.setattr(backup.subprocess, "Popen", popen)
     monkeypatch.setattr(backup.shutil, "which", lambda _name: "/x")
     monkeypatch.setattr(backup, "_restic_env", lambda *_a: {})
     return calls

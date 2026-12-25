@@ -7,38 +7,118 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.26] - 2026-12-25
+
 ### Added
 
 - **You can name your own lanes for `sanctum browser`.** Write a name and its sites into
-  `~/.sanctum/browser/my-lanes.yaml`, for example `my-bank: [forms.example.com]`. Then
-  `sanctum browser open my-bank https://forms.example.com` needs no `--allow-domain`. The built-in
-  lanes are `apple-dev`, `cloudflare`, `github` and `google`. Any other lane belongs in your file.
+  `~/.sanctum/browser/my-lanes.yaml`, for example `my-bank: [forms.example.com]`. Then `sanctum browser open
+  my-bank https://forms.example.com` needs no `--allow-domain`. The built-in lanes are `apple-dev`,
+  `cloudflare`, `github` and `google`. Any other lane belongs in your file.
+- **You can start a new backup when the key and its file are both lost.** `sanctum onboard` and `sanctum
+  cloud setup` say where the old files are, and that nobody can open them without the old key. After your
+  yes, they make a new store. The old store stays as it is. A key that does not open your store counts as
+  lost too. Without a terminal, the setup stops and changes nothing.
+- **`sanctum setup` takes new keys for your backup store after an uninstall.** Before, the page in your
+  browser showed a green dot, although the keys were gone. Now it names `sanctum keys restore FILE`, or
+  takes a new key of Cloudflare or Backblaze and keeps it only when it reaches your store.
+- **`sanctum council` and `sanctum brainstorm` read the text from a pipe, as `sanctum chat` does.** `cat
+  notes.txt | sanctum council "What is missing?"` sends the text with the question. Before, the text was
+  left out, and nothing said so. In a loop, write `< /dev/null` after the question.
+- **Python 3.14 and 3.15 work too.** The tests run on every version from 3.11 to 3.15. Homebrew still gives
+  you Python 3.12.
 
 ### Changed
 
-- **`sanctum linkedin export` writes English column names.** The sheet of the Excel file is `LinkedIn contacts`.
+- **`sanctum linkedin export` writes English column names.** The sheet of the Excel file is `LinkedIn
+  contacts`.
 - **The policy of your tailnet has a place.** Without `tailnet.acl_path` in `~/.sanctum/instance.yaml`,
   `sanctum tailnet` reads `~/.sanctum/tailnet/acl.hujson`. `sanctum node ha-check`, `node apply-names` and
   `node apply-names-local` run your scripts in `~/.sanctum/tailnet/tools`.
-- **`sanctum node export-council` needs `--from`, and `sanctum gtm welcome` needs `--city`.** `sanctum gtm audit`
-  without a folder reads the folder you are in, and `sanctum gtm lint` says in plain words what it found.
+- **`sanctum node export-council` needs `--from`, and `sanctum gtm welcome` needs `--city`.** `sanctum gtm
+  audit` without a folder reads the folder you are in, and `sanctum gtm lint` says in plain words what it
+  found.
 - **You choose the program that scores an adapter.** It stands at `~/.sanctum/mesh/evaluate.py`, or where
   `SANCTUM_EVAL_PROGRAM` says.
+- **An outage of Claude or Gemini no longer costs you the question.** Before, `sanctum chat` ended with an
+  error, also when the model on your Mac was ready. Now that model gets the question, and 1 line says so. A
+  provider that you name with `--provider` or `SANCTUM_PROVIDER` is never replaced, and a question for the
+  model on your Mac never goes to a company.
+- **`sanctum status` says when your settings name 2 providers.** `cli.routing.fallback` wins over
+  `cli.default_provider`, and nothing said so. Now `sanctum status` and `sanctum config validate` name the
+  one that wins, and the file to change. When you choose a provider in `sanctum onboard` or `sanctum setup`,
+  your choice wins: the setup changes an old `fallback` too, and says so.
+- **The backup setup asks for restic 0.17.1 or newer.** With an older one, it took a wrong key for a problem
+  with your internet connection. Now the setup and `sanctum doctor` say which version you have, which one
+  you need, and how to update it: `brew upgrade restic`. A daily backup that works goes on.
+- **`sanctum setup` asks which phone gets the alerts.** Before, the page kept the old phone as long as Home
+  Assistant listed it. Now it shows the phones that Home Assistant knows, with the one in use as the answer,
+  and "none".
+- **`sanctum setup` takes both AI keys with 1 button.** Before, each key had its own button, and Continue
+  threw away a key that was not saved. Now 1 button tries both, keeps the key that works, and says which one
+  does not work and why. On every page, Continue asks first when there is still a key in a field.
+- **The update feed can only raise the oldest macOS for the engine, not lower it.** Before, a number that
+  was too low could install an engine that your macOS cannot run.
 
 ### Fixed
 
-- **After an error of the local proxy, a chat does not send your question a second time.** Before, it
-  went out again at once when the proxy said "HTTP 503", also after a timeout. So a model could work on
-  it 2 times. Now a chat asks again only when the model was still loading, and it waits for it first.
-- **`sanctum net status` does not count parts that nobody set up.** Before, 2 of them made a healthy new
-  Mac "degraded": a second way into the Mac, such as Tailscale, and the job that repairs the network.
-  Now both say "not set up". A part that you set up and that is down still says "down". A Mac without a
-  network says "attention".
+- **An error does not show your key.** An AI company, or a gateway, can quote your key in its error.
+  `sanctum chat`, `sanctum onboard` and `sanctum setup` hide it now, and so does the log in
+  `~/.sanctum/telemetry`.
+- **The password in the address of your own server stays with you.** Before, the list of the running
+  programs and the log of the daily backup showed it to the other users of your Mac. Now restic gets it
+  another way, the settings are for you alone, and the next daily backup hides it in the old log.
+- **After an error of the local proxy, a chat does not send your question a second time.** Before, it went
+  out again at once when the proxy said "HTTP 503", also after a timeout. So a model could work on it 2
+  times. Now a chat asks again only when the model was still loading, and it waits for it first.
+- **`sanctum net status` does not count parts that nobody set up.** Before, 2 of them made a healthy new Mac
+  "degraded": a second way into the Mac, such as Tailscale, and the job that repairs the network. Now both
+  say "not set up". A part that you set up and that is down still says "down". A Mac without a network says
+  "attention".
 - **The setup offers the network job only when it can help.** The job never touches the network of a Mac
   without a second way in, such as Tailscale. So the setup no longer asks for your password for it there.
-- **`sanctum chat` in a loop names the way out also when the list begins with an empty line.** After
-  `cat list.txt | while read ...`, the first question takes the whole list along. The way out is
-  `sanctum chat "..." < /dev/null`. Before, nothing said so when the first line was empty.
+- **`sanctum chat` in a loop names the way out also when the list begins with an empty line.** After `cat
+  list.txt | while read ...`, the first question takes the whole list along. The way out is `sanctum chat
+  "..." < /dev/null`. Before, nothing said so when the first line was empty.
+- **The Python Dragon installs again.** `sanctum dragon install --runtime python` stopped at step 2, because
+  the update feed named a version of mlx-lm that does not exist. Now the program brings its own list: 40
+  packages, each with 1 version and its checksums. `sanctum update` gives the list to a Python Dragon that
+  you already have.
+- **`sanctum net heal --install` says when it cannot work.** With the `sanctum` from Homebrew it printed
+  check marks, but the job did nothing: it runs as root, and root does not start a program that a normal
+  user can change. Now the command says so and changes nothing. `sanctum net status` names such a job, also
+  one of an older version, and shows how to remove it.
+- **`sanctum tailnet doctor` does not call a Mac without Tailscale "degraded".** It says "not set up" and
+  the next step, also for a credential that nobody made. A Tailscale that is away is still a fault when
+  something on your Mac needs it.
+- **Over ssh, `sanctum tailnet doctor` says that the Keychain is locked,** and how to unlock it. Before, it
+  said "no working credential", although the credential was fine.
+- **`sanctum tailnet doctor` says where it looks for the policy of your tailnet,** and how to name another
+  file. Before, it only said that it found none.
+- **The daily upkeep says when only you can restart the proxy.** After `sanctum service-user install`, the
+  proxy is a service of the system. When its certificates are new, you get the command for the restart, 1
+  time a day at most. Before, Sanctum spoke of a restart that never happened.
+- **The key file keeps the address of a store on your own server, also with a password in it.** Before, it
+  left that store out, and a new Mac had the key but not the store. Do you have such a store? Save a new
+  file with `sanctum keys backup FILE`. The file is encrypted, version 1.0.25 can read it too, and Sanctum
+  shows the password as `***`.
+- **`sanctum --traceback` works.** Before, the option changed nothing, although 1 of our errors told you to
+  use it. Now it shows the Python error behind a failure, for a bug report. It hides the keys that it knows,
+  and it shows no values of variables. Read the text before you send it.
+- **A script with its own `HOME` stays in it.** Before, `sanctum service-user` and `sanctum onboard --recipe
+  operator --yes` took the home folder of the login user, whatever `HOME` said. With `sudo`, they still find
+  the person behind it.
+- **`sanctum keys backup` names a store whose password is not in the file.** Before, it said nothing, and a
+  new Mac could not open that store. Keep such a password in a safe place outside your Mac too.
+- **The right key file helps when your Mac has another key.** Before, `sanctum keys restore FILE` kept the
+  wrong key and gave a false reason. Now it says that the key of this Mac does not open your store, and
+  names the 3 steps to use the key of the file.
+- **`sanctum status` does not count the test file of the setup as a backup.** Right after the setup, it said
+  that 1 backup is there. Now it says that there is none, until the first real one.
+- **The setup of Google Drive says that you can type `later`.** The setups of Cloudflare R2 and Backblaze B2
+  said so already.
+- **On Python 3.14 and newer, `sanctum vault-armor` names a locked folder again.** Before, it told you to
+  build a program that you already have.
 
 ## [1.0.25] - 2026-12-24
 
@@ -816,7 +896,8 @@ the commands that need a full Sanctum haus.
 - self-test coder-cathedral probe repointed `:1338` → `:3301` (the retired
   coder-14b stale endpoint).
 
-[Unreleased]: https://github.com/sanctum-haus/sanctum-cli/compare/v1.0.25...HEAD
+[Unreleased]: https://github.com/sanctum-haus/sanctum-cli/compare/v1.0.26...HEAD
+[1.0.26]: https://github.com/sanctum-haus/sanctum-cli/compare/v1.0.25...v1.0.26
 [1.0.25]: https://github.com/sanctum-haus/sanctum-cli/compare/v1.0.24...v1.0.25
 [1.0.24]: https://github.com/sanctum-haus/sanctum-cli/releases/tag/v1.0.24
 [1.0.0]: https://github.com/sanctum-haus/sanctum-cli/releases/tag/v1.0.0

@@ -287,11 +287,17 @@ def check_wave1(*, require_user: bool = True) -> Wave1Report:
 
 
 def operator_home() -> Path:
-    """Home of the interactive operator (not root when under sudo)."""
-    sudo_user = os.environ.get("SUDO_USER") or os.environ.get("USER") or ""
-    if sudo_user and sudo_user != "root":
+    """The home folder of the person at this Mac, also for root.
+
+    sudo names the person in ``SUDO_USER``. A root shell of ``su`` has only ``USER``, which still
+    names the person. Everybody else has ``HOME``.
+    """
+    person = os.environ.get("SUDO_USER")
+    if not person and os.geteuid() == 0:
+        person = os.environ.get("USER")
+    if person and person != "root":
         try:
-            return Path(pwd.getpwnam(sudo_user).pw_dir)
+            return Path(pwd.getpwnam(person).pw_dir)
         except KeyError:
             pass
     return Path.home()

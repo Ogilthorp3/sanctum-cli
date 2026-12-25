@@ -1,0 +1,49 @@
+name: Python versions
+
+# Homebrew gives users Python 3.12, and ci.yml tests every change on it. This job tests the other
+# versions that pyproject.toml names, 1 time a week and by hand. It never runs on a pull request,
+# because GitHub has few Macs. A new Python version? Add it here and to the classifiers in
+# pyproject.toml.
+on:
+  schedule:
+    - cron: '23 7 * * 6'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python ${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1  # the other Macs stay free for pull requests and releases
+      matrix:
+        python: ['3.11', '3.13', '3.14', '3.15']
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install restic
+        run: brew install restic
+
+      - name: Install exactly the locked packages
+        run: |
+          python3 -m pip install --disable-pip-version-check --quiet "uv==0.14.0"
+          uv sync --locked --extra dev --python ${{ matrix.python }}
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Test (pytest)
+        run: pytest

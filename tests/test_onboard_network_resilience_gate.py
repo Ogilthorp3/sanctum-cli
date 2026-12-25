@@ -69,6 +69,7 @@ def _no_live_net(monkeypatch: pytest.MonkeyPatch) -> None:
     relevant seam.
     """
     monkeypatch.setattr(heal, "probe_posture", lambda *a, **k: _posture())
+    monkeypatch.setattr(heal, "why_the_job_refuses", lambda: None)
     monkeypatch.setattr(onboard, "_flip_to_dhcp", lambda: None)
     monkeypatch.setattr(onboard, "_install_net_heal_daemon", lambda: None)
 
@@ -164,6 +165,16 @@ def test_without_a_second_way_in_no_daemon_is_offered(
     monkeypatch.setattr(onboard, "_install_net_heal_daemon", lambda: installed.append(1))
     assert onboard._run_network_resilience(yes=False) is True
     assert len(installed) == offers
+
+
+def test_a_daemon_that_could_never_work_is_not_offered(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The installer would refuse, and that must not stop the setup of this Mac."""
+    monkeypatch.setattr(heal, "why_the_job_refuses", lambda: "Homebrew owns the program")
+    monkeypatch.setattr(onboard, "_install_net_heal_daemon", lambda: pytest.fail("offered"))
+    assert onboard._run_network_resilience(yes=False) is True
+    assert "daemon" not in capsys.readouterr().out
 
 
 def test_static_drift_flips_after_confirm_and_reprobe(monkeypatch: pytest.MonkeyPatch) -> None:

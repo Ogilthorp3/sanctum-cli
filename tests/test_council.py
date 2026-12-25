@@ -228,6 +228,13 @@ class TestFanOut:
         assert result.synthesis == cc.COUNCIL_ALL_DEAD
         assert synthesis_attempts == [], "synthesis must NOT run when every seat is dead"
 
+    def test_a_text_that_is_too_long_is_no_dead_council(self, monkeypatch) -> None:
+        def too_long(*_a: object, **_kw: object) -> str:
+            raise RuntimeError("HTTP 413: the prompt is too long for this model")
+
+        monkeypatch.setattr(cc, "_complete", too_long)
+        assert cc.council_ask("a book").synthesis == cc.COUNCIL_TOO_LONG
+
 
 class TestThinkingIndicator:
     def test_every_seat_waits_in_character(self) -> None:

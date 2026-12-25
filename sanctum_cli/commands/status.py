@@ -14,7 +14,7 @@ import shutil
 import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,7 +25,7 @@ from rich.table import Table
 from sanctum_cli import config, keychain
 from sanctum_cli.errors import LocalError
 from sanctum_cli.keychain import KeychainLockedError
-from sanctum_cli.restic import removable_volume_tcc_receipt, restic_env_for_repo
+from sanctum_cli.restic import address_for, removable_volume_tcc_receipt, restic_env_for_repo
 
 console = Console()
 
@@ -116,8 +116,7 @@ def probe_backup(repo: str, password_env: dict[str, str]) -> BackupInfo:
         out = subprocess.run(
             [
                 "restic",
-                "-r",
-                repo,
+                *address_for(repo),
                 "snapshots",
                 "--json",
                 "--latest",
@@ -146,13 +145,14 @@ def probe_backup(repo: str, password_env: dict[str, str]) -> BackupInfo:
                 status=receipt.status,
                 detail=receipt.detail,
             )
-        detail = (out.stderr.strip().splitlines() or ["restic failed"])[-1][:120]
-        return BackupInfo(repo, None, None, None, "FAILED", detail)
+        last = (out.stderr.strip().splitlines() or ["restic failed"])[-1]
+        return BackupInfo(repo, None, None, None, "FAILED", config.redact_password(last)[:120])
 
     try:
         snaps = json.loads(out.stdout)
     except json.JSONDecodeError:
         return BackupInfo(repo, None, None, None, "UNKNOWN", "unparseable restic output")
+    snaps = [s for s in snaps if "canary" not in s.get("tags", [])]  # the test file of the setup
     if not snaps:
         return BackupInfo(repo, None, None, 0, "DEGRADED", "no snapshots yet")
 
@@ -281,7 +281,7 @@ def collect_backups(cfg: config.Config) -> list[BackupInfo]:
             with ThreadPoolExecutor(max_workers=len(targets)) as pool:
                 futures = [pool.submit(_probe, repo, env, locked) for repo, env in targets]
                 backups.extend(f.result() for f in futures)
-    return backups
+    return [replace(b, repo=config.redact_password(b.repo)) for b in backups]
 
 
 def collect(cfg: config.Config) -> dict[str, Any]:
@@ -298,6 +298,7 @@ def collect(cfg: config.Config) -> dict[str, Any]:
         "instance": cfg.instance.name,
         "host": socket.gethostname(),
         "default_provider": chat.who_answers(cfg.cli),
+        "two_providers": chat.two_providers(cfg.cli),
         "disk": disk,
         "backups": backups,
         "telemetry": telemetry,
@@ -334,6 +335,8 @@ def render_table(snap: dict[str, Any]) -> None:
     header.add_row("host", snap["host"])
     header.add_row("default provider", snap["default_provider"] or "none yet: sanctum haus install")
     console.print(header)
+    if snap["two_providers"]:
+        console.print(snap["two_providers"], style="yellow", markup=False, highlight=False)
     console.print()
 
     disk_table = Table(title="disk", show_header=True, header_style="bold")

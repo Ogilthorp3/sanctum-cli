@@ -1,8 +1,8 @@
 """Transport-boundary tests for ``sanctum_cli.proxyd``.
 
 These tests do NOT assert that a config
-field equals a string. They stand up a **real TLS server** with a freshly
-minted EC P-256 CA + leaf and drive the actual client paths across it:
+field equals a string. They stand up a **real TLS server** with the certificates
+that an install makes and drive the actual client paths across it:
 
 * httpx (``council``) with ``verify=<ca>`` completes a CA-verified handshake.
 * urllib + ssl (``self-test`` probe) completes the same handshake.
@@ -10,18 +10,14 @@ minted EC P-256 CA + leaf and drive the actual client paths across it:
 * an ``https://`` URL against a PLAINTEXT listener fails fast, and the error
   hint is debuggable.
 
-The certs are EC P-256 — the same classical curve sanctum ships today — but the
-client code pins no curve or KEM, so this stays valid when the server later
-offers a hybrid ML-KEM group. Only ``cryptography`` (already a transitive dep)
-and the stdlib are used; no live proxyd, no network.
+The client code pins no curve or KEM, so this stays valid when the server later
+offers a hybrid ML-KEM group. No live proxyd, no network.
 """
 
 from __future__ import annotations
 
-import datetime
 import gc
 import http.server
-import ipaddress
 import socketserver
 import ssl
 import threading
@@ -32,12 +28,8 @@ from typing import TYPE_CHECKING
 
 import httpx
 import pytest
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
 
-from sanctum_cli import proxyd
+from sanctum_cli import proxyd, upkeep
 from sanctum_cli.commands import self_test as st
 
 if TYPE_CHECKING:
@@ -45,74 +37,18 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-# ── Cert minting (EC P-256, mirrors sanctum's real ca.crt/server.crt) ──
+# ── The certificates of an install ───────────────────────────────────
 
 
 def _mint_ca_and_leaf(tmp_path: Path) -> tuple[Path, Path, Path]:
-    """Mint a CA + a 127.0.0.1 leaf signed by it. Returns (ca, leaf, key)."""
-    now = datetime.datetime.now(datetime.UTC)
-    ca_key = ec.generate_private_key(ec.SECP256R1())
-    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "sanctum-test-ca")])
-    ca = (
-        x509.CertificateBuilder()
-        .subject_name(ca_name)
-        .issuer_name(ca_name)
-        .public_key(ca_key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - datetime.timedelta(days=1))
-        .not_valid_after(now + datetime.timedelta(days=2))
-        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-        .sign(ca_key, hashes.SHA256())
-    )
-    leaf_key = ec.generate_private_key(ec.SECP256R1())
-    leaf = (
-        x509.CertificateBuilder()
-        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")]))
-        .issuer_name(ca_name)
-        .public_key(leaf_key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - datetime.timedelta(days=1))
-        .not_valid_after(now + datetime.timedelta(days=2))
-        .add_extension(
-            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
-            critical=False,
-        )
-        .sign(ca_key, hashes.SHA256())
-    )
-    ca_pem = tmp_path / "ca.crt"
-    leaf_pem = tmp_path / "server.crt"
-    key_pem = tmp_path / "server.key"
-    ca_pem.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
-    leaf_pem.write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
-    key_pem.write_bytes(
-        leaf_key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-    )
-    return ca_pem, leaf_pem, key_pem
+    """What ``sanctum haus install`` makes: the CA, the certificate for 127.0.0.1, and its key."""
+    paths = upkeep.mint_local_pki(tmp_path)
+    return paths["ca_cert"], paths["server_cert"], paths["server_key"]
 
 
 def _mint_unrelated_ca(tmp_path: Path) -> Path:
-    """A second, unrelated CA — used to prove the verify boundary rejects it."""
-    now = datetime.datetime.now(datetime.UTC)
-    key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "other-ca")])
-    cert = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - datetime.timedelta(days=1))
-        .not_valid_after(now + datetime.timedelta(days=2))
-        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-        .sign(key, hashes.SHA256())
-    )
-    other = tmp_path / "other-ca.crt"
-    other.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    return other
+    """The CA of another Mac. It has the same name, and the verify boundary must reject it."""
+    return upkeep.mint_local_pki(tmp_path / "another-mac")["ca_cert"]
 
 
 class _QuietHandler(http.server.BaseHTTPRequestHandler):

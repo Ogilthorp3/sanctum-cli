@@ -388,6 +388,7 @@ def probe_proxyd() -> ProbeResult:
         return ProbeResult(True, "HTTP 200 (open route)")
     except urllib.error.HTTPError as e:
         # 503 for example, after errors of a seat. The service is up (TLS handshake already passed).
+        e.close()
         return ProbeResult(True, f"HTTP {e.code} (service alive)")
     except (urllib.error.URLError, ssl.SSLError, OSError) as e:
         return ProbeResult(False, f"no HTTP response: {proxyd.describe_transport_error(e)}")

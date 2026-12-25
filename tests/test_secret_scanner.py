@@ -108,7 +108,7 @@ def test_rclone_conf_filename_caught(tmp_path: Path) -> None:
 
 
 def test_b2_application_key_caught(tmp_path: Path) -> None:
-    body = "B2_APP_KEY=K003" + "a" * 50 + "\n"
+    body = "B2_APP_KEY=K003" + "a" * 27 + "\n"  # as long as a real one
     f = _write(tmp_path / "b2", body)
     findings = secret_scanner.scan_path(f)
     assert any(f.pattern == "b2-application-key" for f in findings)

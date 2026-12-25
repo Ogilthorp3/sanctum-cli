@@ -125,6 +125,41 @@ def is_key_problem(problem: str) -> bool:
     return any(sign in problem for sign in _WRONG_KEY)
 
 
+def without_the_key(said: str, key: str | None) -> str:
+    """An error as the user may see it: a company, or a gateway, can quote the ``key``.
+
+    Call it before you cut the text, because nobody finds the half of a key. A word of less than
+    16 characters is no key, and it can be a part of the reason.
+    """
+    return said.replace(key, "<your key>") if key and len(key) > 15 else said
+
+
+#: The classes of an error when nobody is there. The SDKs of the companies bring httpx2 along, a
+#: second httpx with the same names, so the name counts and not the class.
+_NOBODY_THERE = frozenset(
+    {"TimeoutException", "NetworkError", "ProxyError", "RemoteProtocolError", "ConnectionError"}
+)
+#: What Anthropic calls a fault of its own. It can also come inside an answer that began with 200.
+_THEIR_FAULT = frozenset({"api_error", "overloaded_error", "timeout_error"})
+
+
+def is_outage(exc: BaseException | None) -> bool:
+    """The company does not answer: no network, nobody at its address, or a fault of its servers.
+
+    A key that it refuses, an empty account or a wrong setting is no outage: the user can repair it.
+    """
+    while exc is not None:
+        codes = (getattr(exc, "code", 0), getattr(getattr(exc, "response", None), "status_code", 0))
+        if any(isinstance(code, int) and code >= 500 for code in codes):
+            return True
+        if getattr(exc, "type", None) in _THEIR_FAULT:
+            return True
+        if not _NOBODY_THERE.isdisjoint(cls.__name__ for cls in type(exc).__mro__):
+            return True
+        exc = exc.__cause__
+    return False
+
+
 def lines_of(response: httpx.Response) -> Iterator[str]:
     """The lines of a streamed answer.
 

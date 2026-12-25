@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path  # noqa: TC003 - Typer evaluates the annotation at decoration time
+from traceback import format_exception, format_tb
 from typing import Annotated, Any
 
 import typer
@@ -97,7 +98,13 @@ class _ErrorsInWords(TyperGroup):
             return super().invoke(ctx)
         except SanctumError as exc:
             _report(exc)
+            if ctx.params["traceback"]:
+                _say_where(exc)
             raise typer.Exit(code=int(exc.exit_code)) from exc
+        except typer.Exit as exc:  # the command has said its words
+            if ctx.params["traceback"]:
+                _say_where(exc.__cause__)
+            raise
 
 
 app = typer.Typer(
@@ -158,7 +165,11 @@ def main(
     ] = False,
     traceback: Annotated[
         bool,
-        typer.Option("--traceback", help="Print full traceback on uncaught exceptions."),
+        typer.Option(
+            "--traceback",
+            help="Show the Python error behind a failure, for a bug report. "
+            "Read it before you send it.",
+        ),
     ] = False,
 ) -> None:
     """Sanctum CLI entry point.
@@ -168,6 +179,9 @@ def main(
     Pipes, scripts, and sentinels calling bare ``sanctum`` keep getting the
     banner and a clean exit; an automation must never hang in a REPL.
     """
+    if traceback:
+        sys.excepthook = _excepthook  # Typer put its own hook there when it started
+
     try:
         enforce_install_path()
     except InstallPathError as exc:
@@ -177,9 +191,6 @@ def main(
             "Install it with Homebrew, or move it out of that directory.[/]"
         )
         raise typer.Exit(code=int(ExitCode.LOCAL_ERROR)) from exc
-
-    ctx.ensure_object(dict)
-    ctx.obj["traceback"] = traceback
 
     if ctx.invoked_subcommand is None:
         # Default: brevity-gated status one-liner
@@ -226,7 +237,13 @@ def chat_top(
     ] = None,
     provider: Annotated[
         str | None,
-        typer.Option("--provider", "-p", help="Force provider: claude | gemini | mlx_local."),
+        typer.Option(
+            "--provider",
+            "-p",
+            help="Force provider: claude | gemini | mlx_local. Without it, the first of these "
+            "decides: SANCTUM_PROVIDER, then cli.routing.rules, cli.routing.fallback and "
+            "cli.default_provider in your settings, then the model on this Mac.",
+        ),
     ] = None,
     file: Annotated[
         Path | None, typer.Option("--file", "-f", help="Send this text, and no text from a pipe.")
@@ -263,10 +280,10 @@ def chat_top(
 )
 def brainstorm_top(
     topic: Annotated[
-        str | None, typer.Argument(help="Topic to brainstorm. Omit to read from stdin.")
+        str | None, typer.Argument(help="Topic to brainstorm. Text from a pipe goes along with it.")
     ] = None,
     file: Annotated[
-        Path | None, typer.Option("--file", "-f", help="Read the topic from a file.")
+        Path | None, typer.Option("--file", "-f", help="Send this text, and no text from a pipe.")
     ] = None,
     seats: Annotated[
         str | None,
@@ -582,11 +599,16 @@ def council_top(
     question: Annotated[
         str | None,
         typer.Argument(
-            help="Ask the full council once and exit; omit for the interactive chamber."
+            help="Ask the full council once and exit. Text from a pipe goes along with it. "
+            "Omit for the interactive chamber."
         ),
     ] = None,
 ) -> None:
-    council_cmd.council_command(question)
+    try:
+        council_cmd.council_command(question)
+    except SanctumError as exc:
+        _report(exc)
+        raise typer.Exit(code=int(exc.exit_code)) from exc
 
 
 @app.command("schedule", help="Show the household curfew schedule.")
@@ -1640,13 +1662,20 @@ def _report(exc: SanctumError) -> None:
         err_console.print(Text.assemble(("fix:", "dim"), f" {exc.fix}"), soft_wrap=True)
 
 
-def _excepthook(
-    _exc_type: type[BaseException], exc: BaseException, _tb: object
-) -> None:  # pragma: no cover
-    """Catch-all for non-Sanctum exceptions; map to LOCAL_ERROR exit code."""
-    err_console.print(f"[bold red]internal error:[/] {exc!r}")
-    err_console.print("[dim]rerun with --traceback for details[/]")
-    sys.exit(int(ExitCode.LOCAL_ERROR))
+def _say_where(exc: BaseException | None) -> None:
+    """``--traceback``: the way through the program of an error that has its words already.
+
+    Places and names only: a message can quote the settings, and the words can leave that out on
+    purpose.
+    """
+    chain: list[BaseException] = []
+    while exc is not None and exc not in chain:
+        chain.append(exc)
+        exc = exc.__cause__ or exc.__context__
+    for error in reversed(chain):
+        sys.stderr.write(f"{''.join(format_tb(error.__traceback__))}{type(error).__name__}\n")
 
 
-sys.excepthook = _excepthook
+def _excepthook(_exc_type: type[BaseException], exc: BaseException, _tb: object) -> None:
+    """``--traceback``: an error that nobody foresaw, without keys and without variables."""
+    sys.stderr.write(bug_report_cmd.redact_keys("".join(format_exception(exc))))

@@ -12,7 +12,8 @@ The bundle (v2):
     and a versioned AEAD-bound header (``SANCTUMKB\\x02``)
   - asks the operator for a passphrase interactively (twice, confirms)
   - is written atomically at mode ``0600``
-  - includes a manifest with service names + timestamps (no values)
+  - includes a manifest with service names + timestamps (no values), and with the address of
+    the store as it is: on your own server it can have a password in it
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ from rich.prompt import Confirm, Prompt
 from rich.text import Text
 
 from sanctum_cli import config, keychain
+from sanctum_cli.backends import b2
 from sanctum_cli.errors import ConfigError, LocalError
 
 console = Console()
@@ -84,7 +86,6 @@ KEYCHAIN_SERVICES = [
 ]
 BACKUP_KEY = "sanctum-backup-key"
 _STORE_KEYS = ("r2-", "b2-", BACKUP_KEY)  # they open the backup store; the others are for the AI
-_PASSWORD_IN_ADDRESS = re.compile(r"://[^/@]*:[^/@]*@")
 _ON_GOOGLE_DRIVE = "rclone:"
 
 
@@ -96,8 +97,9 @@ def _read_keychain(service: str, account: str = "sanctum") -> str | None:
 
 
 def _addresses(store: config.CloudBackup | None) -> list[str]:
+    """The addresses for the screen. A store with a new password is still the same store."""
     slots = (store.primary, store.secondary) if store else ()
-    return [slot.repo for slot in slots if slot]
+    return [config.redact_password(slot.repo) for slot in slots if slot]
 
 
 def _stop(exc: ConfigError) -> NoReturn:
@@ -120,12 +122,9 @@ def _store_of_this_mac() -> config.CloudBackup | None:
 
 
 def _store_for_the_file() -> dict[str, Any]:
-    """The address of the store. On a new Mac the keys alone open nothing.
-
-    An address with a password in it stays out: the file gets no secret besides the keys."""
+    """The address of the store. On a new Mac the keys alone open nothing."""
     store = _store_of_this_mac()
-    settings = store.model_dump(exclude_none=True) if store else {}
-    return {k: v for k, v in settings.items() if not _PASSWORD_IN_ADDRESS.search(v.get("repo", ""))}
+    return store.model_dump(exclude_none=True) if store else {}
 
 
 def _store_in_the_file(manifest: dict[str, Any]) -> config.CloudBackup | None:
@@ -150,6 +149,10 @@ def _give_this_mac(store: config.CloudBackup) -> None:
         if not there.get(name) and not value.get("repo", "").startswith(_ON_GOOGLE_DRIVE):
             there[name] = value
     text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    if config.redact_password(text) != text:  # the other users of this Mac do not get the password
+        now = path.stat()
+        # Another group than the user's own is the one of `sanctum service-user`. It reads this file.
+        path.chmod(now.st_mode & (0o700 if now.st_gid == os.getgid() else 0o770))
     config._replace_file(path, text.encode("utf-8"), backup=path.read_bytes())
 
 
@@ -451,9 +454,20 @@ def keys_backup_command(
     finally:
         tmp.unlink(missing_ok=True)
 
+    saved = {entry["service"] for entry in manifest["services"]}
+    here = _store_of_this_mac()
+    slots = [slot for slot in (here.primary, here.secondary) if slot] if here else []
+    closed = [config.redact_password(s.repo) for s in slots if s.keychain.service not in saved]
+    warning = (
+        "[yellow]The file does not have the password of this store:[/] "
+        f"{escape(', '.join(closed))}\nNobody can open the store without it. "
+        "Keep it in a safe place outside this Mac too.\n\n"
+        if closed
+        else ""
+    )
     console.print()
     console.print(Panel(
-        f"[bold green]Wrote {captured} key(s) to {out}[/]\n\n"
+        f"[bold green]Wrote {captured} key(s) to {out}[/]\n\n{warning}"
         f"File is encrypted (AES-256-GCM, PBKDF2-SHA256 600k). Mode 600. "
         f"Keep the passphrase somewhere safe (your password manager).\n\n"
         f"To restore on another machine:\n"
@@ -637,28 +651,34 @@ def keys_restore_command(
     body = f"[bold green]Restored {restored} key(s) into the Keychain.[/]"
     if failed:
         body += f"\n[yellow]{len(failed)} failed:[/] {', '.join(failed)}"
+    # A key that does not open the store here can open another one, so it stays too.
+    lost = b2.lost_stores(config.load()) if BACKUP_KEY in kept else {}
+    closed = [config.redact_password(store) for store in lost.values()]
     if kept:
-        body += (
-            "\n[yellow]Not changed, because the backup store of this Mac needs them:[/] "
-            + ", ".join(kept)
-        )
-    body += "\n\n" + _what_next(_addresses(mine), _addresses(theirs), path)
+        why = "this Mac has others" if closed else "the backup store of this Mac needs them"
+        body += f"\n[yellow]Not changed, because {why}:[/] {', '.join(kept)}"
+    body += "\n\n" + _what_next(_addresses(mine), _addresses(theirs), path, closed)
     console.print(Panel(body, border_style="green" if not failed else "yellow", padding=(1, 2)))
 
 
-def _what_next(mine: list[str], theirs: list[str], file: Path) -> str:
+def _what_next(mine: list[str], theirs: list[str], file: Path, closed: list[str]) -> str:
     """How the files come back. They come first: after the next backup `latest` is a new one."""
     if not mine and not theirs:
         return (
             "This file does not name a backup store. [cyan]sanctum onboard[/] looks for one in your "
             "cloud account, and sets up the rest."
         )
-    if mine and theirs and not set(mine) & set(theirs):
-        return (
-            "This Mac has its own backup store, and Sanctum did not change that. The file is for "
+    if closed or (mine and theirs and not set(mine) & set(theirs)):
+        why = (
+            f"The backup key of this Mac does not open this store:\n  {escape(closed[0])}\n\n"
+            "Do you want to use the key of the file?\n"
+            if closed
+            else "This Mac has its own backup store, and Sanctum did not change that. The file is for "
             f"this one:\n  {escape(theirs[0])}\n\n"
             "Do you want to use the store of the file on this Mac?\n"
-            "  1. Save the keys that this Mac has now:\n"
+        )
+        return (
+            f"{why}  1. Save the keys that this Mac has now:\n"
             "     [cyan]sanctum keys backup ~/Desktop/keys-of-this-mac.enc[/]\n"
             "  2. Remove the part [cyan]cloud_backup:[/] from ~/.sanctum/instance.yaml.\n"
             f"  3. Run this again:\n     [cyan]sanctum keys restore {escape(str(file))}[/]"

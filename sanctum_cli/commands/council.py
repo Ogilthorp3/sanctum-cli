@@ -39,9 +39,9 @@ from rich.panel import Panel
 from rich.text import Text
 
 from sanctum_cli import brain, config, keychain, proxyd
-from sanctum_cli.commands import banner, council_tools
+from sanctum_cli.commands import banner, chat, council_tools
 from sanctum_cli.endocrine import bloodstream, receptor
-from sanctum_cli.errors import LocalError
+from sanctum_cli.errors import LocalError, UserError
 from sanctum_cli.haus import haus_required
 from sanctum_cli.providers.base import lines_of
 
@@ -892,6 +892,7 @@ COUNCIL_ALL_DEAD = (
     "⚠ The entire council is unreachable — no seat answered. "
     "Check proxyd (sanctum doctor) and the proxy key."
 )
+COUNCIL_TOO_LONG = "⚠ No seat answered: this text is too long for the model. Give it a shorter one."
 
 
 def _emit_council_telemetry(question: str, result: CouncilResult, duration_ms: int) -> None:
@@ -980,7 +981,8 @@ def _council_ask_impl(question: str) -> CouncilResult:
     # rule on zero answers invites a fabricated ruling (council #3 / truth
     # doctrine). Return the honest all-dead string and DO NOT call the seat.
     if not voices.strip():
-        result.synthesis = COUNCIL_ALL_DEAD
+        too_long = all("HTTP 413" in answer for answer in result.answers.values())
+        result.synthesis = COUNCIL_TOO_LONG if too_long else COUNCIL_ALL_DEAD
         return result
 
     yoda = SEATS["yoda"]
@@ -1028,7 +1030,7 @@ def council_ask(question: str) -> CouncilResult:
 
 def _render_council(question: str, result: CouncilResult) -> None:
     console.print()
-    console.print(f"[bold dim]The council considers:[/] {question}")
+    console.print(f"[bold dim]The council considers:[/] {escape(question)}")
     for seat in SEATS.values():
         answer = result.answers.get(seat.label, "")
         console.print(
@@ -1266,9 +1268,15 @@ def council_command(
 ) -> None:
     """``sanctum council`` — interactive chamber; with a question, full fan-out."""
     haus_required("council")
-    if question:
+    if question is not None:
+        text = chat.whole_text(
+            question,
+            for_a_slow_command="save its text in a file, and write `< FILE` after the question",
+        )
+        if not text.strip():
+            raise UserError("no question provided", fix='ask one: sanctum council "..."')
         with console.status("[dim]The council deliberates…[/]"):
-            result = council_ask(question)
+            result = council_ask(text)
         _render_council(question, result)
         return
     _repl()

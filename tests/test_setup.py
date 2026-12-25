@@ -7,6 +7,7 @@ keychain, or the real instance.yaml.
 
 from __future__ import annotations
 
+import re
 import types
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from sanctum_cli import config, recipes
 from sanctum_cli.commands import backup_schedule, haus_cmd, setup, tailnet
 from sanctum_cli.commands.setup_page import PAGE
 from sanctum_cli.errors import LocalError, SanctumError, UserError
+from sanctum_cli.net import heal
 
 # ── gather_state / tier-awareness ──────────────────────────────────────────────
 
@@ -108,6 +110,17 @@ def test_a_normal_install_is_not_sent_to_a_script_that_it_does_not_have(
 
     # `brew install` alone leaves Tailscale switched off, and the next step fails.
     assert "brew install tailscale && sudo brew services start tailscale" in PAGE
+
+
+@pytest.mark.parametrize("reason", [None, "Homebrew owns the program"])
+def test_the_page_offers_the_network_job_only_when_it_can_work(
+    monkeypatch: pytest.MonkeyPatch, _stub_probes: None, reason: str | None
+) -> None:
+    """With Homebrew, the command on the page can only end in a refusal."""
+    monkeypatch.setattr(heal, "why_the_job_refuses", lambda: reason)
+    assert setup.gather_state()["net_heal"] is (reason is None)
+    assert '${STATE.net_heal ? `<div class="card"><h3>Deeper network self-healing' in PAGE
+    assert "} else if(STATE.net_heal){" in PAGE  # else the script stops: there is no card to fill
 
 
 def test_a_step_that_waits_for_the_user_is_not_red() -> None:
@@ -340,14 +353,14 @@ def _patch_provider(monkeypatch: pytest.MonkeyPatch, *, healthy: bool) -> dict[s
 
 def test_provider_rejected_key_is_not_stored(monkeypatch: pytest.MonkeyPatch) -> None:
     log = _patch_provider(monkeypatch, healthy=False)
-    res = setup.do_action("provider", "save", {"kind": "claude", "key": "sk-bad"})
+    res = setup.do_action("provider", "save", {"claude": "sk-bad"})
     assert res["ok"] is False
     assert log == {"stored": None, "config": None}
 
 
 def test_provider_good_key_persists(monkeypatch: pytest.MonkeyPatch) -> None:
     log = _patch_provider(monkeypatch, healthy=True)
-    res = setup.do_action("provider", "save", {"kind": "gemini", "key": "AIza-good"})
+    res = setup.do_action("provider", "save", {"gemini": "AIza-good"})
     assert res["ok"] is True
     assert "`sanctum chat` now sends your questions to Gemini." in str(res["detail"])
     assert log["stored"] == "google-ai-api-key"
@@ -377,6 +390,38 @@ def test_the_ai_pane_knows_the_key_that_is_there(
     assert "keyHint = (kind, form)=> esc(STATE.steps.ai.empty[kind]) || form;" in PAGE
     for kind in ("claude", "gemini"):
         assert f"""id="{kind}key" placeholder="${{keyHint('{kind}',""" in PAGE
+
+
+def test_the_ai_pane_has_1_button_and_nobody_leaves_a_key_behind() -> None:
+    """It had a button for each key. A stranger pressed 1, then Continue, and lost the other key."""
+    pane = PAGE[PAGE.index("  ai: ()=>`") : PAGE.index("  backup: ()=>{")]
+    form = pane[pane.index("<form") : pane.index("</form>")]
+    assert (pane.count("<button"), form.count("<button")) == (1, 1)
+    for kind, name in (("claude", "Anthropic API key"), ("gemini", "Google AI key")):
+        assert f'<label for="{kind}key">{name}</label>' in form
+        assert f'aria-describedby="{kind}res"' in form
+    assert "const sent={ claude:$('#claudekey').value, gemini:$('#geminikey').value };" in PAGE
+    assert "const r=await act('provider','save',sent);" in PAGE
+    assert "if(field.value===sent[kind]) field.value='';" in PAGE  # not what came during the check
+    assert "else if(field.value) field.focus();" in PAGE  # the refused key has the focus
+    # A field with a name would put its key into the address when a form is sent the normal way.
+    assert "form.onsubmit=(e)=>{ e.preventDefault(); run(" in PAGE
+    assert not re.search(r"<(?:input|select|textarea)[^>]*\sname=", PAGE)
+    # Every way to another step asks first when there is still a key in a field.
+    go = PAGE[PAGE.index("function go(to){") : PAGE.index("  cur=to; render();")]
+    assert "if($$('#pane input[type=password]').some(el=>el.value.trim()) &&" in go
+    assert "!confirm('There is still a key in a field on this page." in go
+    for way in ("onclick=()=>go(+el.dataset.i)", "if(cur>0) go(cur-1);", "go(cur+1);"):
+        assert way in PAGE
+    for button in ("rcheck", "bkrecheck", "bkrestic"):  # "Re-check" draws the page again too
+        wired = PAGE[PAGE.index(f"=$('#{button}'); if(") :]
+        assert "await getState(); go(cur); });" in wired[: wired.index("\n")]
+    for field in ("csec", "fwtoken"):  # a key that is saved leaves its field
+        assert f"if(r.ok){{ $('#{field}').value='';" in PAGE
+    assert "if($('#hatoken').value===asked.token) $('#hatoken').value='';" in PAGE
+    # New keys of the backup store: the page is drawn again, if the user is still there.
+    assert "if(!keys.isConnected) return;" in PAGE
+    assert "      if(r.ok) render();\n      showResult($('#bkdest')" in PAGE
 
 
 def test_the_ai_pane_says_when_there_is_no_local_brain(
@@ -479,7 +524,7 @@ def test_the_backup_pane_names_the_daily_backup_and_the_copy_of_the_key(
     assert setup._backup_state()["daily"] == "02:00"
 
     pane = PAGE[PAGE.index("  backup: ()=>{") :]
-    assert "${b.repo?daily(b)+KEY_COPY:''}" in pane  # only when there is a store
+    assert "${b.repo&&!b.lost?daily(b)+KEY_COPY:''}" in pane  # only with a store and its keys
     assert "cmd(b.daily_command)" in PAGE
     assert "sanctum keys backup ~/Desktop/sanctum-key.enc" in PAGE
 
@@ -773,25 +818,57 @@ def test_ha_save_records_the_address_and_tells_the_engine(monkeypatch: pytest.Mo
     assert "sanctum onboard" not in res["detail"]
 
 
-def test_ha_save_names_the_phone_that_stays(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Google or Apple can read an alert, so the user must know where it goes."""
+PHONES = ("mobile_app_old", "mobile_app_new")
+
+
+def _connect_ha(monkeypatch: pytest.MonkeyPatch, before: str, **answer: str) -> dict[str, object]:
+    """The reply to the page, and the phone that the settings have then ("persisted")."""
     from sanctum_cli.devices import ha_green
 
-    log = _patch_ha(monkeypatch, running=True, phones=("mobile_app_ada", "mobile_app_ben"))
-    monkeypatch.setattr(ha_green, "pairing", lambda: types.SimpleNamespace(phone="mobile_app_ada"))
-    res = setup.do_action("ha", "save", {"url": "http://ha.example:8123", "token": "tok9"})
-    assert res["ok"] is True
-    assert log["persisted"]["phone"] == "mobile_app_ada"  # type: ignore[index]
-    assert "Alerts go to mobile_app_ada. `sanctum onboard` in the terminal changes" in res["detail"]
+    log = _patch_ha(monkeypatch, running=True, phones=PHONES)
+    monkeypatch.setattr(ha_green, "pairing", lambda: types.SimpleNamespace(phone=before))
+    asked = {"url": "http://ha.example:8123", "token": "tok9", **answer}
+    reply = setup.do_action("ha", "save", asked)
+    saved = log["persisted"]
+    return {**reply, "persisted": saved["phone"] if isinstance(saved, dict) else None}
 
 
-def test_ha_save_never_picks_somebody_s_phone(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The browser page has no list to choose from, so it sends the person to the terminal."""
-    log = _patch_ha(monkeypatch, running=True, phones=("mobile_app_ada", "mobile_app_ben"))
-    res = setup.do_action("ha", "save", {"url": "http://ha.example:8123", "token": "tok9"})
-    assert res["ok"] is True
-    assert log["persisted"]["phone"] == ""  # type: ignore[index]
-    assert "To choose the phone that gets alerts, run `sanctum onboard`" in res["detail"]
+def test_the_page_asks_which_phone_and_knows_the_one_in_use(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a new phone, the alerts still went to the old one, as long as Home Assistant listed it."""
+    said = _connect_ha(monkeypatch, "mobile_app_old")
+    assert said["ok"] is True
+    assert (said["phones"], said["phone"]) == (list(PHONES), "mobile_app_old")
+    assert said["persisted"] == "mobile_app_old"  # nobody has to answer, a script for example
+    assert str(said["detail"]).endswith("is running. The phone for alerts is mobile_app_old")
+
+    said = _connect_ha(monkeypatch, "mobile_app_old", phone="mobile_app_new")
+    assert (said["phone"], said["persisted"]) == ("mobile_app_new", "mobile_app_new")
+    assert str(said["detail"]).endswith("is running. The phone for alerts is mobile_app_new")
+
+    assert "Which phone gets Sanctum's alerts?" in PAGE
+    assert "${p===r.phone?'selected':''}>${esc(p||'none')}</option>" in PAGE
+    assert "save({...asked, phone:$('#haphone').value})" in PAGE
+
+
+def test_the_page_never_picks_somebody_s_phone(monkeypatch: pytest.MonkeyPatch) -> None:
+    said = _connect_ha(monkeypatch, "")
+    assert (said["ok"], said["phone"], said["persisted"]) == (True, "", "")
+    assert str(said["detail"]).endswith("is running. No phone is chosen for alerts")
+
+
+def test_the_page_takes_no_phone_for_an_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    said = _connect_ha(monkeypatch, "mobile_app_old", phone="")
+    assert (said["ok"], said["phone"], said["persisted"]) == (True, "", "")
+
+
+def test_a_phone_that_home_assistant_does_not_list_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    said = _connect_ha(monkeypatch, "mobile_app_old", phone="mobile_app_gone")
+    assert (said["ok"], said["persisted"]) == (False, None)
+    assert "mobile_app_gone" in str(said["detail"])
 
 
 def test_ha_save_blank_token_reverifies_stored(monkeypatch: pytest.MonkeyPatch) -> None:

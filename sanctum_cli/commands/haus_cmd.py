@@ -83,7 +83,8 @@ DEFAULT_RUST_URL = (
     "rust-v1.0.13/sanctum-rust-suite-arm64.tar.gz"
 )
 DEFAULT_RUST_SHA256 = "97a375538329f2997aad520e358e0af7ad945a3878078bc89939e55c36ff82ea"
-# The oldest macOS that can run the suite above. The field min_macos of the update feed wins.
+# The oldest macOS that can run the suite above. The field min_macos of the update feed can only
+# raise it: a number that is too low would install a suite that this Mac cannot run.
 DEFAULT_RUST_MIN_MACOS = "15"
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 # How long an old process may take to end before launchd takes its successor.
@@ -246,11 +247,13 @@ def fetch_latest_rust_release(
         msg = f"the update feed {endpoint}/latest.json names no Rust suite that this program accepts"
         raise release_feed.FeedError(msg)
     min_macos = str(data.get("min_macos") or "").strip()
+    if not release_feed.is_newer(min_macos, DEFAULT_RUST_MIN_MACOS):
+        min_macos = DEFAULT_RUST_MIN_MACOS
     return {
         "rust_tag": tag,
         "rust_url": url,
         "rust_sha256": sha,
-        "min_macos": min_macos if release_feed.number(min_macos) else DEFAULT_RUST_MIN_MACOS,
+        "min_macos": min_macos,
     }
 
 
@@ -2525,8 +2528,8 @@ def haus_status(
         console.print(f"[red]✗[/] Not running: {', '.join(lost)}. `sanctum haus start` starts it.")
     if gone:
         console.print(f"[red]✗[/] {file_is_gone(gone)}")
-    for problem in problems:
-        console.print(f"[red]✗[/] {escape(problem)}")
+    for problem in problems:  # it can hold a command for copy and paste
+        console.print(f"[red]✗[/] {escape(problem)}", soft_wrap=True)
 
 
 @app.command("update", help="Update all sanctum-rs Rust binaries and mlx.metallib to latest.")
@@ -2686,7 +2689,7 @@ def haus_heartbeat() -> None:
     else:
         console.print("[yellow]chitti (:2188) unreachable[/]")
     for problem in problems:
-        console.print(f"[red]✗[/] {escape(problem)}")
+        console.print(f"[red]✗[/] {escape(problem)}", soft_wrap=True)
     if problems or not posted:
         raise typer.Exit(code=1)
 

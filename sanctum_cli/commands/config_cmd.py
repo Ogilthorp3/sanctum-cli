@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 
 from sanctum_cli import config
+from sanctum_cli.commands import chat
 
 console = Console()
 
@@ -31,6 +32,8 @@ def validate_command(
 
     console.print(f"[green]✓[/] {target} valid")
     console.print(f"  instance: [bold]{cfg.instance.name}[/] (slug={cfg.instance.slug})")
-    console.print(f"  default provider: {cfg.cli.default_provider}")
+    console.print(f"  default provider: {chat.usual_provider(cfg.cli)}")
     console.print(f"  routing rules:    {len(cfg.cli.routing.rules)}")
     console.print(f"  telemetry:        {'on' if cfg.cli.telemetry.enabled else 'off'}")
+    if two := chat.two_providers(cfg.cli):
+        console.print(two, style="yellow", markup=False, highlight=False)

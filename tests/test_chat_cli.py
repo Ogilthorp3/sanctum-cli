@@ -14,15 +14,17 @@ from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
+from sanctum_cli import cli, telemetry
 from sanctum_cli.cli import app
-from sanctum_cli.commands import chat
+from sanctum_cli.commands import brainstorm, chat, council
 from sanctum_cli.errors import UserError
 from sanctum_cli.providers.base import HealthSnapshot, Provider
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from typing import BinaryIO
 
 runner = CliRunner()
@@ -86,6 +88,30 @@ def test_chat_provider_failure_maps_to_provider_error(
     assert result.exit_code == 2  # PROVIDER_ERROR
     combined = result.stdout + (result.stderr or "")
     assert "claude" in combined.lower() or "provider" in combined.lower()
+
+
+def test_a_company_that_quotes_the_key_puts_it_nowhere(
+    full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The error stands on the screen, and in the telemetry file."""
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
+    key = "3f9a1c7be24d5860" * 4
+
+    class _Quotes(_FakeProvider):
+        _api_key = key
+
+        def chat(self, _messages, _opts):  # type: ignore[no-untyped-def]
+            raise RuntimeError(f"401 no user has the key {key}")
+            yield  # pragma: no cover
+
+    logged: list[str] = []
+    monkeypatch.setattr(telemetry, "emit", lambda *_a, **fields: logged.append(fields["error"]))
+    with patch("sanctum_cli.commands.chat.make_provider", return_value=_Quotes([])):
+        result = runner.invoke(app, ["chat", "-p", "claude", "hi"])
+    for said in (result.output, *logged):
+        assert "401 no user has the key <your key>" in said
+        assert key not in said
+    assert len(logged) == 1
 
 
 def test_chat_telemetry_records_route_and_provider(
@@ -361,3 +387,142 @@ def test_an_empty_question_is_not_sent(pipe: BinaryIO, prompt: str | None) -> No
     pipe.close()
     with pytest.raises(UserError, match="no prompt provided"):
         chat._resolve_prompt(prompt, None)
+
+
+# ── The same for the 2 commands that ask all seats ───────────────────
+
+
+@pytest.fixture
+def seats(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What the seats get from ``sanctum council`` and ``sanctum brainstorm``."""
+    got: list[str] = []
+
+    def summon(_url: str, _verify: object, chosen: list[str], topic: str, *_a: object, **_k: object):
+        got.append(topic)
+        return [
+            brainstorm.SeatResult(
+                seat, "m", "m", "yes", None, "claude", brainstorm.Status.OK, False, None
+            )
+            for seat in chosen
+        ]
+
+    monkeypatch.setattr(brainstorm, "_summon", summon)
+    monkeypatch.setattr(brainstorm, "_load_telemetry", lambda: None)
+    monkeypatch.setattr(council, "council_ask", lambda q: got.append(q) or council.CouncilResult())
+    return got
+
+
+def _ask_the_seats(command: str, question: str | None, file: Path | None = None) -> None:
+    if command == "council":
+        council.council_command(question)
+    else:
+        brainstorm.brainstorm_command(question, file, url="http://127.0.0.1:4040")
+
+
+@pytest.mark.parametrize("command", ["council", "brainstorm"])
+def test_the_seats_get_the_text_from_a_pipe_too(
+    pipe: BinaryIO, seats: list[str], capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    """Both commands left the text out, without a word."""
+    pipe.write(b"Milk, eggs, bread.")
+    pipe.close()
+    _ask_the_seats(command, "What do I buy?")
+    assert seats == ["Milk, eggs, bread.\n\nWhat do I buy?"]
+    said = capsys.readouterr()
+    assert GOES_ALONG in said.err
+    assert "Milk" not in said.out  # a long text would push the answers away
+    assert ("The council considers: What do I buy?" in said.out) is (command == "council")
+
+
+@pytest.mark.usefixtures("pipe")
+@pytest.mark.parametrize(
+    ("command", "way"),
+    [
+        ("brainstorm", "add `-f /dev/stdin`, which waits."),
+        ("council", "save its text in a file, and write `< FILE` after the question."),
+    ],
+)
+def test_a_silent_pipe_does_not_stop_the_seats(
+    seats: list[str], capsys: pytest.CaptureFixture[str], command: str, way: str
+) -> None:
+    _ask_the_seats(command, "What do I buy?")
+    assert seats == ["What do I buy?"]
+    said = " ".join(capsys.readouterr().err.split())
+    assert "Nothing came through the pipe" in said
+    assert f"For a slow command, {way}" in said
+
+
+@pytest.mark.parametrize("command", ["council", "brainstorm"])
+def test_the_way_that_a_silent_pipe_names_works(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, seats: list[str], command: str
+) -> None:
+    note = tmp_path / "note.txt"
+    note.write_text("Milk, eggs, bread.", encoding="utf-8")
+    if command == "council":  # it has no --file
+        with note.open(encoding="utf-8") as reader:
+            monkeypatch.setattr(sys, "stdin", reader)
+            _ask_the_seats(command, "What do I buy?")
+    else:
+        _ask_the_seats(command, "What do I buy?", note)
+    assert seats == ["Milk, eggs, bread.\n\nWhat do I buy?"]
+
+
+@pytest.mark.parametrize("ask", [cli.council_top, cli.brainstorm_top])
+def test_a_photo_in_the_pipe_is_no_internal_error(
+    pipe: BinaryIO,
+    seats: list[str],
+    capsys: pytest.CaptureFixture[str],
+    ask: Callable[[str], None],
+) -> None:
+    pipe.write(b"\xff\xd8\xff\xe0")
+    pipe.close()
+    with pytest.raises(typer.Exit):
+        ask("What is this?")
+    said = " ".join(capsys.readouterr().err.split())
+    assert "error: the text from the pipe is not plain text in UTF-8" in said
+    assert seats == []
+
+
+@pytest.mark.parametrize("question", ["Is [/b] closed?", "Is [bold] a word?"])
+def test_the_council_shows_a_question_with_brackets_as_it_is(
+    pipe: BinaryIO, seats: list[str], capsys: pytest.CaptureFixture[str], question: str
+) -> None:
+    """The first one ended in an internal error, after all seats had answered."""
+    pipe.close()
+    _ask_the_seats("council", question)
+    assert seats == [question]
+    assert f"The council considers: {question}" in capsys.readouterr().out
+
+
+def test_the_council_room_keeps_the_lines_from_a_pipe(
+    pipe: BinaryIO, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a question, each line is for the room."""
+    lines: list[str] = []
+    monkeypatch.setattr(council, "_repl", lambda: lines.append(sys.stdin.read()))
+    pipe.write(b"/seats\n/quit\n")
+    pipe.close()
+    _ask_the_seats("council", None)
+    assert lines == ["/seats\n/quit\n"]
+
+
+@pytest.mark.parametrize("question", ["", "  "])
+def test_an_empty_question_opens_no_council_room(
+    pipe: BinaryIO, seats: list[str], monkeypatch: pytest.MonkeyPatch, question: str
+) -> None:
+    """In a loop over a list with an empty line, the room took the rest of the list."""
+    monkeypatch.setattr(council, "_repl", lambda: pytest.fail("the room opened"))
+    pipe.write(b"\n")
+    pipe.close()
+    with pytest.raises(UserError, match="no question provided"):
+        _ask_the_seats("council", question)
+    assert seats == []
+
+
+@pytest.mark.parametrize("topic", ["", "  ", None])
+def test_brainstorm_without_a_topic_says_so(pipe: BinaryIO, seats: list[str], topic: str | None) -> None:
+    pipe.write(b"\n")
+    pipe.close()
+    with pytest.raises(UserError, match="no topic provided"):
+        _ask_the_seats("brainstorm", topic)
+    assert seats == []

@@ -16,6 +16,8 @@ that distinction in a pure, unit-tested function is the whole point.
 Verdict doctrine mirrors ``net.status``: DOWN dominates → DEGRADED, else any
 ATTENTION → ATTENTION, else GREEN. UNKNOWN rows are fail-open (an unread probe is
 never proof of an outage), so a single flaky probe can't false-alarm the pane.
+What nobody ever set up is NOT SET UP, which is no fault either: Sanctum works
+without Tailscale. What somebody set up and what is away stays DOWN.
 """
 
 from __future__ import annotations
@@ -39,10 +41,14 @@ class SpineState:
     ``on_tailnet`` comes from a 100.64.0.0/10 inet on any interface (ip-allow: IANA CGNAT range — Tailscale's fixed address space, a docstring fact, not an endpoint)
     (``heal._spine_from_ifconfig``); ``suffix`` is the per-operator MagicDNS
     suffix (``tailXXXX.ts.net``) or ``""`` when unknown — never a hardcoded one.
+    ``program`` is False when Tailscale itself is not on this Mac, and ``set_up`` is
+    False when nothing else on it counts on a tailnet either.
     """
 
     on_tailnet: bool
     suffix: str
+    program: bool = True
+    set_up: bool = True
 
 
 @dataclass(frozen=True)
@@ -61,10 +67,14 @@ class CredState:
     """Tailscale API credential health. ``http_code`` is the status of a
     ``GET /api/v2/tailnet/-/acl`` probe: 200 valid, 401/403 rejected, 0 could not
     authenticate/reach, ``None`` not probed. ``source`` labels where the token came
-    from (keychain oauth / keychain api-key / env / none)."""
+    from (keychain oauth / keychain api-key / env / none). ``made`` is False when
+    nobody ever made a credential. ``locked`` holds the words for a locked Keychain,
+    which says nothing about the credential in it."""
 
     http_code: int | None
     source: str
+    made: bool = True
+    locked: str = ""
 
 
 @dataclass(frozen=True)
@@ -299,6 +309,20 @@ def _spine_row(spine: SpineState | None) -> StatusRow:
     if spine.on_tailnet:
         suffix = f" · {spine.suffix}" if spine.suffix else ""
         return StatusRow("Tailnet", RowStatus.OK, f"joined{suffix}")
+    if not spine.set_up:
+        return StatusRow(
+            "Tailnet",
+            RowStatus.NOT_SET_UP,
+            "no Tailscale found on this Mac. Sanctum works without it. "
+            "To set it up, run: sanctum setup",
+        )
+    if not spine.program:
+        return StatusRow(
+            "Tailnet",
+            RowStatus.DOWN,
+            "not on the tailnet, and no Tailscale found on this Mac. "
+            "To install it, run: sanctum setup",
+        )
     return StatusRow("Tailnet", RowStatus.DOWN, "not on the tailnet — run: sudo tailscale up")
 
 
@@ -312,6 +336,14 @@ def _peer_row(peer: PeerReach | None) -> StatusRow:
 def _cred_row(cred: CredState | None) -> StatusRow:
     if cred is None:
         return StatusRow("API credential", RowStatus.UNKNOWN, "probe unavailable")
+    if not cred.made:
+        return StatusRow(
+            "API credential",
+            RowStatus.NOT_SET_UP,
+            "only `sanctum tailnet apply` needs one. To make it, run: sanctum tailnet creds",
+        )
+    if cred.locked:
+        return StatusRow("API credential", RowStatus.UNKNOWN, cred.locked)
     status, detail = classify_cred(cred.http_code)
     return StatusRow("API credential", status, f"{detail} [{cred.source}]")
 
@@ -326,9 +358,11 @@ def _drift_row(drift: AclDrift | None) -> StatusRow:
     )
 
 
-def _trifecta_row(trifecta: TrifectaState | None) -> StatusRow:
+def _trifecta_row(trifecta: TrifectaState | None, cred: CredState | None) -> StatusRow:
     if trifecta is None:
         return StatusRow("Key storage", RowStatus.UNKNOWN, "probe unavailable")
+    if cred is not None and not cred.made:
+        return StatusRow("Key storage", RowStatus.NOT_SET_UP, "there is no credential to keep")
     legs = ["keychain ✓" if trifecta.keychain else "keychain ✗"]
     if trifecta.onepassword is not None:
         legs.append("1P ✓" if trifecta.onepassword else "1P ✗")
@@ -339,6 +373,10 @@ def _trifecta_row(trifecta: TrifectaState | None) -> StatusRow:
     if not trifecta.keychain:
         return StatusRow("Key storage", RowStatus.ATTENTION, f"{detail}. Run: sanctum tailnet creds")
     return StatusRow("Key storage", RowStatus.OK, detail)
+
+
+def _needs_tailscale(label: str) -> StatusRow:
+    return StatusRow(label, RowStatus.NOT_SET_UP, "needs Tailscale")
 
 
 def build_tailnet_report(
@@ -353,20 +391,34 @@ def build_tailnet_report(
 
     Each ``None`` input marks a failed probe → UNKNOWN row (fail-open; the pane
     never crashes). Verdict: any DOWN → DEGRADED, else any ATTENTION → ATTENTION,
-    else GREEN. UNKNOWN never moves the verdict.
+    else NOT SET UP on a Mac that never had a tailnet, else GREEN. UNKNOWN never
+    moves the verdict.
     """
-    rows = (
-        _spine_row(spine),
-        _peer_row(peer),
-        _cred_row(cred),
-        _drift_row(drift),
-        _trifecta_row(trifecta),
-    )
+    no_tailnet = spine is not None and not spine.set_up
+    if no_tailnet:
+        rows = (
+            _spine_row(spine),
+            # The user can name a peer, and that is a question about this one.
+            _peer_row(peer) if peer else _needs_tailscale("Peer reach"),
+            _needs_tailscale("API credential"),
+            _needs_tailscale("ACL drift"),
+            _needs_tailscale("Key storage"),
+        )
+    else:
+        rows = (
+            _spine_row(spine),
+            _peer_row(peer),
+            _cred_row(cred),
+            _drift_row(drift),
+            _trifecta_row(trifecta, cred),
+        )
     statuses = {row.status for row in rows}
     if RowStatus.DOWN in statuses:
         overall = "DEGRADED"
     elif RowStatus.ATTENTION in statuses:
         overall = "ATTENTION"
+    elif no_tailnet:
+        overall = "NOT SET UP"
     else:
         overall = "GREEN"
     return StatusReport(rows=rows, overall=overall)

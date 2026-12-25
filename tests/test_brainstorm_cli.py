@@ -60,6 +60,11 @@ def _absent(seat: str, error: str = "boom") -> SeatResult:
                       "absent", Status.ABSENT, True, _DOCTRINE_FAMILY[seat])
 
 
+def test_a_text_that_is_too_long_gets_the_step_that_helps() -> None:
+    lost = [_absent(seat, "HTTP 413: the prompt is too long for this model") for seat in bs.SEATS]
+    assert bs._failure_fix(lost) == "this text is too long for the model. Give it a shorter one"
+
+
 def _ask_returning(table: dict[str, SeatResult]):
     def _fake(_client, seat, _model, _lens, _topic, _max_tokens, _deadline, **_kw):
         return table[seat]
@@ -451,35 +456,29 @@ def _mint_brainstorm_ca_and_leaf(tmp_path: Path, cn: str = "sanctum-mlx") -> tup
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import NameOID
 
+    from sanctum_cli import upkeep
+
     now = datetime.datetime.now(datetime.UTC)
     ca_key = ec.generate_private_key(ec.SECP256R1())
-    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "sanctum-test-ca")])
-    ca = (
-        x509.CertificateBuilder()
-        .subject_name(ca_name)
-        .issuer_name(ca_name)
-        .public_key(ca_key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - datetime.timedelta(days=1))
-        .not_valid_after(now + datetime.timedelta(days=2))
-        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-        .sign(ca_key, hashes.SHA256())
-    )
+    ca = upkeep._certificate(upkeep.CA_NAME, ca_key, ca_key, days=2)
     leaf_key = ec.generate_private_key(ec.SECP256R1())
     leaf = (
         x509.CertificateBuilder()
         .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
-        .issuer_name(ca_name)
+        .issuer_name(upkeep._name(upkeep.CA_NAME))
         .public_key(leaf_key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(days=1))
         .not_valid_after(now + datetime.timedelta(days=2))
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False
+        )
         .sign(ca_key, hashes.SHA256())
     )
     ca_pem = tmp_path / "ca.crt"
     leaf_pem = tmp_path / "server.crt"
     key_pem = tmp_path / "server.key"
-    ca_pem.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    ca_pem.write_bytes(ca)
     leaf_pem.write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
     key_pem.write_bytes(
         leaf_key.private_bytes(

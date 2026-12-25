@@ -79,6 +79,7 @@ _KC_API_KEY = "tailscale-api-key"
 
 _TS_APP = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 _DEFAULT_ACL_PATH = Path("~/.sanctum/tailnet/acl.hujson").expanduser()
+_LAUNCH_DAEMONS = Path("/Library/LaunchDaemons")
 
 _HTTP_TIMEOUT_S = 20
 _OAUTH_TIMEOUT_S = 15
@@ -165,21 +166,31 @@ def _mint_oauth_token(client_id: str, client_secret: str) -> str | None:
 
 
 def _kc_get(service: str) -> str | None:
-    """Read a keychain value (account ``sanctum``), None on missing/locked/error."""
+    """Read a keychain value (account ``sanctum``), None on missing/error.
+
+    A locked Keychain is no missing value, so that error goes on to the caller."""
     try:
         return keychain.read(_KC_ACCOUNT, service)
-    except LocalError:  # KeychainEntryMissingError / KeychainLockedError subclass this
+    except keychain.KeychainLockedError:
+        raise
+    except LocalError:  # KeychainEntryMissingError subclasses this
         return None
 
 
 def _resolve_token() -> tuple[str | None, str]:
     """Resolve a Tailscale API bearer token, PREFERRING a non-expiring OAuth client
     (mint a fresh 1h token), falling back to a legacy API key. Mirrors the order in
-    ``apply-acl.sh:key()``. Returns (token_or_None, human source label)."""
+    ``apply-acl.sh:key()``. Returns (token_or_None, human source label). Raises
+    ``KeychainLockedError`` when only the locked Keychain can have one."""
     env_id = os.environ.get("TS_OAUTH_CLIENT_ID")
     env_secret = os.environ.get("TS_OAUTH_SECRET")
-    client_id = env_id or _kc_get(_KC_OAUTH_ID)
-    client_secret = env_secret or _kc_get(_KC_OAUTH_SECRET)
+    client_id = client_secret = None
+    locked: keychain.KeychainLockedError | None = None
+    try:
+        client_id = env_id or _kc_get(_KC_OAUTH_ID)
+        client_secret = env_secret or _kc_get(_KC_OAUTH_SECRET)
+    except keychain.KeychainLockedError as exc:
+        locked = exc
     if client_id and client_secret:
         token = _mint_oauth_token(client_id, client_secret)
         source = "env oauth" if env_id else "keychain oauth"
@@ -187,6 +198,8 @@ def _resolve_token() -> tuple[str | None, str]:
     env_key = os.environ.get("TS_API_KEY")
     if env_key:
         return (env_key, "env api-key")
+    if locked:
+        raise locked
     api_key = _kc_get(_KC_API_KEY)
     if api_key:
         return (api_key, "keychain api-key")
@@ -296,11 +309,54 @@ def _providers_row_present() -> bool:
 # ── probe seams (each returns a pure value object; patched wholesale in tests) ──
 
 
+def _credential_was_made() -> bool:
+    """Did `sanctum tailnet creds` keep one, or somebody by hand?
+
+    It asks without the value, so it also works while the Keychain is locked."""
+    names = (_KC_OAUTH_ID, _KC_OAUTH_SECRET, _KC_API_KEY)
+    return _providers_row_present() or any(keychain.exists(_KC_ACCOUNT, name) for name in names)
+
+
+def _knows_a_mac_there() -> bool:
+    """Is another Mac in `nodes` by its name or address in a tailnet? `sanctum node` writes it."""
+    from sanctum_cli.net import detect
+
+    nodes = config.instance_value("nodes")
+    for row in nodes.values() if isinstance(nodes, dict) else ():
+        if not isinstance(row, dict) or row.get("tier") == "primary":  # this Mac itself
+            continue
+        host = str(row.get("host"))
+        if row.get("tailscale_name") or host.endswith(".ts.net") or detect._is_cgnat(host):
+            return True
+    return False
+
+
+def _counts_on_a_tailnet() -> bool:
+    """Does something on this Mac need a tailnet? Then it is a fault when Tailscale is gone."""
+    variables = ("SANCTUM_TAILNET_PEER", "TS_OAUTH_CLIENT_ID", "TS_API_KEY")
+    return (
+        any(os.environ.get(name) for name in variables)
+        or bool(config.instance_value("tailnet"))
+        or _knows_a_mac_there()
+        or _acl_path().exists()
+        or any(_LAUNCH_DAEMONS.glob("*tailscale*.plist"))  # macOS still tries to start it
+        or _credential_was_made()
+    )
+
+
 def _probe_spine() -> SpineState:
+    from sanctum_cli.commands.crypto_cmd import _resolve_tailscale
     from sanctum_cli.net import heal
 
     on_tailnet, _tb5 = heal._spine_from_ifconfig(_ifconfig_text())
-    return SpineState(on_tailnet=on_tailnet, suffix=_magicdns_suffix())
+    # It needs no PATH: over ssh, that one lacks the folder of Homebrew.
+    program = on_tailnet or _resolve_tailscale() is not None
+    return SpineState(
+        on_tailnet=on_tailnet,
+        suffix=_magicdns_suffix(),
+        program=program,
+        set_up=program or _counts_on_a_tailnet(),
+    )
 
 
 def _probe_peer(peer: str) -> PeerReach:
@@ -308,9 +364,14 @@ def _probe_peer(peer: str) -> PeerReach:
 
 
 def _probe_cred() -> CredState:
-    token, source = _resolve_token()
+    try:
+        token, source = _resolve_token()
+    except keychain.KeychainLockedError as exc:
+        made = _credential_was_made()
+        return CredState(http_code=None, source="keychain", made=made, locked=exc.words)
     if token is None:
-        return CredState(http_code=0, source=source)
+        made = source != "none" or _credential_was_made()
+        return CredState(http_code=0, source=source, made=made)
     code, _ = _api_request("GET", f"tailnet/{_TAILNET}/acl", token, accept="application/hujson")
     return CredState(http_code=code, source=source)
 
@@ -318,8 +379,14 @@ def _probe_cred() -> CredState:
 def _probe_drift() -> AclDrift:
     local = _read_local_acl()
     if local is None:
-        return AclDrift(in_sync=None, summary="local acl.hujson not found")
-    token, _ = _resolve_token()
+        words = "To name another file, set tailnet.acl_path in instance.yaml"
+        return AclDrift(in_sync=None, summary=f"cannot read a policy at {_acl_path()}. {words}")
+    try:
+        token, _ = _resolve_token()
+    except keychain.KeychainLockedError as exc:
+        if _credential_was_made():
+            return AclDrift(in_sync=None, summary=exc.words)
+        token = None
     if token is None:
         return AclDrift(in_sync=None, summary="no API credential to read the live ACL")
     code, body = _api_request("GET", f"tailnet/{_TAILNET}/acl", token, accept="application/hujson")
@@ -346,6 +413,7 @@ _ROW_STYLE = {
     RowStatus.ATTENTION: ("yellow", "!"),
     RowStatus.DOWN: ("red", "✗"),
     RowStatus.UNKNOWN: ("dim", "?"),
+    RowStatus.NOT_SET_UP: ("dim", "·"),
 }
 _OVERALL_STYLE = {"GREEN": "green", "ATTENTION": "yellow", "DEGRADED": "red"}
 
@@ -364,7 +432,7 @@ def _render(report: StatusReport) -> None:
         table.add_row(
             f"[{style}]{glyph}[/]",
             f"[bold]{escape(row.label)}[/]",
-            f"[{style}]{escape(row.status.name)}[/]",
+            f"[{style}]{escape(row.status.value.upper())}[/]",
             f"[dim]{escape(row.detail)}[/]",
         )
     overall_style = _OVERALL_STYLE.get(report.overall, "dim")
@@ -507,8 +575,6 @@ def tailnet_apply(
         )
     token, source = _resolve_token()
     if token is None:
-        if source == "none":
-            keychain.must_be_open()
         _fail(LocalError("no working Tailscale API credential", fix="run: sanctum tailnet creds"))
 
     # Validate (non-mutating server-side; safe in dry-run).

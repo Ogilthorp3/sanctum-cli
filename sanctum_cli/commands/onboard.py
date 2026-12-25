@@ -47,6 +47,7 @@ from sanctum_cli.backends import b2, gdrive, r2
 from sanctum_cli.commands import backup as backup_cmd
 from sanctum_cli.commands import backup_schedule, chat, haus_cmd, keys_backup
 from sanctum_cli.commands import net as net_cmd
+from sanctum_cli.commands.bug_report import redact_keys
 from sanctum_cli.devices.base import NetContext as _NetContext
 from sanctum_cli.errors import ConfigError, LocalError, SanctumError, UserError
 from sanctum_cli.gear.scan import build_default_scan, discover_haus
@@ -55,7 +56,7 @@ from sanctum_cli.mesh.metrics import detect_ram_gb
 from sanctum_cli.net import heal, link, system
 from sanctum_cli.onboard_experience import chapter_banner, green_check, recap_card
 from sanctum_cli.providers.base import HealthSnapshot, is_key_problem
-from sanctum_cli.restic import restic_env_for_repo
+from sanctum_cli.restic import address_for, cloud_of, restic_env_for_repo
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -390,10 +391,12 @@ def _run_data_chapter(
         console.print("[dim]aborted by user[/]")
         raise typer.Exit(code=0)
 
-    # Cloud setup if needed.
+    # Cloud setup if needed. A store without its key gets a new one, in the same cloud.
     store = _store(cfg, rcp)
+    lost = "" if yes else b2.lost_stores(cfg).get(rcp.target, "")
+    backend = cloud_of(lost) or backend
     try:
-        if store is None:
+        if store is None or lost:
             console.print(f"\n  [bold]Cloud setup ({backend})[/]")
             _dispatch_cloud_setup(backend, no_open=no_open)
             key_copy.append(keys_backup.offer_a_copy(yes=yes))
@@ -401,10 +404,14 @@ def _run_data_chapter(
             console.print(
                 f"\n  [bold]Cloud target already configured ({rcp.target})[/] — skipping setup."
             )
-            if _keys_are_gone(store) and not _new_keys(store, no_open=no_open, yes=yes):
+            gone = lost_keys(store)
+            if gone and not _new_keys(store, gone, no_open=no_open, yes=yes):
                 return CanaryOutcome.NO_BACKUP
     except b2.NoAccountYetError:
         console.print("\n  [yellow]No backup yet.[/] The setup goes on without it.")
+        return CanaryOutcome.NO_BACKUP
+    except b2.OldResticError as exc:
+        console.print(f"\n  [yellow]No backup yet.[/] The setup goes on without it: {exc.words}")
         return CanaryOutcome.NO_BACKUP
     except UserError as exc:
         # Backups need `restic`; a fresh Mac often lacks it. Skip the whole chapter
@@ -459,7 +466,21 @@ def _keys_are_gone(store: config.CloudBackupRepo) -> bool:
     return False
 
 
-def _new_keys(store: config.CloudBackupRepo, *, no_open: bool, yes: bool) -> bool:
+def lost_keys(store: config.CloudBackupRepo) -> str:
+    """What a store in the settings needs again, as after an uninstall. "" when it has its keys.
+
+    "r2" or "b2": the user can make a new key there. "own": the key of the store itself, and
+    nobody can make that one again. "other": a store whose keys did not come from this setup.
+    """
+    if not _keys_are_gone(store):
+        return ""
+    if not keychain.exists(store.keychain.account, store.keychain.service):
+        return "own"
+    cloud = cloud_of(store.repo)
+    return cloud if cloud in ("r2", "b2") else "other"
+
+
+def _new_keys(store: config.CloudBackupRepo, gone: str, *, no_open: bool, yes: bool) -> bool:
     """Ask for new keys of a store that is in the settings. True when they are in the Keychain."""
     console.print(
         "\n  Your backup store is in the settings, but its keys are not on this Mac any more."
@@ -467,16 +488,9 @@ def _new_keys(store: config.CloudBackupRepo, *, no_open: bool, yes: bool) -> boo
     if yes:
         return False
     b2.stop_for_the_key_file()
-    if not keychain.exists(store.keychain.account, store.keychain.service):
-        console.print(
-            "  Nobody can open the store without its own key. For a new store, remove the part\n"
-            "  [cyan]cloud_backup:[/] from ~/.sanctum/instance.yaml, and run "
-            "[cyan]sanctum onboard[/] again."
-        )
-        return False
-    if store.repo.startswith("b2:"):
+    if gone == "b2":
         b2.renew_key(store.repo, auto_open=not no_open)
-    elif ".r2.cloudflarestorage.com" in store.repo:
+    elif gone == "r2":
         r2.renew_token(store.repo, auto_open=not no_open)
     else:
         return False
@@ -493,7 +507,9 @@ def _no_backup_yet(*, has_store: bool) -> str:
         )
     if not shutil.which("restic"):
         return "No backup yet. Run `brew install restic`, then `sanctum onboard` again."
-    return "No backup yet. Run `sanctum onboard` again when you have an account."
+    if old := b2.old_restic():
+        return f"No backup yet: {old.words}. Then run `sanctum onboard` again."
+    return "No backup yet. When you want one, run `sanctum onboard` again."
 
 
 def _offer_daily_backup(*, recipe: str, yes: bool) -> None:
@@ -1316,6 +1332,9 @@ def set_provider_config(
             providers["gemini"] = gemini
     if default_provider is not None:
         cli["default_provider"] = default_provider
+        routing = cli.get("routing")
+        if isinstance(routing, dict) and "fallback" in routing:  # it wins over default_provider
+            routing["fallback"] = default_provider
     if target.exists():
         backup = target.parent / (target.name + ".bak")
         backup.write_text(target.read_text(encoding="utf-8"), encoding="utf-8")
@@ -1397,8 +1416,11 @@ def _settings_for_a_key(kind: str) -> dict[str, Any]:
 _NO_SUCH_MODEL = ("has no model", "retired the model", "NOT_FOUND", "NotFoundError")
 
 
-def _why_not(kind: str, problem: str, settings: dict[str, Any]) -> str:
-    """Why the try failed. It names a model or an address of the user when that can be the reason."""
+def _why_not(kind: str, problem: str, settings: dict[str, Any], key: str) -> str:
+    """Why the try failed. It names a model or an address of the user when that can be the reason.
+
+    A company, or a gateway of the user, can quote the ``key`` in its answer. Nobody sees that part.
+    """
     company, address = CLOUDS[kind].company, str(settings.get("endpoint") or "").rstrip("/")
     theirs = "" if address in ("", CLOUDS[kind].address) else address
     who = theirs or company
@@ -1406,7 +1428,8 @@ def _why_not(kind: str, problem: str, settings: dict[str, Any]) -> str:
         wait = " (a new one can need 1 minute)" if who == "Google" else ""
         why = f"{who} does not accept this key{wait}"
     else:
-        why = f"no good answer from {who} ({problem or 'nothing came back'})"
+        shown = redact_keys(problem.replace(key, "<your key>") if key else problem)
+        why = f"no good answer from {who} ({shown or 'nothing came back'})"
     there = f"that stands under `cli.providers.{kind}` in ~/.sanctum/instance.yaml"
     if theirs:
         return f"{why}. That address comes from your settings. To ask {company}, remove the `endpoint` {there}"
@@ -1440,9 +1463,10 @@ def connect(kind: str, key: str, *, only_the_key: bool = False) -> Connection:
             return Connection(problem=f"{silent}. {how}")
     settings = _settings_for_a_key(kind)
     cfg = _config_with_provider_overrides(**{kind: settings})
-    health = _provider_health(kind, cfg, key or key_on_this_mac(kind))
+    tried = key or key_on_this_mac(kind)
+    health = _provider_health(kind, cfg, tried)
     if not health.ok:
-        return Connection(problem=_why_not(kind, health.detail or "", settings))
+        return Connection(problem=_why_not(kind, health.detail or "", settings, tried))
     if key:
         service, account = cloud.keychain
         store_device_secret(service=service, account=account, secret=key)
@@ -1464,7 +1488,8 @@ def _keeps_the_questions(
     if kind in found:
         return True
     set_up = kind in cfg.cli.providers.model_fields_set
-    chosen = set_up or "default_provider" in cfg.cli.model_fields_set
+    named = cfg.cli.model_fields_set | cfg.cli.routing.model_fields_set
+    chosen = set_up or not named.isdisjoint({"default_provider", "fallback"})
     if not chosen or not chat.is_ready(kind, cfg.cli):
         return False  # the built-in default, or a name in the settings and nothing behind it
     health = _provider_health(kind, cfg)
@@ -1477,7 +1502,8 @@ def save_connections(found: dict[str, Connection]) -> str:
     """Write what changed. Returns who gets the questions of ``sanctum chat`` now, in words.
 
     The settings get another ``default_provider`` only when the one that they have loses the
-    questions. A choice for 1 shell, or a routing rule, is no choice for the settings.
+    questions. A choice for 1 shell, or a routing rule, is no choice for the settings. An old
+    ``routing.fallback`` that names somebody else would win over the choice, so it changes too.
     """
     cfg = config.ensure()
     before, usual = chat.who_answers(cfg.cli), chat.usual_provider(cfg.cli)
@@ -1485,7 +1511,8 @@ def save_connections(found: dict[str, Connection]) -> str:
     keeps = _keeps_the_questions(usual, found, cfg)
     choice = usual if keeps else (new or list(found))[0]
     default = choice if new or not keeps or not chat.is_ready(usual, cfg.cli) else None
-    if "default_provider" in cfg.cli.model_fields_set and default == cfg.cli.default_provider:
+    named = "default_provider" in cfg.cli.model_fields_set
+    if named and default == cfg.cli.default_provider == usual:
         default = None
     settings = {kind: connection.settings for kind, connection in found.items()}
     if default or any(settings.values()):
@@ -1493,7 +1520,13 @@ def save_connections(found: dict[str, Connection]) -> str:
             claude=settings.get("claude"), gemini=settings.get("gemini"), default_provider=default
         )
     answers = chat.who_answers(config.ensure().cli) or choice
-    return where_chat_goes(answers, found, moved=answers != before or answers in new)
+    where = where_chat_goes(answers, found, moved=answers != before or answers in new)
+    if default and default != usual and "fallback" in cfg.cli.routing.model_fields_set:
+        where += (
+            f"\nThe setup also changed `cli.routing.fallback` from {usual} to {default}, "
+            "because it wins over `cli.default_provider`."
+        )
+    return where
 
 
 def _run_api_key(
@@ -2280,7 +2313,8 @@ def _run_network_resilience(*, yes: bool) -> bool:
         )
 
     # Without a second way into this Mac, the daemon never touches the network (``plan_heal``).
-    if not (posture.on_tailnet or posture.tb5_up):
+    # And root never starts a program that a normal user can change, such as the one from Homebrew.
+    if not (posture.on_tailnet or posture.tb5_up) or heal.why_the_job_refuses():
         return True
 
     # Install the self-healing daemon so the node keeps healing after onboarding.
@@ -3314,27 +3348,31 @@ def _run_canary() -> CanaryOutcome:
         console.print(f"  [red]✗[/] keychain unavailable: {exc.message[:160]}")
         return CanaryOutcome.FAILED
     with tempfile.TemporaryDirectory(prefix="sanctum-onboard-canary-") as tmp:
-        proc = subprocess.run(
-            [
-                "restic",
-                "-r",
-                cb.primary.repo,
-                "restore",
-                "latest",
-                "--target",
-                tmp,
-                "--include",
-                str(probe),
-                "--no-lock",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-            env=env,
-        )
+        try:
+            proc = subprocess.run(
+                [
+                    "restic",
+                    *address_for(cb.primary.repo),
+                    "restore",
+                    "latest",
+                    "--target",
+                    tmp,
+                    "--include",
+                    str(probe),
+                    "--no-lock",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+                env=env,
+            )
+        except subprocess.TimeoutExpired:
+            console.print("  [red]✗[/] restic restore did not end within 120 seconds")
+            return CanaryOutcome.FAILED
         if proc.returncode != 0:
-            console.print(f"  [red]✗[/] restic restore failed: {proc.stderr.strip()[:160]}")
+            said = config.redact_password(proc.stderr.strip())[:160]
+            console.print(f"  [red]✗[/] restic restore failed: {said}")
             return CanaryOutcome.FAILED
         restored = Path(tmp) / probe.relative_to(probe.anchor)
         if not restored.exists():

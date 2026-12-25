@@ -62,6 +62,7 @@ PAGE = """<!doctype html>
   h2 { font-size: 21px; letter-spacing:-.01em; margin: 0 0 6px; font-weight: 600; }
   .lede { font-size: 17px; color: var(--muted); margin: 0 0 28px; }
   p { margin: 0 0 14px; }
+  a { color: var(--accent); }
   .muted { color: var(--muted); }
   .hero { font-size:52px; margin-bottom: 8px; }
 
@@ -153,6 +154,8 @@ function wireCopy(root=document){ $$('.copy',root).forEach(b=>b.onclick=async()=
   const t=b.textContent; b.textContent='Copied'; setTimeout(()=>b.textContent=t,1200); }); }
 async function run(btn, fn){ const t=btn.innerHTML; btn.disabled=true; btn.innerHTML='<span class="spin"></span>';
   try{ return await fn(); } finally { btn.disabled=false; btn.innerHTML=t; } }
+// Enter works in a form. No field has a name, so a key can never get into an address.
+function onSubmit(form, fn){ form.onsubmit=(e)=>{ e.preventDefault(); run($('.btn',form), fn); }; }
 function showResult(el, ok, text){ el.className='result show '+(ok?'good':'bad'); el.textContent=text; }
 
 function buildPanes(){
@@ -194,7 +197,7 @@ function render(){
     return `<div class="step ${i===cur?'active':''} ${i<cur?'done':''}" data-i="${i}">
       <span class="num">${badge}</span><span class="lbl">${p.title}</span>${dotHtml}</div>`;
   }).join('');
-  $$('#rail .step').forEach(el=>el.onclick=()=>{ cur=+el.dataset.i; render(); });
+  $$('#rail .step').forEach(el=>el.onclick=()=>go(+el.dataset.i));
 
   const p = PANES[cur];
   $('#pane').innerHTML = HTML[p.id]();
@@ -204,13 +207,19 @@ function render(){
   $('#next').textContent = (cur===PANES.length-1) ? 'Finish' : 'Continue';
 }
 
-$('#back').onclick = ()=>{ if(cur>0){cur--;render();} };
+// Another step empties the fields, so a key that is not saved yet would be lost.
+function go(to){
+  if($$('#pane input[type=password]').some(el=>el.value.trim()) &&
+     !confirm('There is still a key in a field on this page. Go on without saving it?')) return;
+  cur=to; render();
+}
+$('#back').onclick = ()=>{ if(cur>0) go(cur-1); };
 $('#next').onclick = async ()=>{
   if(cur===PANES.length-1){ await fetch('/done',{method:'POST',headers:{'Content-Type':'application/json','X-Sanctum-Setup-Token':TOKEN},body:'{}'});
     $('#pane').innerHTML = `<div class="hero">✓</div><h1>All set.</h1>
       <p class="lede">Sanctum is ready. You can close this window.</p>`;
     $('.footer').style.display='none'; return; }
-  cur++; render();
+  go(cur+1);
 };
 
 // ── panes ──────────────────────────────────────────────────────────────────
@@ -224,6 +233,33 @@ const daily = (b)=> b.daily
 const KEY_COPY = `<div class="card"><h3>A copy of the key</h3><p class="sub">Nobody can open your backups without
   their key. Save a copy of it in a file, and keep that file outside this Mac:</p>
   ${cmd('sanctum keys backup ~/Desktop/sanctum-key.enc')}</div>`;
+// Where the user makes a new key for a store, and how that page calls the 2 parts of the key.
+const NEW_KEY = {
+  r2: {how:`Open the <a href="https://dash.cloudflare.com/?to=/:account/r2/api-tokens" target="_blank"
+    rel="noreferrer">R2 API Tokens page</a> of Cloudflare and click Create API Token. Choose the permission
+    <b>Admin Read &amp; Write</b>.`, id:'Access key ID', secret:'Secret access key'},
+  b2: {how:`Open the <a href="https://secure.backblaze.com/app_keys.htm" target="_blank"
+    rel="noreferrer">Application Keys page</a> of Backblaze and add a key. Let it read and write in all
+    buckets.`, id:'keyID', secret:'applicationKey'},
+};
+const lostKeys = ({slot, needs}, newStore)=>{
+  const k = NEW_KEY[needs];
+  return `<p class="sub" style="margin-top:10px">Your ${slot==='secondary'?'second ':''}backup store is in the settings, but
+      its keys are not on this Mac any more. Do you have the file from <b>sanctum keys backup</b>? Run this in
+      Terminal, with the name of your file. Then press Re-check.</p>
+    ${cmd('sanctum keys restore FILE')}
+    <div class="row"><button class="btn sec" id="bkrecheck">Re-check</button></div>` + (k ? `
+    <form id="bkkeys">
+      <p class="sub" style="margin-top:14px">No file? ${k.how} Then paste the 2 parts of the new key here.</p>
+      <label for="bkid">${k.id}</label><input type="text" id="bkid" autocomplete="off" />
+      <label for="bksecret">${k.secret}</label><input type="password" id="bksecret" autocomplete="off" />
+      <div class="row" style="margin-top:14px"><button class="btn">Verify &amp; store</button></div>
+    </form>` : needs!=='own' ? '' : newStore ? `
+    <p class="sub" style="margin-top:14px">No file? Nobody can open the store without its own key. This command
+      offers a new store. Your old files stay where they are.</p>${cmd(newStore)}` : `
+    <p class="sub" style="margin-top:14px">No file? You made this store yourself, so its key is the password that
+      you gave it. This command says how to type it again.</p>${cmd('sanctum doctor')}`);
+};
 
 const HTML = {
   welcome: ()=>`
@@ -311,9 +347,9 @@ const HTML = {
       <div class="grow"><h3>Keychain</h3><p class="sub">Sanctum stores keys in your login keychain. Nothing to do — just keep it unlocked as usual.</p></div></div></div>
     ${(STATE.steps.backup||{}).daily_command ? `<div class="card"><h3>Documents and Desktop</h3>
       <p class="sub">At the first daily backup, macOS asks if Python may read these folders. Click Allow.</p></div>` : ''}
-    <div class="card"><h3>Deeper network self-healing <span class="pill">optional</span></h3>
+    ${STATE.net_heal ? `<div class="card"><h3>Deeper network self-healing <span class="pill">optional</span></h3>
       <p class="sub">If you want Sanctum to auto-repair your connection in the background, run this once (it'll ask for your password):</p>
-      ${''}<div id="nhcmd"></div></div>`,
+      <div id="nhcmd"></div></div>` : ''}`,
 
   _permsOperator: ()=>{
     const s=STATE.steps;
@@ -338,26 +374,31 @@ const HTML = {
   ai: ()=>`
     <h1>Connect an AI provider</h1>
     <p class="lede">Optional. With a key, <b>sanctum chat</b> sends your questions to Claude or Gemini.</p>
+    <form id="aikeys">
     <div class="card">
       <h3>Claude</h3><p class="sub">Paste an Anthropic API key. It's verified, then stored in your keychain.</p>
-      <input type="password" id="claudekey" placeholder="${keyHint('claude','sk-ant-...')}" />
-      <div class="row" style="margin-top:12px"><button class="btn" id="claudesave">Connect Claude</button></div>
+      <label for="claudekey">Anthropic API key</label>
+      <input type="password" id="claudekey" placeholder="${keyHint('claude','sk-ant-...')}" autocomplete="off" aria-describedby="clauderes" />
       <div class="result" id="clauderes"></div>
     </div>
     <div class="card">
       <h3>Gemini</h3><p class="sub">Paste a Google AI key (optional). With a free key, Google can use your words to improve its products, and people can read them. With a key that has billing, it does not.</p>
-      <input type="password" id="geminikey" placeholder="${keyHint('gemini','AQ... or AIza...')}" />
-      <div class="row" style="margin-top:12px"><button class="btn" id="geminisave">Connect Gemini</button></div>
+      <label for="geminikey">Google AI key</label>
+      <input type="password" id="geminikey" placeholder="${keyHint('gemini','AQ... or AIza...')}" autocomplete="off" aria-describedby="geminires" />
       <div class="result" id="geminires"></div>
     </div>
-    <p class="muted">No key? That's fine. Press Continue.</p>
+    <div class="row"><button class="btn">Verify &amp; store</button></div>
+    <div class="result" id="aires" role="status"></div>
+    </form>
+    <p class="muted" style="margin-top:14px">No key? That's fine. Press Continue.</p>
     <p class="muted">${esc(STATE.steps.ai.detail)}</p>`,
 
   backup: ()=>{
     const b=STATE.steps.backup;
     const dest = b.repo
-      ? `<div class="row"><span class="dot ok"></span><div class="grow"><h3>Destination</h3>
-           <p class="sub">${esc(b.repo)}${b.secondary?(' · second copy: '+esc(b.secondary)):''}</p></div></div>`
+      ? `<div class="row"><span class="dot ${b.lost?'warn':'ok'}"></span><div class="grow"><h3>Destination</h3>
+           <p class="sub">${esc(b.repo)}${b.secondary?(' · second copy: '+esc(b.secondary)):''}</p></div></div>`+
+        (b.lost?lostKeys(b.lost, b.new_store):'')+'<div class="result" id="bkdest"></div>'
       : `<h3>Destination</h3>
          <p class="sub">No cloud destination yet. Run this in Terminal — it walks you through a free,
          egress-free bucket and stores the key safely:</p>`+cmd('sanctum cloud setup --backend r2')+
@@ -382,7 +423,7 @@ const HTML = {
         </div>
         <div class="row" style="margin-top:14px"><button class="btn" id="bksave">Save policy</button></div>
         <div class="result" id="bkres"></div>
-      </div>${b.repo?daily(b)+KEY_COPY:''}`;
+      </div>${b.repo&&!b.lost?daily(b)+KEY_COPY:''}`;
   },
 
   family: ()=>`
@@ -452,6 +493,7 @@ const HTML = {
         <input type="password" id="hatoken" placeholder="${s.token_stored?'(using the stored token)':'a long-lived access token'}" />
         <div class="row" style="margin-top:14px"><button class="btn" id="hasave">Verify &amp; connect</button></div>
         <div class="result" id="hares"></div>
+        <div id="haphones"></div>
       </div>
       <p class="muted">No Home Assistant? Press Continue — this step is optional.</p>`;
   },
@@ -473,13 +515,13 @@ const WIRE = {
     });
   },
   tailscale: ()=>{
-    const rc=$('#rcheck'); if(rc) rc.onclick=(e)=>run(e.target, async ()=>{ await getState(); render(); });
+    const rc=$('#rcheck'); if(rc) rc.onclick=(e)=>run(e.target, async ()=>{ await getState(); go(cur); });
     if(!STATE.policy) return;
     $('#opents').onclick=(e)=>run(e.target, ()=>act('open','url',{url:'https://login.tailscale.com/admin/settings/oauth'}));
     $('#verify').onclick=(e)=>run(e.target, async ()=>{
       const r=await act('tailscale','creds',{client_id:$('#cid').value, client_secret:$('#csec').value});
       showResult($('#credres'), r.ok, (r.ok?'✓ ':'✗ ')+(r.detail||''));
-      if(r.ok){ await getState(); }
+      if(r.ok){ $('#csec').value=''; await getState(); }
     });
     $('#apply').onclick=(e)=>run(e.target, async ()=>{
       const r=await act('tailscale','apply');
@@ -498,23 +540,38 @@ const WIRE = {
       $('#fdarecheck').onclick=(e)=>run(e.target, async ()=>{ await getState(); render(); });
       $('#autoopen').onclick=(e)=>run(e.target, ()=>act('open','url',{url:STATE.steps.automation.anchor}));
       $('#autoack').onclick=()=>{ local.autoOK=true; $('#autodot').className='dot ok'; render(); };
-    } else {
+    } else if(STATE.net_heal){
       $('#nhcmd').innerHTML = cmd('sudo sanctum net heal --install'); wireCopy($('#nhcmd'));
     }
   },
   ai: ()=>{
-    $('#claudesave').onclick=(e)=>run(e.target, async ()=>{
-      const r=await act('provider','save',{kind:'claude', key:$('#claudekey').value});
-      showResult($('#clauderes'), r.ok, (r.ok?'✓ ':'✗ ')+(r.detail||'')); if(r.ok) local.claude=true;
-    });
-    $('#geminisave').onclick=(e)=>run(e.target, async ()=>{
-      const r=await act('provider','save',{kind:'gemini', key:$('#geminikey').value});
-      showResult($('#geminires'), r.ok, (r.ok?'✓ ':'✗ ')+(r.detail||'')); if(r.ok) local.gemini=true;
+    onSubmit($('#aikeys'), async ()=>{
+      const sent={ claude:$('#claudekey').value, gemini:$('#geminikey').value };
+      const r=await act('provider','save',sent);
+      const each=r.each||{};
+      await getState();
+      $$('#aikeys .result').forEach(el=>el.className='result');
+      if(r.detail) showResult($('#aires'), !!r.each, (r.each?'':'✗ ')+r.detail);
+      // A key that works leaves its field. One that does not stays, and the first one gets the focus.
+      for(const kind of ['gemini','claude'].filter(k=>each[k])){
+        const {ok, detail}=each[kind], field=$(`#${kind}key`);
+        showResult($(`#${kind}res`), ok, (ok?'✓ ':'✗ ')+detail);
+        if(ok){ local[kind]=true; if(field.value===sent[kind]) field.value='';
+          field.placeholder=STATE.steps.ai.empty[kind]; }
+        else if(field.value) field.focus();
+      }
     });
   },
   backup: ()=>{
-    const rc=$('#bkrecheck'); if(rc) rc.onclick=(e)=>run(e.target, async ()=>{ await getState(); render(); });
-    const rr=$('#bkrestic'); if(rr) rr.onclick=(e)=>run(e.target, async ()=>{ await getState(); render(); });
+    const rc=$('#bkrecheck'); if(rc) rc.onclick=(e)=>run(e.target, async ()=>{ await getState(); go(cur); });
+    const rr=$('#bkrestic'); if(rr) rr.onclick=(e)=>run(e.target, async ()=>{ await getState(); go(cur); });
+    const keys=$('#bkkeys'); if(keys) onSubmit(keys, async ()=>{
+      const r=await act('backup','keys',{ id:$('#bkid').value, secret:$('#bksecret').value });
+      if(r.ok) await getState();
+      if(!keys.isConnected) return;  // the user is at another step now
+      if(r.ok) render();
+      showResult($('#bkdest'), r.ok, (r.ok?'✓ ':'✗ ')+(r.detail||''));
+    });
     $('#bksave').onclick=(e)=>run(e.target, async ()=>{
       const r=await act('backup','save',{ default_recipe:$('#bkrecipe').value,
         keep_daily:+$('#bkd').value, keep_weekly:+$('#bkw').value, keep_monthly:+$('#bkm').value });
@@ -604,10 +661,23 @@ const WIRE = {
         row('Remote access', r.tailnet_node?'Tailscale node joined':'not joined (optional)',
             r.tailnet_node?'ok':'unk');
     });
-    $('#hasave').onclick=(e)=>run(e.target, async ()=>{
-      const r=await act('ha','save',{ url:$('#haurl').value, token:$('#hatoken').value });
+    const save=async (asked)=>{
+      const r=await act('ha','save',asked);
       showResult($('#hares'), r.ok, (r.ok?'✓ ':'✗ ')+(r.detail||''));
-      if(r.ok){ $('#hatoken').value=''; await getState(); }
+      if(r.ok){ if($('#hatoken').value===asked.token) $('#hatoken').value=''; await getState(); }
+      return r;
+    };
+    $('#hasave').onclick=(e)=>run(e.target, async ()=>{
+      const asked={ url:$('#haurl').value, token:$('#hatoken').value };
+      const r=await save(asked), phones=r.phones||[];
+      // The pairing is saved, with the phone in use. The user can choose another one, or none.
+      $('#haphones').innerHTML = phones.length ? `<form><label for="haphone">Which phone gets Sanctum's alerts?</label>
+        <select id="haphone">${['',...phones].map(p=>
+          `<option value="${esc(p)}" ${p===r.phone?'selected':''}>${esc(p||'none')}</option>`).join('')}</select>
+        <div class="row" style="margin-top:14px"><button class="btn">Save</button></div></form>` : '';
+      if(!phones.length) return;
+      onSubmit($('#haphones form'), ()=>save({...asked, phone:$('#haphone').value}));
+      $('#haphone').focus();
     });
   },
   done: ()=>{

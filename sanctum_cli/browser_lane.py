@@ -225,6 +225,7 @@ def is_forbidden_ip(addr: str) -> bool:
         ip = ipaddress.ip_address(addr.split("%", 1)[0])
     except ValueError:
         return True
+    ip = getattr(ip, "ipv4_mapped", None) or ip  # ::ffff:1.2.3.4 is 1.2.3.4
     if (
         ip.is_loopback
         or ip.is_private

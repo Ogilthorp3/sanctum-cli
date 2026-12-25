@@ -27,7 +27,9 @@ from typer.testing import CliRunner
 from sanctum_cli import config, recipes
 from sanctum_cli.cli import app
 from sanctum_cli.commands import chat, onboard, setup, setup_page
+from sanctum_cli.errors import LocalError
 from sanctum_cli.keychain import KeychainEntryMissingError
+from sanctum_cli.providers import make_provider
 from sanctum_cli.providers.base import HealthSnapshot
 
 if TYPE_CHECKING:
@@ -358,13 +360,9 @@ def _in_the_terminal(monkeypatch: pytest.MonkeyPatch, *answers: str) -> str:
 
 
 def _in_the_browser(claude: str, gemini: str) -> str:
-    """The same 2 keys on the page of ``sanctum setup``. Nobody presses the button for ""."""
-    said = [
-        setup.do_action("provider", "save", {"kind": kind, "key": key})
-        for kind, key in (("claude", claude), ("gemini", gemini))
-        if key
-    ]
-    return " ".join(str(result["detail"]) for result in said)
+    """The same 2 keys on the page of ``sanctum setup``, and its 1 button."""
+    said = setup.do_action("provider", "save", {"claude": claude, "gemini": gemini})
+    return " ".join(str(part["detail"]) for part in (*said.get("each", {}).values(), said))
 
 
 @pytest.mark.parametrize("browser", [False, True])
@@ -419,7 +417,7 @@ def test_a_key_that_does_not_work_changes_nothing(
     assert (companies.kept, companies.cli()) == (kept, settings)
     assert words in said
     if browser:
-        assert "Nothing was changed" in said
+        assert "Nothing was stored for Claude." in said
     else:
         assert ("The key on this Mac stays as it is" in said) is bool(before)
         assert ("Nothing was stored" in said) is not bool(before)
@@ -432,7 +430,7 @@ def test_the_settings_come_back_for_a_key_that_is_on_this_mac(
     """After ``sanctum keys restore`` on a new Mac, the key is there and the settings are not."""
     companies.kept[CLAUDE_KEY] = "sk-ant-good"
     if browser:
-        said = str(setup.do_action("provider", "save", {"kind": "claude", "key": " "})["detail"])
+        said = _in_the_browser(" ", "")
     else:
         said = _in_the_terminal(monkeypatch, "", "")
         assert "Claude API key (enter keeps the one on this Mac)" in said
@@ -591,10 +589,11 @@ def test_an_empty_field_keeps_a_proxy_without_any_key(companies: Companies, work
     companies.proxy_answers = works
     config.ensure()
     onboard.set_provider_config(gemini=GEMINI_PROXY)
-    result = setup.do_action("provider", "save", {"kind": "gemini", "key": ""})
+    result = setup.do_action("provider", "save", {})
+    said = result["each"]["gemini"]["detail"]
     assert result["ok"] is works
-    assert "Gemini connected" in result["detail"] if works else "does not answer" in result["detail"]
-    assert "choose 2" not in result["detail"], "there is no key on this Mac"
+    assert "Gemini connected" in said if works else "does not answer" in said
+    assert "choose 2" not in said, "there is no key on this Mac"
     assert companies.cli()["providers"] == {"gemini": GEMINI_PROXY}
 
 
@@ -745,6 +744,8 @@ def test_after_the_setup_the_one_that_it_names_can_answer(
         cli["providers"] |= {name: block for name, block in blocks.items() if block}
         if default_provider:
             cli["default_provider"] = default_provider
+            if "routing" in cli:
+                cli["routing"] = {"fallback": default_provider}
 
     monkeypatch.setattr(config, "ensure", ensure)
     monkeypatch.setattr(onboard, "set_provider_config", write)
@@ -757,14 +758,16 @@ def test_after_the_setup_the_one_that_it_names_can_answer(
     mixes = itertools.product(
         ({}, {"claude": CLAUDE}, {"gemini": GEMINI}, {"claude": CLAUDE, "gemini": GEMINI}),
         (None, "claude", "gemini", "mlx_local"),
+        (None, "claude", "gemini", "mlx_local"),
         ("", "sk-ant-good", "sk-ant-gone"),
         ("", "AIza-good", "AIza-gone"),
         ("", "sk-ant-new", "a typo"),
         ("", "AIza-good", "a typo"),
     )
-    for blocks, default, *old, claude, gemini in mixes:
+    for blocks, default, fallback, *old, claude, gemini in mixes:
         cli.clear()
         cli |= {"providers": dict(blocks)} | ({"default_provider": default} if default else {})
+        cli |= {"routing": {"fallback": fallback}} if fallback else {}
         companies.kept = {
             name: key for name, key in zip((CLAUDE_KEY, GEMINI_KEY), old, strict=True) if key
         }
@@ -776,13 +779,59 @@ def test_after_the_setup_the_one_that_it_names_can_answer(
             continue
         said = onboard.save_connections(found)
         after = chat.who_answers(ensure().cli)
-        mix = (blocks, default, old, claude, gemini)
+        mix = (blocks, default, fallback, old, claude, gemini)
         assert works(after), mix
         words = "asks your local" if after == "mlx_local" else f"sends your questions to {str(after).title()}"
         assert f"{words}" in said.splitlines()[0], mix
         new = [kind for kind in found if found[kind].is_new]
         if worked and (before != "mlx_local" or not new):
             assert after == before, mix
+
+
+@pytest.mark.parametrize("browser", [False, True])
+@pytest.mark.parametrize("default", ["", "claude", "mlx_local"])
+def test_a_new_choice_wins_over_an_old_fallback(
+    monkeypatch: pytest.MonkeyPatch, companies: Companies, default: str, browser: bool
+) -> None:
+    """``routing.fallback`` wins over ``default_provider``, and the setup wrote only that one. So
+    the user gave a key, and the questions went on to the old provider."""
+    monkeypatch.setattr("sanctum_cli.haus.is_present", lambda _part: True)
+    named = f"default_provider: {default}, " if default else ""
+    companies.settings.write_text(
+        f"instance: {{name: X, slug: x}}\ncli: {{{named}routing: {{fallback: mlx_local}}}}\n",
+        encoding="utf-8",
+    )
+    keys = ("sk-ant-new", "")
+    said = _in_the_browser(*keys) if browser else _in_the_terminal(monkeypatch, *keys)
+    assert chat.usual_provider(config.load().cli) == "claude"
+    assert companies.cli()["default_provider"] == "claude"
+    assert companies.cli()["routing"] == {"fallback": "claude"}
+    assert "`sanctum chat` now sends your questions to Claude." in said
+    assert (
+        "The setup also changed `cli.routing.fallback` from mlx_local to claude, "
+        "because it wins over `cli.default_provider`."
+    ) in said
+
+
+@pytest.mark.parametrize("browser", [False, True])
+@pytest.mark.parametrize("default", ["", "gemini", "mlx_local"])
+def test_a_fallback_that_names_the_choice_already_needs_no_word(
+    monkeypatch: pytest.MonkeyPatch, companies: Companies, default: str, browser: bool
+) -> None:
+    """The program behind ``fallback: claude`` works, so a key for Google takes nothing from it."""
+    monkeypatch.setattr("sanctum_cli.haus.is_present", lambda _part: True)
+    companies.proxy_answers = True
+    named = f"default_provider: {default}, " if default else ""
+    companies.settings.write_text(
+        f"instance: {{name: X, slug: x}}\ncli: {{{named}routing: {{fallback: claude}}}}\n",
+        encoding="utf-8",
+    )
+    keys = ("", "AIza-good")
+    said = _in_the_browser(*keys) if browser else _in_the_terminal(monkeypatch, *keys)
+    assert companies.cli()["routing"] == {"fallback": "claude"}
+    assert companies.cli()["default_provider"] == "claude"
+    assert "`sanctum chat` still sends your questions to Claude." in said
+    assert "The setup also changed" not in said
 
 
 def test_a_choice_for_1_shell_does_not_go_into_the_settings(
@@ -874,6 +923,89 @@ def test_the_reason_names_a_setting_only_when_it_can_be_the_reason(
     assert words in said
     blames = "your settings" in words.lower() or refusal == REFUSED
     assert ("your settings" in said.lower()) is blames
+
+
+@pytest.mark.parametrize("bad", ["claude", "gemini"])
+def test_1_button_keeps_the_good_key_and_names_the_bad_one(companies: Companies, bad: str) -> None:
+    """Each key had its own button. A press on 1 of them, and then Continue, lost the other key."""
+    keys = {"claude": "sk-ant-good", "gemini": "AIza-good"} | {bad: "a typo"}
+    good, company = ("gemini", "Anthropic") if bad == "claude" else ("claude", "Google")
+    said = setup.do_action("provider", "save", keys)
+    assert said["ok"] is False
+    assert said["each"][good] == {"ok": True, "detail": f"{good.title()} connected."}
+    assert said["each"][bad]["ok"] is False
+    assert said["each"][bad]["detail"].startswith(f"{company} does not accept this key")
+    assert said["each"][bad]["detail"].endswith(f". Nothing was stored for {bad.title()}.")
+    assert f"`sanctum chat` now sends your questions to {good.title()}." in said["detail"]
+    assert list(companies.kept.values()) == [keys[good]]
+    assert list(companies.cli()["providers"]) == [good]
+
+
+def test_a_keychain_that_does_not_take_1_key_costs_nobody_the_other(
+    monkeypatch: pytest.MonkeyPatch, companies: Companies
+) -> None:
+    store = onboard.store_device_secret
+
+    def only_for_claude(*, service: str, account: str, secret: str) -> None:
+        if service != CLAUDE_KEY:
+            raise LocalError("Keychain is locked", fix="unlock it")
+        store(service=service, account=account, secret=secret)
+
+    monkeypatch.setattr(onboard, "store_device_secret", only_for_claude)
+    said = setup.do_action("provider", "save", {"claude": "sk-ant-good", "gemini": "AIza-good"})
+    why = "Keychain is locked. unlock it. Nothing was stored for Gemini."
+    assert said["each"]["gemini"] == {"ok": False, "detail": why}
+    assert companies.kept == {CLAUDE_KEY: "sk-ant-good"}
+    assert companies.cli() == {"providers": {"claude": CLAUDE}, "default_provider": "claude"}
+
+
+@pytest.mark.parametrize("browser", [False, True])
+@pytest.mark.parametrize("key", ["sk-ant-typo", "the key of my own gateway"])
+def test_an_error_that_quotes_the_key_is_shown_without_it(
+    monkeypatch: pytest.MonkeyPatch, companies: Companies, key: str, browser: bool
+) -> None:
+    companies.refusal = f"InternalServerError: no luck with {key}, sorry"
+    said = _in_the_browser(key, "") if browser else _in_the_terminal(monkeypatch, key, "")
+    assert key not in said
+    assert "InternalServerError: no luck with <your key>, sorry" in said
+
+
+@pytest.mark.parametrize("kind", ["claude", "gemini"])
+def test_a_long_error_is_cut_without_a_part_of_the_key(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The cut came first, and nobody finds the half of a key."""
+    key = "0f9a" * 50
+    cfg = onboard._config_with_provider_overrides(**{kind: onboard.CLOUDS[kind].settings})
+    provider = make_provider(kind, cfg.cli.providers, key)
+    models = provider._sdk.models if kind == "claude" else provider._client.models
+
+    def refuse(*_a: object, **_kw: object) -> None:
+        raise RuntimeError(f"no team of this gateway has the key {key}")
+
+    monkeypatch.setattr(models, "retrieve" if kind == "claude" else "get", refuse)
+    assert provider.health().detail == "no team of this gateway has the key <your key>"
+    provider.close()
+
+
+def test_a_typed_word_does_not_hide_the_reason(companies: Companies) -> None:
+    companies.refusal = "400 INVALID_ARGUMENT. API key not valid. Please pass a valid API key."
+    assert "Google does not accept this key" in _in_the_browser("", "key")
+
+
+def test_the_key_that_is_on_this_mac_is_not_shown_either(companies: Companies) -> None:
+    """An empty field tries the key in the Keychain, and a company can quote that one too."""
+    companies.kept[CLAUDE_KEY] = "the key of my own gateway"
+    companies.refusal = "InternalServerError: no luck with the key of my own gateway, sorry"
+    assert "InternalServerError: no luck with <your key>, sorry" in _in_the_browser("", "")
+
+
+def test_a_part_of_the_key_is_not_shown_either(companies: Companies) -> None:
+    part = "sk-ant-api03-" + "A1b2" * 10
+    companies.refusal = f"InternalServerError: no luck with {part}"
+    said = _in_the_browser(part + "A1b2" * 10, "")
+    assert "InternalServerError: no luck with" in said
+    assert part not in said
 
 
 def test_a_new_key_of_google_can_need_a_minute(

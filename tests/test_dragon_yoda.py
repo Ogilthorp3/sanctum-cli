@@ -72,7 +72,7 @@ def test_dragon_download_verify_and_update(monkeypatch: pytest.MonkeyPatch, tmp_
         return httpx.Response(404)
 
     transport = httpx.MockTransport(handler)
-    monkeypatch.setattr(dragon_cmd, "_ensure_venv", lambda target, ver: target / ".venv/bin/python")
+    monkeypatch.setattr(dragon_cmd, "_ensure_venv", lambda target: target / ".venv/bin/python")
     monkeypatch.setattr(dragon_cmd, "_dragon_health", lambda port=8787: None)
 
     # Reject wrong sha256 fail-closed

@@ -1,13 +1,18 @@
 name: Audit
 
-# Every day: does a package in uv.lock have a known security problem? Red means yes, or that
-# the list did not answer. The cure is `uv lock --upgrade-package NAME` and a new release.
+# Every day: does a package in uv.lock, or one of the Python Dragon, have a known security
+# problem? Red means yes, or that the list did not answer. The output names the command that
+# raises the package. After that, users need a new release.
 on:
   schedule:
     - cron: '17 11 * * *'
   push:
     branches: [main]
-    paths: [uv.lock, tools/audit_lock.py, .github/workflows/audit.yml]
+    paths:
+      - uv.lock
+      - sanctum_cli/data/dragon-packages.txt
+      - tools/audit_lock.py
+      - .github/workflows/audit.yml
   pull_request:  # always: a required check that does not start holds the merge forever
   workflow_dispatch:
 
@@ -28,7 +33,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check uv.lock
+      - name: Check uv.lock and dragon-packages.txt
         run: python3 tools/audit_lock.py
         env:
           GITHUB_TOKEN: ${{ github.token }}

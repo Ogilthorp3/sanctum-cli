@@ -24,6 +24,10 @@ def _commands(job: dict[str, Any]) -> list[str]:
     return [str(step["run"]).strip() for step in job["steps"] if "run" in step]
 
 
+def _actions(job: dict[str, Any]) -> list[str]:
+    return [step["uses"] for step in job["steps"] if "uses" in step]
+
+
 def _installs_the_lock_file(job: dict[str, Any]) -> bool:
     commands = "\n".join(_commands(job))
     return "uv sync --locked --extra dev" in commands and "pip install -e" not in commands
@@ -54,6 +58,31 @@ def test_the_release_runs_the_same_gate_as_every_push() -> None:
 def test_the_tests_run_on_the_locked_packages() -> None:
     assert _installs_the_lock_file(_jobs("release.yml")["test"])
     assert _installs_the_lock_file(_jobs("ci.yml")["check"])
+
+
+def test_every_python_version_that_we_name_is_tested() -> None:
+    """Users get 3.12, so every change runs on it. The others run 1 time a week."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    named = {c.rsplit(" ", 1)[1] for c in project["classifiers"] if ":: Python ::" in c}
+    others = _jobs("python-versions.yml")["test"]["strategy"]["matrix"]["python"]
+    assert named == {"3.12", *others}
+    assert project["requires-python"] == f">={min(named)}"
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert f"All versions from {min(named)} to {max(named)} work" in readme
+
+
+def test_the_weekly_job_leaves_the_macs_to_the_pull_requests() -> None:
+    flow = yaml.safe_load((WORKFLOWS / "python-versions.yml").read_text(encoding="utf-8"))
+    assert set(flow[True]) == {"schedule", "workflow_dispatch"}, "PyYAML reads `on` as True"
+    assert flow["permissions"] == {"contents": "read"}
+    job, push = flow["jobs"]["test"], _jobs("ci.yml")["check"]
+    assert job["strategy"]["max-parallel"] == 1
+    assert job["runs-on"] in push["strategy"]["matrix"]["os"]
+    assert job["timeout-minutes"] == push["timeout-minutes"]
+    assert "continue-on-error" not in job
+    assert _actions(job) == _actions(push)
+    commands = [c.replace("${{ matrix.python }}", "3.12") for c in _commands(job)]
+    assert commands == [c for c in _commands(push) if not c.startswith(("ruff", "mypy"))]
 
 
 def test_the_lock_file_knows_the_version() -> None:

@@ -24,6 +24,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 import traceback
 from dataclasses import asdict, dataclass, field, fields
@@ -34,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 from rich.console import Console
 
 from sanctum_cli import config, recipes, upkeep
+from sanctum_cli.backends import b2
 from sanctum_cli.commands import backup as backup_cmd
 from sanctum_cli.errors import LocalError, SanctumError, UserError
 
@@ -118,6 +120,13 @@ def save_state(state: State) -> None:
     new = path.with_suffix(".json.new")
     new.write_text(json.dumps(asdict(state), indent=2) + "\n", encoding="utf-8")
     new.replace(path)
+
+
+def forget(slots: list[str]) -> None:
+    """The settings let go of these stores. What the state says is about the backups in them."""
+    with contextlib.suppress(UserError):  # the recipe is gone: the next run says so
+        if (on := load_schedule()) and recipes.resolve(on.recipe, config.load().cli).target in slots:
+            save_state(State(problem="it did not run since the settings let go of the old store"))
 
 
 def load_schedule() -> Schedule | None:
@@ -372,26 +381,6 @@ def _prove_and_tidy(
     return f"{words}. The store keeps {_keep_words(keep)}"
 
 
-def _tell(text: str) -> None:
-    """Show a message on the screen. The text is an argument, never a part of the script."""
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        subprocess.run(
-            [
-                "/usr/bin/osascript",
-                "-e",
-                "on run argv",
-                "-e",
-                'display notification (item 1 of argv) with title "Sanctum backup"',
-                "-e",
-                "end run",
-                text,
-            ],
-            capture_output=True,
-            timeout=20,
-            check=False,
-        )
-
-
 def _say(text: str) -> None:
     console.print(f"{_now():%Y-%m-%d %H:%M} {text}", markup=False, highlight=False, soft_wrap=True)
 
@@ -403,7 +392,7 @@ def tick(*, recipe: str, at: str, keep_all: bool = False) -> bool:
     except Exception as exc:
         # It cannot read or write its own files, so it cannot remember either that it told so.
         if _now().hour % 4 == 0:
-            _tell(f"The daily backup cannot work: {exc}")
+            upkeep.show_on_screen(f"The daily backup cannot work: {exc}", "Sanctum backup")
         raise
 
 
@@ -421,6 +410,7 @@ def _tick(*, recipe: str, at: str, keep_all: bool) -> bool:
         save_state(state)
         with contextlib.suppress(OSError):
             upkeep.cut_if_large(log_path())  # 1 line for each file that it cannot read
+            _hide_old_passwords(log_path())
         _say(f"the daily backup starts (recipe {recipe})")
         state.problem, state.needs_you = "", False
         try:
@@ -434,12 +424,20 @@ def _tick(*, recipe: str, at: str, keep_all: bool) -> bool:
         except SanctumError as exc:
             state.problem = exc.words
         except Exception as exc:  # a run that dies without a word would look healthy for 2 days
-            traceback.print_exc()
-            state.problem = f"{type(exc).__name__}: {exc}"
+            # The error of a program that did not end names its command, with the store in it.
+            print(config.redact_password(traceback.format_exc()), file=sys.stderr)
+            state.problem = config.redact_password(f"{type(exc).__name__}: {exc}")
         _tell_once_a_day(state)
         save_state(state)
     _say(state.problem or "the daily backup is saved")
     return not state.problem
+
+
+def _hide_old_passwords(log: Path) -> None:
+    """Up to 1.0.25, this job wrote the address of the store into the log as it is."""
+    text = log.read_text(encoding="utf-8", errors="surrogateescape")
+    if (hidden := config.redact_password(text)) != text:
+        log.write_text(hidden, encoding="utf-8", errors="surrogateescape")
 
 
 class _ProofError(LocalError):
@@ -535,7 +533,7 @@ def _tell_once_a_day(state: State) -> None:
         return
     if not state.needs_you and not _too_old(state, now):
         return
-    _tell(state.problem)
+    upkeep.show_on_screen(state.problem, "Sanctum backup")
     state.told_on = f"{now:%Y-%m-%d}"
 
 
@@ -654,6 +652,8 @@ def switch_on(
     if not shutil.which("restic"):
         msg = "restic is not installed"
         raise LocalError(msg, fix="brew install restic")
+    if old := b2.old_restic():  # the backup itself works with most of them
+        console.print(old.words, style="yellow", markup=False)
     job = _job(schedule)
 
     started = _now()

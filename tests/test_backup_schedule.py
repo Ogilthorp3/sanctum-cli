@@ -32,6 +32,7 @@ HOST = "Test-Mac.local"
 
 # A stand-in for restic. It writes down each call, and gives back what the test put in its folder.
 FAKE_RESTIC = """#!/bin/sh
+[ "$1" != version ] || { cat "$FAKE/version" 2>/dev/null; exit; }
 shift 4
 echo "$@" >> "$FAKE/calls"
 case "$1" in
@@ -64,10 +65,14 @@ class Haus:
         monkeypatch.setattr(backup, "host_name", lambda: HOST)
         monkeypatch.setattr("sanctum_cli.hive_pulse.maybe_heartbeat", lambda _what: None)
         monkeypatch.setattr(daily, "_keep_awake", lambda: None)
-        monkeypatch.setattr(daily, "_tell", self.told.append)
+        monkeypatch.setattr(upkeep, "show_on_screen", self.on_screen)
         monkeypatch.setattr(daily, "_own_tag", lambda: "scheduled:this-mac")
         self.at(NOON)
         self.save("letter.txt", "dear all")
+
+    def on_screen(self, text: str, title: str) -> None:
+        assert title == "Sanctum backup"
+        self.told.append(text)
 
     def configure(self, store: Path) -> None:
         file = Path(os.environ["SANCTUM_INSTANCE_FILE"])
@@ -305,6 +310,20 @@ def test_a_question_that_nobody_answers_stops_the_run(
     assert "waits for your permission" in daily.load_state().problem
 
 
+def test_an_error_in_the_log_hides_the_password_of_the_store(
+    haus: Haus, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def wait(*_: object, **__: object) -> None:
+        raise subprocess.TimeoutExpired(["restic", "-r", "rest:https://me:s3cret@example.com/"], 1)
+
+    monkeypatch.setattr(backup, "_backup_recipe", wait)
+    assert not haus.tick()
+    log = "".join(capsys.readouterr())
+    assert "Traceback" in log
+    assert "rest:https://me:***@example.com/" in daily.load_state().problem
+    assert "s3cret" not in log + daily.state_path().read_text(encoding="utf-8")
+
+
 def _restic_says(haus: Haus, *reasons: str) -> None:
     lines = [f"error: open {haus.docs}/{n}.txt: {reason}" for n, reason in enumerate(reasons)]
     (haus.fake / "backup.out").write_text("\n".join([*lines, "snapshot 1a2b saved"]), encoding="utf-8")
@@ -455,16 +474,6 @@ def test_a_broken_state_file_does_not_stop_the_backup(haus: Haus, text: str) -> 
     assert haus.tick()
 
 
-def test_the_message_on_the_screen_is_an_argument_of_the_script(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    seen: list[list[str]] = []
-    monkeypatch.setattr(daily.subprocess, "run", lambda args, **_: seen.append(args))
-    daily._tell('" & (do shell script "id") & "')
-    assert seen[0][-1] == '" & (do shell script "id") & "'
-    assert all("do shell script" not in part for part in seen[0][:-1])
-
-
 # ─── On, off and show ───────────────────────────────────────────────
 
 
@@ -500,6 +509,23 @@ def launchd(haus: Haus, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Call
 def _run(*args: str) -> tuple[int, str]:
     result = CliRunner().invoke(app, ["backup", *args])
     return result.exit_code, " ".join(result.output.split())
+
+
+def test_an_old_restic_is_a_warning_and_no_end(
+    haus: Haus, launchd: Callable[..., list[str]]
+) -> None:
+    version = haus.fake / "version"
+    version.write_text("restic 0.16.4 compiled with go1.21.6 on darwin/arm64\n", encoding="utf-8")
+    code, out = _run("schedule", "--on")
+    assert code == 0, out
+    assert (
+        "this Mac has restic 0.16.4, and Sanctum needs 0.17.1 or newer. "
+        "Update restic. With Homebrew: `brew upgrade restic`"
+    ) in out
+    assert "The daily backup is on" in out
+    assert "files of yours came back the same" in out
+    version.write_text("restic 0.17.1 compiled with go1.23.1 on darwin/arm64\n", encoding="utf-8")
+    assert "brew upgrade" not in _run("schedule", "--on")[1]
 
 
 def test_switched_on_it_runs_at_once_and_says_what_came_out(

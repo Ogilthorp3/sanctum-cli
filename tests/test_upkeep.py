@@ -133,6 +133,7 @@ class Mac:
             "haus.sanctum.triage": None,
             "haus.sanctum.watchdog": None,
         }
+        self.system: set[str] = set()  # what `sanctum service-user install` gave to the system
         self.refuses: set[str] = set()
         self.restarted: list[str] = []
         self.messages: list[str] = []
@@ -142,7 +143,8 @@ class Mac:
             self.messages.append(argv[-1])
             return subprocess.CompletedProcess(argv, 0, "", "")
         if argv[:2] == ["launchctl", "print"]:  # does launchd have this service?
-            known = argv[2].split("/")[-1] in self.loaded
+            domain, *_, label = argv[2].split("/")
+            known = label in (self.system if domain == "system" else self.loaded)
             return subprocess.CompletedProcess(argv, 0 if known else 113, "", "")
         assert argv[:3] == ["launchctl", "kickstart", "-k"], argv
         label = argv[3].split("/")[-1]
@@ -469,7 +471,7 @@ def test_on_a_full_disk_a_problem_is_shown_6_times_a_day(
     haus_cmd.mint_local_pki(certs, leaf_days=5)
     (certs / "ca.key").unlink()
     shown: list[str] = []
-    monkeypatch.setattr(upkeep, "_show_on_screen", shown.append)
+    monkeypatch.setattr(upkeep, "show_on_screen", shown.append)
 
     def a_day() -> None:
         shown.clear()
@@ -492,6 +494,20 @@ def test_on_a_full_disk_a_problem_is_shown_6_times_a_day(
     upkeep.check_again(certs.parent)  # so `sanctum haus start` starts the services there too
 
 
+def test_the_words_on_the_screen_are_arguments_of_the_script(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[list[str]] = []
+    monkeypatch.setattr(upkeep.subprocess, "run", lambda args, **_: seen.append(args))
+    text = '" & (do shell script "id") & "'
+    upkeep.show_on_screen(text)
+    upkeep.show_on_screen(text, "Sanctum backup")
+    assert [args[-2:] for args in seen] == [["Sanctum", text], ["Sanctum backup", text]]
+    assert seen[0][:-2] == seen[1][:-2]
+    assert "notification (item 2 of argv) with title (item 1 of argv)" in seen[0][4]
+    assert "do shell script" not in "".join(seen[0][:-2])
+
+
 def test_a_service_that_macos_does_not_restart_is_named(
     mac: Mac, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -503,6 +519,102 @@ def test_a_service_that_macos_does_not_restart_is_named(
     mac.refuses.clear()
     assert heartbeat(monkeypatch, NIGHT + DAY).exit_code == 0
     assert mac.proxy.shows() > NOW + 300 * DAY
+
+
+@pytest.mark.parametrize("ca_days", [1825, 300], ids=["old CA", "new CA"])
+@pytest.mark.parametrize("twice", [False, True], ids=["only there", "also in the session"])
+def test_a_proxy_of_the_system_waits_for_the_user(
+    mac: Mac, certs: Path, monkeypatch: pytest.MonkeyPatch, twice: bool, ca_days: int
+) -> None:
+    """After ``sanctum service-user install``. It said "still shows an old one after a restart"."""
+    haus_cmd.mint_local_pki(certs, leaf_days=20, ca_days=ca_days, force=True)
+    mac.proxy.start()
+    mac.system.add(upkeep.PROXY)
+    del mac.loaded[upkeep.PROXY]
+    if twice:  # a second proxy that never gets the port
+        mac.loaded[upkeep.PROXY] = None
+
+    command = f"sudo launchctl kickstart -k system/{upkeep.PROXY}"
+    for when in (NIGHT, NIGHT, NOON):
+        res = heartbeat(monkeypatch, when)
+        assert res.exit_code == 1
+        said = " ".join(res.output.split())
+        assert f"The certificates are new, but {upkeep.PROXY} still shows an old one. " in said
+        assert f"so Sanctum cannot restart it. Run `{command}`." in said
+    assert len(mac.messages) == 1 and command in mac.messages[0]
+    assert command in res.output  # in 1 line, for copy and paste
+    assert command in runner.invoke(app, ["haus", "status"]).output
+    assert end_of(certs / "server.crt") > NOW + 300 * DAY > mac.proxy.shows()
+    assert mac.restarted.count(upkeep.PROXY) == int(twice)
+
+    assert heartbeat(monkeypatch, NIGHT + DAY).exit_code == 1
+    assert len(mac.messages) == 2  # 1 message on the screen in a day
+
+    mac.proxy.start()  # the user did it, and the next heartbeat sees that
+    assert heartbeat(monkeypatch, NOON + DAY).exit_code == 0
+    assert upkeep.PROXY not in runner.invoke(app, ["haus", "status"]).output
+    assert len(mac.messages) == 2
+
+
+def test_after_a_new_ca_a_young_certificate_is_old_too(
+    mac: Mac, certs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No client accepts it any more, although it lasts for months."""
+    haus_cmd.mint_local_pki(certs, force=True)
+    mac.proxy.start()
+    mac.system.add(upkeep.PROXY)
+    del mac.loaded[upkeep.PROXY]
+    other = haus_cmd.mint_local_pki(tmp_path / "other")["ca_key"]
+    (certs / "ca.key").write_bytes(other.read_bytes())  # so Sanctum makes a new CA
+    for _ in range(2):
+        res = heartbeat(monkeypatch, NOON)
+        assert res.exit_code == 1
+        assert f"Run `sudo launchctl kickstart -k system/{upkeep.PROXY}`." in res.output
+    assert len(mac.messages) == 1
+
+    mac.proxy.start()  # the user did it
+    assert heartbeat(monkeypatch, NOON).exit_code == 0
+
+
+def test_a_proxy_of_the_user_is_not_called_one_of_the_system(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mac.proxy, "start", lambda: None)  # its settings name another file
+    res = heartbeat(monkeypatch, NIGHT)
+    assert res.exit_code == 1
+    assert "still shows an old one after a restart. Look in its settings" in res.output
+    assert "sudo" not in res.output
+
+
+def test_a_dead_job_of_the_system_does_not_ask_for_the_user(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """1.0.22 could leave such a job. The proxy that works is in the session of the user."""
+    mac.system.add(upkeep.PROXY)
+    assert heartbeat(monkeypatch, NIGHT).exit_code == 0
+    assert mac.proxy.shows() > NOW + 300 * DAY
+
+
+@pytest.mark.parametrize(
+    ("mode", "of_the_system"),
+    # 604: the service is not in the group of the keys, and everybody else could read them.
+    [(0o640, True), (0o640, False), (0o604, True), (0o600, True)],
+)
+def test_a_proxy_of_the_system_can_read_the_new_keys_too(
+    mac: Mac, certs: Path, mode: int, of_the_system: bool
+) -> None:
+    """It runs as another user. Without the keys, it would not start again."""
+    haus_cmd.mint_local_pki(certs, leaf_days=20, ca_days=300, force=True)
+    if of_the_system:
+        mac.system.add(upkeep.PROXY)
+    keys = [certs / f"{name}.key" for name in ("client", "server", "ca")]
+    for key in keys:
+        key.chmod(mode)
+    assert upkeep.renew_at_install(certs)[0]
+    # Who can read the key of the CA can make certificates, so that one never stays open.
+    opens = of_the_system and mode != 0o600
+    now = [0o640, 0o640, 0o600] if opens else [0o600, 0o600, 0o600]
+    assert [key.stat().st_mode & 0o777 for key in keys] == now
 
 
 def test_without_a_model_the_proxy_must_answer(mac: Mac, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -16,15 +16,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from sanctum_cli import keychain
+from sanctum_cli import config, keychain
 from sanctum_cli.backends import b2 as _b2
+from sanctum_cli.backends import gdrive as _gdrive
 from sanctum_cli.backends import r2 as _r2
 from sanctum_cli.keychain import KeychainEntryMissingError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-
-    from sanctum_cli import config
 
 
 def _read_cached(
@@ -51,6 +50,7 @@ def restic_env_for_repo_path(
     """Build restic env from an explicit ``repo`` string and ``password``."""
     env = dict(os.environ if base_env is None else base_env)
     env["RESTIC_PASSWORD"] = password
+    env["RESTIC_REPOSITORY"] = repo  # for `address_for`
     if repo.startswith("b2:"):
         env["B2_ACCOUNT_ID"] = _read_cached(
             _b2.KEYCHAIN_ACCOUNT, _b2.KEYCHAIN_SERVICE_KEY_ID, cache
@@ -84,6 +84,29 @@ def restic_env_for_repo_path(
     return env
 
 
+def address_for(repo: str) -> list[str]:
+    """``-r`` and the address. Each user of this Mac can see the commands that run, so restic
+    takes an address with a password from its environment."""
+    return ["-r", repo] if config.redact_password(repo) == repo else []
+
+
+def cloud_of(repo: str) -> str:
+    """The backend that made this store. Empty for a store that somebody made by hand."""
+    if repo.startswith("b2:"):
+        return "b2"
+    host = repo.removeprefix("s3:").removeprefix("https://").split("/", 1)[0]
+    if repo.startswith("s3:") and host.endswith(".r2.cloudflarestorage.com"):
+        return "r2"
+    return "gdrive" if repo.startswith(f"rclone:{_gdrive.RCLONE_REMOTE}:") else ""
+
+
+def new_store_command(repo: str) -> str:
+    """What to run when the key of this store and the key file are both lost. Empty for a store
+    that somebody made by hand: its key is a password, and that person can type it again."""
+    cloud = cloud_of(repo)
+    return f"sanctum cloud setup --backend {cloud}" if cloud else ""
+
+
 def restic_env_for_repo(
     repo_cfg: config.CloudBackupRepo,
     *,
@@ -91,7 +114,18 @@ def restic_env_for_repo(
     cache: dict[tuple[str, str], str] | None = None,
 ) -> dict[str, str]:
     """Build restic subprocess env for a configured :class:`CloudBackupRepo`."""
-    password = _read_cached(repo_cfg.keychain.account, repo_cfg.keychain.service, cache)
+    try:
+        password = _read_cached(repo_cfg.keychain.account, repo_cfg.keychain.service, cache)
+    except KeychainEntryMissingError as exc:
+        if repo_cfg.keychain.service != _b2.KEYCHAIN_SERVICE_RESTIC:
+            raise  # an entry that somebody made by hand, and can make again
+        msg = "the key of your backup store is not on this Mac"
+        if command := new_store_command(repo_cfg.repo):
+            last = f"Is the file lost too? `{command}` offers a new store"
+        else:
+            last = f"Or type the password of the store again: `{exc.fix}`"
+        fix = f"Bring it back with `sanctum keys restore FILE`. {last}"
+        raise KeychainEntryMissingError(msg, fix=fix) from exc
     return restic_env_for_repo_path(
         repo_cfg.repo,
         password=password,

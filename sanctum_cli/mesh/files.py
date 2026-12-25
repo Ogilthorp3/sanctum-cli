@@ -147,6 +147,14 @@ def decode_ticket(ticket: str) -> tuple[FileParcel, list[str]]:
     return parcel, urls
 
 
+def _ip_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """The address, or ValueError. ``::ffff:1.2.3.4`` is 1.2.3.4, on every Python version."""
+    address = ipaddress.ip_address(host)
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        return address.ipv4_mapped  # Python 3.11.9 does not look inside by itself
+    return address
+
+
 def url_is_allowed(url: str) -> bool:
     """Allow loopback, private, and Tailscale HTTP, plus any HTTPS URL.
 
@@ -163,7 +171,7 @@ def url_is_allowed(url: str) -> bool:
     if host.lower() == "localhost":
         return parsed.scheme == "http"
     try:
-        address = ipaddress.ip_address(host)
+        address = _ip_address(host)
     except ValueError:
         return parsed.scheme == "https"
     if address.is_loopback:
@@ -185,7 +193,7 @@ def _validate_parcel_bind_host(host: str) -> None:
             fix="bind 127.0.0.1 or a Tailscale IP",
         )
     try:
-        address = ipaddress.ip_address(host)
+        address = _ip_address(host)
     except ValueError:
         if any(ch in host for ch in ("[", "]", ":")):
             raise LocalError(

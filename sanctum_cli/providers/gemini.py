@@ -27,6 +27,7 @@ from sanctum_cli.providers.base import (
     Provider,
     Usage,
     lines_of,
+    without_the_key,
 )
 
 if TYPE_CHECKING:
@@ -322,7 +323,10 @@ class GeminiProvider(Provider):
             )
         except Exception as exc:
             return HealthSnapshot(
-                ok=False, latency_ms=None, quota_remaining=None, detail=str(exc)[:160]
+                ok=False,
+                latency_ms=None,
+                quota_remaining=None,
+                detail=without_the_key(str(exc), self._api_key)[:160],
             )
 
     # ─── cost ──────────────────────────────────────────────────────

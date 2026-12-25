@@ -1,4 +1,4 @@
-"""The daily check of ``uv.lock``: a known problem is red, and so is a list that does not answer."""
+"""The daily check of our packages: a known problem is red, and so is a list that does not answer."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import yaml
 
+from sanctum_cli.commands.dragon import DEFAULT_MLX_LM_VERSION
 from sanctum_cli.hive_pulse import _parse_semver
 
 if TYPE_CHECKING:
@@ -135,6 +136,23 @@ def test_clean_packages_are_green_and_every_one_was_asked(
     assert "own@1" not in text
 
 
+def test_the_packages_of_the_python_dragon_are_asked_too(
+    audit: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    problem = {
+        "ghsa_id": "GHSA-4",
+        "vulnerabilities": [{"package": {"name": "mlx-lm"}, "first_patched_version": "9.0"}],
+    }
+    answers = {"Pygments@2.7.3": [CONTROL], f"mlx-lm@{DEFAULT_MLX_LM_VERSION}": [problem]}
+    _serve(monkeypatch, audit, answers)
+    assert audit.main([]) == 1
+    own, dragon = capsys.readouterr().out.split("\n", 1)
+    assert "uv.lock: no known problem" in own
+    assert "dragon-packages.txt" in dragon
+    assert "mlx-lm 9.0" in dragon
+    assert "make dragon-packages" in dragon
+
+
 def test_a_withdrawn_advisory_does_not_count(
     audit: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -186,9 +204,11 @@ def test_the_next_page_is_read(audit: ModuleType, monkeypatch: pytest.MonkeyPatc
     assert [a["ghsa_id"] for a in audit.advisories([("p", "1")])] == ["A", "B"]
 
 
-def test_the_check_runs_every_day_and_can_fail() -> None:
+def test_the_check_runs_every_day_and_can_fail(audit: ModuleType) -> None:
     flow = yaml.safe_load((ROOT / ".github/workflows/audit.yml").read_text(encoding="utf-8"))
     assert flow[True]["schedule"], "PyYAML reads the key `on` as True"
+    lists = {str(path.relative_to(ROOT)) for path in (audit.LOCK, audit.DRAGON)}
+    assert lists <= set(flow[True]["push"]["paths"])
     job = flow["jobs"]["audit"]
     assert "continue-on-error" not in job
     step = next(s for s in job["steps"] if "run" in s)

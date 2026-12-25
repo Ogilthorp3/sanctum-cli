@@ -20,6 +20,7 @@ Productizes the manual B2 + restic onboarding into a guided flow:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import secrets
@@ -27,6 +28,7 @@ import shutil
 import socket
 import string
 import subprocess
+import sys
 import tempfile
 import webbrowser
 from dataclasses import dataclass
@@ -39,17 +41,19 @@ import typer
 if TYPE_CHECKING:
     from collections.abc import Callable
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
 from sanctum_cli import config, keychain
-from sanctum_cli.errors import LocalError, UserError
+from sanctum_cli.errors import LocalError, SanctumError, UserError
 
 console = Console()
 
 B2_KEY_ID_RE = re.compile(r"^[0-9a-fA-F]{25}$")
-B2_APP_KEY_RE = re.compile(r"^K[0-9]{3}[0-9a-zA-Z+/_-]{40,}$")
+# K and 3 digits, then 27 more: https://www.backblaze.com/apidocs/b2-create-key
+B2_APP_KEY_RE = re.compile(r"^K[0-9]{3}[0-9a-zA-Z+/_-]{27,}$")
 BUCKET_NAME_MAX = 50
 STORE_PREFIX = "sanctum-restic-"
 
@@ -63,11 +67,14 @@ KEYCHAIN_ACCOUNT = "sanctum"  # for new B2 credentials
 KEYCHAIN_ACCOUNT_RESTIC = "sanctum-backup"
 
 B2_AUTH_URL = "https://api.backblazeb2.com/b2api/v3/b2_authorize_account"
+APP_KEYS_URL = "https://secure.backblaze.com/app_keys.htm"
 B2_HTTP_TIMEOUT_S = 10
 RESTIC_TIMEOUT_S = 30
 # https://restic.readthedocs.io/en/stable/075_scripting.html#exit-codes
 RESTIC_NO_STORE = 10
 RESTIC_WRONG_KEY = 12
+RESTIC_NEEDED = (0, 17, 1)  # the first one that has both
+SLOTS = ("primary", "secondary")
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,18 +96,41 @@ NO_ACCOUNT_YET = "  No account yet? Type [cyan]later[/]."
 
 
 class NoAccountYetError(UserError):
-    """The user has nothing to paste. The first setup goes on without a backup."""
+    """The user has nothing to paste, or wants no new store. The first setup goes on without a backup."""
+
+
+class OldResticError(UserError):
+    """This restic has no exit code for a wrong key, so the setup would blame the network."""
 
 
 # ─── Pre-flight ─────────────────────────────────────────────────────
 
 
-def _preflight(cfg: config.Config) -> None:
+def old_restic() -> OldResticError | None:
+    """What to say when the restic of this Mac is too old. None when it is not, or does not say."""
+    restic = shutil.which("restic")
+    if not restic:
+        return None
+    try:
+        done = subprocess.run(
+            [restic, "version"], capture_output=True, text=True, timeout=10, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    version = re.match(r"restic (\d+)\.(\d+)\.(\d+)", done.stdout)
+    if version is None or tuple(int(part) for part in version.groups()) >= RESTIC_NEEDED:
+        return None
+    needed = ".".join(str(part) for part in RESTIC_NEEDED)
+    msg = f"this Mac has {version[0]}, and Sanctum needs {needed} or newer"
+    return OldResticError(msg, fix="Update restic. With Homebrew: `brew upgrade restic`")
+
+
+def _preflight(cfg: config.Config, lost: dict[str, str]) -> None:
     # "Already configured" is reported BEFORE the restic precheck: a user who
     # has a primary target wired has nothing to do here, so telling them to
     # install restic would be a misdirecting fix. Only when a slot is free do
     # we insist on the restic binary the wizard will actually drive.
-    if cfg.cli.cloud_backup is not None and cfg.cli.cloud_backup.primary is not None:
+    if free_slot(cfg, lost) != "primary":
         msg = "cloud_backup.primary already configured"
         raise UserError(
             msg,
@@ -112,6 +142,8 @@ def _preflight(cfg: config.Config) -> None:
     if not shutil.which("restic"):
         msg = "restic not installed"
         raise UserError(msg, fix="brew install restic && re-run `sanctum cloud setup`")
+    if old := old_restic():
+        raise old
 
 
 # ─── B2 API ─────────────────────────────────────────────────────────
@@ -296,9 +328,11 @@ def _opens(repo: str, env: dict[str, str]) -> bool | None:
 
     It only reads, so the newest backup stays the newest.
     """
+    from sanctum_cli.restic import address_for  # it imports this file
+
     try:
         proc = subprocess.run(
-            ["restic", "-r", repo, "cat", "config", "--no-lock"],
+            ["restic", *address_for(repo), "cat", "config", "--no-lock"],
             capture_output=True,
             text=True,
             timeout=RESTIC_TIMEOUT_S,
@@ -314,8 +348,7 @@ def _opens(repo: str, env: dict[str, str]) -> bool | None:
             return proc.returncode == 0
         said = (proc.stderr.strip().splitlines() or ["restic gave no reason"])[-1]
     msg = f"could not look into your store {repo}: {said}"
-    fix = "check your internet connection, and run `brew upgrade restic`. Then try again"
-    raise UserError(msg, fix=fix)
+    raise UserError(msg, fix="check your internet connection, then try again")
 
 
 def _store_to_use_again(
@@ -329,8 +362,8 @@ def _store_to_use_again(
     in_use = [slot.repo for slot in (cb.primary, cb.secondary) if slot] if cb else []
     old = {
         name: repo
-        for name, repo in stores.items()
-        if name.startswith(STORE_PREFIX) and repo not in in_use
+        for name, repo in stores.items()  # the first folder on Google Drive has no ending
+        if f"{name}-".startswith(STORE_PREFIX) and repo not in in_use
     }
     if not old:
         return None
@@ -353,12 +386,8 @@ def _store_to_use_again(
             return name
     if ours or not old:
         return None
-    console.print(
-        f"\n  Your account has a store from Sanctum: [cyan]{', '.join(old)}[/].\n"
-        "  Its key is not on this Mac, and nobody can open the store without the key."
-    )
-    stop_for_the_key_file()
-    console.print("  Then Sanctum makes a new store. The old one stays in your account.")
+    if not lost_stores(cfg):  # else the user gave the yes when the setup began
+        offer_a_new_store(list(old.values()))
     return None
 
 
@@ -370,6 +399,109 @@ def stop_for_the_key_file() -> None:
             "    [cyan]sanctum keys restore FILE[/]"
         )
         raise typer.Exit(code=0)
+
+
+def lost_stores(cfg: config.Config) -> dict[str, str]:
+    """The stores in the settings whose key is gone: the slot and the address of each.
+
+    A key that does not open its store is as good as none. A Keychain that is locked, or a store
+    that does not answer, is no lost key."""
+    from sanctum_cli.restic import restic_env_for_repo  # it imports this file
+
+    lost: dict[str, str] = {}
+    for slot in SLOTS:
+        store = getattr(cfg.cli.cloud_backup, slot, None)
+        if store is None:
+            continue
+        try:
+            keychain.read(account=store.keychain.account, service=store.keychain.service)
+        except keychain.KeychainEntryMissingError:
+            lost[slot] = store.repo
+            continue
+        except LocalError:
+            continue
+        with contextlib.suppress(SanctumError, OSError):  # without an answer, nobody knows
+            if _opens(store.repo, restic_env_for_repo(store)) is False:
+                lost[slot] = store.repo
+    return lost
+
+
+def free_slot(cfg: config.Config, lost: dict[str, str]) -> str | None:
+    """The place in the settings for a new store. A store whose key is gone does not keep its place."""
+    for slot in SLOTS:
+        if slot in lost or getattr(cfg.cli.cloud_backup, slot, None) is None:
+            return slot
+    return None
+
+
+def let_go(lost: dict[str, str], *, persist: bool) -> None:
+    """Take the ``lost_stores`` out of the settings, right before the new key comes.
+
+    Later than that, the old store would look like one with a key, and nobody would get the offer
+    again. Earlier, a setup that ends with "later" would leave a Mac that misses no store."""
+    if lost and persist:
+        from sanctum_cli.commands import backup_schedule  # it imports this file
+
+        before = config.drop_cloud_backup_slots(config.instance_path(), list(lost))
+        backup_schedule.forget(list(lost))
+        what = "store" if len(lost) == 1 else "stores"
+        console.print(
+            f"  Your settings no longer name the old {what}. A copy of the old settings: {before}",
+            soft_wrap=True,
+        )
+
+
+def offer_a_new_store(stores: list[str]) -> None:
+    """The key of these stores is not on this Mac. Ends the setup without a yes by hand.
+
+    The old stores stay as they are: their key can still turn up."""
+    from sanctum_cli.restic import cloud_of  # it imports this file
+
+    stores = [config.redact_password(store) for store in stores]
+    if not _at_a_terminal():
+        msg = f"this Mac does not have the key to {', '.join(stores)}"
+        raise UserError(
+            msg,
+            fix=(
+                "bring the key back with `sanctum keys restore FILE`. Is the file lost too? Then run "
+                "this command in a terminal, without a pipe: it offers a new store"
+            ),
+        )
+    places = "\n".join(f"    [cyan]{escape(store)}[/]" for store in stores)
+    console.print(
+        f"\n  This Mac does not have the key to:\n{places}\n"
+        "  Nobody can open a store without its key.",
+        soft_wrap=True,
+    )
+    if not all(cloud_of(store) for store in stores):
+        console.print(
+            "  Did you make a store yourself? Its key is the password that you gave it.\n"
+            "  [cyan]sanctum doctor[/] says how to type it again."
+        )
+    stop_for_the_key_file()
+    console.print(
+        "  Without the key, the files in there stay closed for ever, for us too.\n"
+        "  They stay where they are. This Mac does not change or delete anything there."
+    )
+    has_one = keychain.exists(KEYCHAIN_ACCOUNT_RESTIC, KEYCHAIN_SERVICE_RESTIC)
+    key = "the backup key of this Mac" if has_one else "a new key"
+    if not Confirm.ask(f"  Make a new store with {key}?", default=False):
+        msg = "no backup yet"
+        raise NoAccountYetError(
+            msg,
+            fix=(
+                "find the file from `sanctum keys backup`, and run `sanctum keys restore FILE`. "
+                "For a new store, run this command again, and type y at the question about it"
+            ),
+        )
+    console.print(
+        "  When the setup is done, save a copy of the key outside this Mac:\n"
+        "    [cyan]sanctum keys backup FILE[/]"
+    )
+
+
+def _at_a_terminal() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
 
 
 # ─── Persistence ────────────────────────────────────────────────────
@@ -403,15 +535,14 @@ def _persist_to_instance_yaml(
 def _ask_for_the_key(*, auto_open: bool) -> tuple[str, str]:
     """The user makes a key at Backblaze and pastes it here."""
     keychain.must_be_open()
-    app_keys_url = "https://secure.backblaze.com/app_keys.htm"
     console.print(
         f"\n[bold]Step 1.[/] Open the B2 application-keys page and either "
         f"create a new key (recommended: 'Allow access to all buckets, "
         f"capabilities: Read+Write+Delete+List') or reuse an existing one.\n"
-        f"[dim]{app_keys_url}[/]"
+        f"[dim]{APP_KEYS_URL}[/]"
     )
     if auto_open:
-        webbrowser.open(app_keys_url)
+        webbrowser.open(APP_KEYS_URL)
     console.print(NO_ACCOUNT_YET)
     key_id = _prompt_validated(
         "keyID (25 hex chars)",
@@ -419,7 +550,7 @@ def _ask_for_the_key(*, auto_open: bool) -> tuple[str, str]:
         hint="expected 25 hex characters",
     )
     app_key = _prompt_validated(
-        "applicationKey (starts with K0../K00.. then ~50 chars)",
+        "applicationKey (begins with K, 31 characters or more)",
         validator=lambda v: bool(B2_APP_KEY_RE.match(v.strip())),
         hint="expected pattern Kxxx<base64-ish chars>",
         password=True,
@@ -434,7 +565,15 @@ def _keep_the_key(key_id: str, app_key: str, *, replace: bool = True) -> None:
 
 def renew_key(repo: str, *, auto_open: bool = True) -> None:
     """The store is in the settings, but its B2 key is not in the Keychain: take a new one."""
-    key_id, app_key = _ask_for_the_key(auto_open=auto_open)
+    take_new_key(repo, *_ask_for_the_key(auto_open=auto_open))
+
+
+def take_new_key(repo: str, key_id: str, app_key: str) -> None:
+    """Keep this key for a store that is in the settings, but only if it reaches the store."""
+    if not (B2_KEY_ID_RE.match(key_id) and B2_APP_KEY_RE.match(app_key)):
+        msg = "this is not a whole B2 key"
+        fix = "the keyID has 25 characters, and the applicationKey 31 or more. Copy both again"
+        raise UserError(msg, fix=fix)
     auth = _b2_authorize(key_id, app_key)
     check_the_store_is_there(repo, _b2_list_buckets(auth, key_id, app_key))
     _keep_the_key(key_id, app_key)
@@ -444,7 +583,7 @@ def check_the_store_is_there(repo: str, buckets: list[str]) -> None:
     """A key of another account is a good key too, but it does not reach this store."""
     if not set(re.split("[:/]", repo)) & set(buckets):
         msg = f"the account of this key does not have your store {repo}"
-        raise UserError(msg, fix="make a key in the account that has it, then run `sanctum onboard`")
+        raise UserError(msg, fix="make a key in the account that has it, then try again")
 
 
 def run_wizard(
@@ -458,7 +597,10 @@ def run_wizard(
     ``persist`` controls writing to instance.yaml (disabled in tests).
     """
     cfg = config.load()
-    _preflight(cfg)
+    lost = lost_stores(cfg)
+    _preflight(cfg, lost)
+    if lost:
+        offer_a_new_store(list(lost.values()))
 
     console.print(
         Panel.fit(
@@ -494,6 +636,7 @@ def run_wizard(
         "  overwrite existing entries if present?", default=True
     )
     _keep_the_key(key_id, app_key, replace=replace)
+    let_go(lost, persist=persist)
     if not keychain.exists(KEYCHAIN_ACCOUNT_RESTIC, KEYCHAIN_SERVICE_RESTIC):
         _ensure_keychain_entry(
             KEYCHAIN_SERVICE_RESTIC, KEYCHAIN_ACCOUNT_RESTIC, passphrase, replace=False
@@ -566,7 +709,7 @@ def _prompt_validated(
     password: bool = False,
     max_attempts: int = 3,
 ) -> str:
-    again = "run `sanctum cloud setup` again when you have an account"
+    again = "run this command again when you are ready"
     for attempt in range(1, max_attempts + 1):
         value = Prompt.ask(f"  {label}", password=password).strip()
         if value.lower() == "later":

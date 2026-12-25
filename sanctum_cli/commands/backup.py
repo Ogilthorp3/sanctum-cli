@@ -26,7 +26,7 @@ from rich.table import Table
 
 from sanctum_cli import config, keychain, recipes
 from sanctum_cli.errors import LocalError, UserError
-from sanctum_cli.restic import restic_env_for_repo, restic_env_for_repo_path
+from sanctum_cli.restic import address_for, restic_env_for_repo, restic_env_for_repo_path
 
 console = Console()
 err = Console(stderr=True)
@@ -119,7 +119,18 @@ def _restic_env(cfg: config.Config | None, repo: _Repo) -> dict[str, str]:
 
 def restic_command(repo: _Repo, *args: str) -> list[str]:
     """restic for this store. When another Mac works in the store, it waits for up to 1 hour."""
-    return ["restic", "-r", repo.path, "--retry-lock", "1h", *args]
+    return ["restic", *address_for(repo.path), "--retry-lock", "1h", *args]
+
+
+def _on_the_screen(cmd: list[str], env: dict[str, str]) -> int:
+    """restic for a user who looks at it. In an error it can name the store with its password."""
+    with subprocess.Popen(
+        cmd, stderr=subprocess.PIPE, text=True, errors="replace", env=env
+    ) as proc:
+        for line in proc.stderr or ():
+            words = config.redact_password(line.rstrip())
+            err.print(words, markup=False, highlight=False, soft_wrap=True)
+    return proc.returncode
 
 
 # ─── run ────────────────────────────────────────────────────────────
@@ -223,7 +234,7 @@ def _backup_recipe(name: str, *, dry_run: bool, tags: tuple[str, ...] = ()) -> N
 
         console.print(
             f"[bold]recipe[/] [cyan]{name}[/] · "
-            f"target={repo.label} ({repo.path}) · "
+            f"target={repo.label} ({config.redact_password(repo.path)}) · "
             f"sources={len(sources)} · excludes={len(excludes)}"
             + (" · [yellow]DRY RUN[/]" if dry_run else "")
         )
@@ -240,7 +251,7 @@ def _backup_recipe(name: str, *, dry_run: bool, tags: tuple[str, ...] = ()) -> N
                 raise LocalError(msg)
             try:
                 for raw in proc.stdout:
-                    line = raw.rstrip()
+                    line = config.redact_password(raw.rstrip())
                     if line.lower().startswith("error: "):
                         errors.append(line[len("error: ") :])
                         if len(errors) > ERROR_LINES_SHOWN:
@@ -307,7 +318,7 @@ def _files(errors: list[str]) -> str:
 
 def last_words(stderr: str) -> str:
     """The line in which restic says why it stopped."""
-    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    lines = [line.strip() for line in config.redact_password(stderr).splitlines() if line.strip()]
     fatal = [line for line in lines if line.startswith("Fatal: ")]
     return (fatal or lines or ["it gave no reason"])[-1].removeprefix("Fatal: ")[:200]
 
@@ -521,7 +532,7 @@ def _restic_snapshots(repo: _Repo, env: dict[str, str]) -> list[_Snap]:
         raise LocalError(msg, fix="brew install restic")
     try:
         out = subprocess.run(
-            ["restic", "-r", repo.path, "snapshots", "--json", "--no-lock"],
+            ["restic", *address_for(repo.path), "snapshots", "--json", "--no-lock"],
             capture_output=True,
             text=True,
             timeout=SNAPSHOTS_TIMEOUT_S,
@@ -616,18 +627,13 @@ def backup_verify(
 
     failed: list[str] = []
     for r in repos:
-        console.print(f"[bold]{r.label}[/] {r.path}")
+        console.print(f"[bold]{r.label}[/] {config.redact_password(r.path)}")
         env = _restic_env(cfg, r)  # per-repo cloud creds
         # No time limit: it shows its progress, and restic itself stops when the store is gone.
-        proc = subprocess.run(
-            ["restic", "-r", r.path, "check", "--no-lock"],
-            text=True,
-            check=False,
-            env=env,
-        )
-        if proc.returncode != 0:
+        rc = _on_the_screen(["restic", *address_for(r.path), "check", "--no-lock"], env)
+        if rc != 0:
             failed.append(r.label)
-            err.print(f"[red]✗[/] {r.label} verification failed (rc={proc.returncode})")
+            err.print(f"[red]✗[/] {r.label} verification failed (rc={rc})")
         else:
             console.print(f"[green]✓[/] {r.label} verified")
     if failed:
@@ -677,14 +683,14 @@ def backup_restore(
     target.mkdir(parents=True, exist_ok=True)
     wanted = [str(Path(path).expanduser().absolute()) for path in include or ()]
     # Without a lock: nothing that another run left behind may stop a restore.
-    cmd = ["restic", "-r", repo_path, "restore", snapshot, "--target", str(target), "--no-lock"]
+    cmd = ["restic", *address_for(repo_path), "restore", snapshot]
+    cmd += ["--target", str(target), "--no-lock"]
     for path in wanted:
         cmd.extend(["--include", re.sub(r"([\\*?\[])", r"\\\1", path)])  # a name, not a pattern
     # No time limit. A family restore over a slow line takes more than half an hour, and a restore
     # that is cut leaves a part of the files.
-    proc = subprocess.run(cmd, text=True, check=False, env=env)
-    if proc.returncode != 0:
-        msg = f"restic restore failed (rc={proc.returncode})"
+    if (rc := _on_the_screen(cmd, env)) != 0:
+        msg = f"restic restore failed (rc={rc})"
         raise LocalError(msg)
     missing = [path for path in wanted if not os.path.lexists(f"{target}{path}")]
     if missing:
