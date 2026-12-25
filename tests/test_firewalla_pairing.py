@@ -1,6 +1,6 @@
 """Firewalla bridge pairing — fail-closed validation + config write.
 
-Military-grade contract: onboarding may declare the bridge "paired" ONLY when
+Contract: onboarding may declare the bridge "paired" ONLY when
 an AUTHENTICATED probe genuinely succeeds. A 401 (wrong token), a 000
 (unreachable), or a malformed 200 must NOT be written as enabled — the headline
 family feature (curfews) silently does nothing on an unpaired bridge, so a

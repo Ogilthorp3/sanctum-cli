@@ -1,6 +1,6 @@
 """``sanctum net hub`` CLI surface — driven against an in-memory FakeProvider.
 
-Task 6 wires the Layer-1 provider + Layer-2 intent under a Typer ``hub`` sub-app
+The CLI puts the Layer-1 provider + Layer-2 intent under a Typer ``hub`` sub-app
 of ``net``. These tests exercise that surface end-to-end through Typer's
 ``CliRunner`` while pointing the registry at a :class:`FakeProvider` (monkeypatched
 ``registry.resolve``) and stubbing credential resolution — so no network, no

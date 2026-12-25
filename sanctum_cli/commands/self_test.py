@@ -233,7 +233,7 @@ def probe_node_identity() -> ProbeResult:
             )
 
     if strict:
-        return ProbeResult(False, "/usr/local/bin/node missing — see install runbook")
+        return ProbeResult(False, "/usr/local/bin/node is missing. Install Node.js from https://nodejs.org")
 
     candidates: list[Path] = []
     seen: set[Path] = set()
@@ -364,8 +364,7 @@ def probe_proxyd() -> ProbeResult:
     handshake. ``/health`` stays on this Mac. ``/v1/models`` goes to Anthropic.
 
     Endpoint + trust anchor come from :mod:`sanctum_cli.proxyd` — no literal
-    host/port here. ``SANCTUM_PROXYD_URL=https://127.0.0.1:4041`` exercises the
-    exact TLS+CA path against the cutover TLS listener before :4040 flips.
+    host/port here. ``SANCTUM_PROXYD_URL`` names another address.
     """
     url = proxyd.base_url()
     parsed = urllib.parse.urlsplit(url)
@@ -400,9 +399,8 @@ def probe_proxy_key() -> ProbeResult:
     Honest about a silent failure mode: when ``$SANCTUM_PROXY_KEY``, the
     ``sanctum-proxy-client`` keychain item and the file of the install are all
     missing, the council falls
-    back to a non-secret identifier that works only while proxyd's auth is
-    lenient — and will 401 the day it enforces. A FALLBACK row makes that
-    posture visible instead of letting it bite at the worst time. Resolves no
+    back to a non-secret identifier, which proxyd can refuse. A FALLBACK row
+    makes the missing key visible. Resolves no
     secret, mints nothing — only reports provisioned vs FALLBACK.
     """
     from sanctum_cli.commands import council
@@ -412,7 +410,7 @@ def probe_proxy_key() -> ProbeResult:
     return ProbeResult(
         False,
         "proxy key: FALLBACK (not provisioned) — run `sanctum haus install`, or set "
-        "$SANCTUM_PROXY_KEY; council will 401 once proxyd enforces auth",
+        "$SANCTUM_PROXY_KEY; without a key proxyd can refuse the council",
     )
 
 
@@ -431,7 +429,7 @@ def probe_chitti_samskara() -> ProbeResult:
 
 
 def probe_tcc_grants() -> ProbeResult:
-    """13 TCC grants for /usr/local/bin/node landed via sanctum-grant-tcc.sh."""
+    """/usr/local/bin/node has its 13 permissions in System Settings."""
     tcc_db = Path.home() / "Library/Application Support/com.apple.TCC/TCC.db"
     if not tcc_db.is_file():
         if _is_user_rust_hub():
@@ -461,11 +459,11 @@ def probe_tcc_grants() -> ProbeResult:
         if count > 0:
             return ProbeResult(
                 False,
-                f"only {count}/13 grants — run ~/.sanctum/scripts/sanctum-grant-tcc.sh",
+                f"only {count}/13 grants. Allow /usr/local/bin/node in System Settings > Privacy & Security",
             )
         return ProbeResult(
             False,
-            "no grants for /usr/local/bin/node — run ~/.sanctum/scripts/sanctum-grant-tcc.sh",
+            "no grants for /usr/local/bin/node. Allow it in System Settings > Privacy & Security",
         )
     except sqlite3.Error as e:
         if _is_user_rust_hub():
@@ -588,7 +586,7 @@ def probe_backup_recent() -> ProbeResult:
     return ProbeResult(False, f"{found}: {worst.detail or worst.status.lower()}")
 
 
-# The router's TLS keys for a backend (sanctum-docs: architecture/dynamic-model-routing).
+# The router's TLS keys for a backend.
 _TLS_PATH_KEYS = ("ca_cert_path", "client_cert_path", "client_key_path")
 # Their pre-release names, which nothing reads any more, mapped to the current ones.
 _RENAMED_TLS_KEYS = {
@@ -880,9 +878,9 @@ def probe_background_services() -> ProbeResult:
 
 
 def probe_service_user_wave1() -> ProbeResult:
-    """Wave-1 control plane runs as the dedicated ``sanctum`` service user.
+    """The background services run as the dedicated ``sanctum`` service user.
 
-    Haus-tier only. Family Pass / CLI-only installs return n/a via ``_haus_only``.
+    Haus-tier only. CLI-only installs return n/a via ``_haus_only``.
     """
     from sanctum_cli import service_user as su
 
@@ -901,7 +899,7 @@ def probe_service_user_wave1() -> ProbeResult:
         n_ok = sum(1 for i in report.items if i.ok and not i.skip)
         return ProbeResult(True, f"{n_ok} checks ok — UserName=sanctum")
     fails = "; ".join(f"{i.name}: {i.detail or 'fail'}" for i in report.failed[:3])
-    return ProbeResult(False, fails or "wave-1 incomplete")
+    return ProbeResult(False, fails or "not every background service runs as the user sanctum")
 
 
 # ── Probe registry ────────────────────────────────────────────────────
@@ -924,7 +922,7 @@ PROBES: list[Probe] = [
     Probe("proxy key provisioned", _haus_only("proxy-key", probe_proxy_key)),
     Probe("Force Flow (:4077)", _haus_only("force-flow", probe_force_flow)),
     Probe("background services", _haus_only("services", probe_background_services)),
-    Probe("service user wave-1", _haus_only("service-user", probe_service_user_wave1)),
+    Probe("service user", _haus_only("service-user", probe_service_user_wave1)),
     Probe("chitti samskara (:2188)", _haus_only("chitti", probe_chitti_samskara)),
     Probe("TCC grants", _haus_only("tcc", probe_tcc_grants)),
     Probe("R2D2 supervisor heartbeat", _haus_only("r2d2", probe_r2d2_heartbeat)),

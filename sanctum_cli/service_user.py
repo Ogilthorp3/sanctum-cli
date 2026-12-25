@@ -1,14 +1,13 @@
-"""Hive service principal (wave-1) — ownership checks for control-plane daemons.
+"""Hive service principal — ownership checks for control-plane daemons.
 
 The hub runs proxyd / force-flow / memory-vault as LaunchDaemons under a dedicated
 local user ``sanctum`` so the control plane does not ride the operator's GUI
-login session. Family Pass (CLI-only) installs and satellites (``instance.role:
+login session. CLI-only installs and satellites (``instance.role:
 satellite``) never create this user; they treat the probes as not-applicable.
 
 Install (sudo, once per hub)::
 
     sanctum service-user install
-    # → ~/.sanctum/scripts/service-user/install-on-new-hub.sh
 
 Status / check (no sudo)::
 
@@ -35,15 +34,13 @@ WAVE1_LABELS: tuple[str, ...] = (
     "haus.sanctum.memory-vault",
 )
 
-# Process argv patterns (egrep-style) for each wave-1 unit.
+# Process argv patterns (egrep-style) for each service.
 _PROCESS_PATTERNS: dict[str, str] = {
     "haus.sanctum.proxyd": r"bin/proxyd$|/proxyd$",
     "haus.sanctum.force-flow": r"force_flow\.py",
     "haus.sanctum.memory-vault": r"sanctum-memory-vault",
 }
 
-INSTALL_SCRIPT = Path.home() / ".sanctum/scripts/service-user/install-on-new-hub.sh"
-STATUS_SCRIPT = Path.home() / ".sanctum/scripts/service-user/status.sh"
 DAEMON_DIR = Path("/Library/LaunchDaemons")
 SERVICE_USERNAME = "sanctum"
 
@@ -58,7 +55,7 @@ class CheckItem:
 
 @dataclass
 class Wave1Report:
-    """Result of a wave-1 ownership / health check."""
+    """Result of the check of the services: who runs them, and their health."""
 
     applicable: bool
     items: list[CheckItem] = field(default_factory=list)
@@ -78,12 +75,12 @@ class Wave1Report:
 
 
 def haus_tier_present() -> bool:
-    """True when this Mac is a hub that should run the wave-1 daemons.
+    """True when this Mac is a hub that should run the background services as the user sanctum.
 
     A declared ``instance.role`` decides: a ``satellite`` never runs them (it can
     still carry hub-looking artifacts, such as model manifests for its local
     brain), and a ``hub`` always does. Without a role, True when haus-operator
-    artifacts are on disk (not Family Pass only).
+    artifacts are on disk.
     """
     role = config.instance_role()
     if role == "satellite":
@@ -186,7 +183,7 @@ def _http_status(url: str, timeout: float = 3.0, tls: bool = False) -> int:
 
 
 def check_wave1(*, require_user: bool = True) -> Wave1Report:
-    """Check wave-1 ownership and health.
+    """Check who runs the services, and their health.
 
     On a satellite or a CLI-only install (no haus markers), returns
     ``applicable=False``.
@@ -195,7 +192,7 @@ def check_wave1(*, require_user: bool = True) -> Wave1Report:
 
     if not haus_tier_present():
         reason = (
-            "satellite — the wave-1 hub daemons run on the hub, not here"
+            "satellite: the background services run on the hub, not here"
             if config.instance_role() == "satellite"
             else "CLI-only install — service principal not expected"
         )
@@ -289,11 +286,6 @@ def check_wave1(*, require_user: bool = True) -> Wave1Report:
     return Wave1Report(applicable=True, items=items)
 
 
-def install_script_path() -> Path:
-    """Legacy path — still used for status when sanctum-config is present."""
-    return INSTALL_SCRIPT
-
-
 def operator_home() -> Path:
     """Home of the interactive operator (not root when under sudo)."""
     sudo_user = os.environ.get("SUDO_USER") or os.environ.get("USER") or ""
@@ -329,7 +321,7 @@ def materialize_assets(op_home: Path | None = None) -> Path:
     scripts.mkdir(parents=True, exist_ok=True)
     # marker so operators know CLI owns the greenfield path
     (scripts / "README.md").write_text(
-        "# Service user (wave-1)\n\n"
+        "# Service user\n\n"
         "Installed by `sanctum service-user install` (packaged assets).\n"
         "Canonical command: `sanctum service-user status|check|install`.\n",
         encoding="utf-8",
@@ -664,7 +656,7 @@ def refuse_on_a_satellite() -> None:
     if config.instance_role(target) != "satellite":
         return
     msg = (
-        "the hive service principal (user sanctum + the wave-1 proxyd / force-flow / "
+        "the hive service principal (user sanctum + the proxyd / force-flow / "
         "memory-vault LaunchDaemons) is hub-only, and this machine is a satellite "
         f"(instance.role: satellite in {target})"
     )
@@ -717,7 +709,7 @@ def refuse_without_the_programs() -> None:
 
 
 def install_wave1_as_root() -> int:
-    """Full greenfield wave-1 install. Must run as root. Returns 0 on success.
+    """Full install on a new hub. Must run as root. Returns 0 on success.
 
     Refuses on a declared satellite (``ConfigError``) before writing anything, and on a Mac
     without the programs.
@@ -735,7 +727,7 @@ def install_wave1_as_root() -> int:
 
 
 def run_install(*, dry_run: bool = False) -> int:
-    """Greenfield install — no pre-synced sanctum-config required.
+    """Install on a new hub. The plists come with this program; the 3 programs must be there.
 
     Materializes packaged plists, creates user ``sanctum``, installs
     LaunchDaemons, fixes ACLs. Prompts for admin via ``sudo`` when not root.

@@ -1,6 +1,6 @@
 """``sanctum net orbi`` CLI surface — driven against an in-memory FakeOrbi.
 
-Task 2 wires the Layer-1 Orbi provider under a Typer ``orbi`` sub-app of ``net``
+The CLI puts the Layer-1 Orbi provider under a Typer ``orbi`` sub-app of ``net``
 (mirroring the ``hub`` + ``firewalla`` sub-apps). These tests exercise that
 surface end-to-end through Typer's ``CliRunner`` while pointing the registry at a
 :class:`FakeOrbi` (monkeypatched ``registry.resolve``) and stubbing
@@ -10,7 +10,7 @@ Orbi (192.168.1.1) is ever touched.
 SAFETY: the ``guest-wifi`` command is MUTATING and must default to a **dry-run**
 that fires ZERO ``set`` calls; the flip is opt-in (``--apply``) and routes
 through the ``guarded_apply`` rails (snapshot → confirm → verify → rollback) via
-the provider's ``GUEST_WIFI`` capability_op. The overnight build never mutates
+the provider's ``GUEST_WIFI`` capability_op. A test run never mutates
 live gear.
 """
 
@@ -251,7 +251,7 @@ def test_net_orbi_guest_wifi_apply_set_returns_not_ok_rolls_back(
 ) -> None:
     """A provider whose set RETURNS ok=False (refused write) must trip rollback.
 
-    The return-convention contract end-to-end (P2 low finding): OrbiProvider.set
+    The return-convention contract end-to-end: OrbiProvider.set
     returns ok=False on an unwritable leaf instead of raising. The guest-wifi
     apply closure passes that OpResult THROUGH to the rails, which now inspect it
     and treat ok=False as a failed apply — so a refused write is NOT reported as a

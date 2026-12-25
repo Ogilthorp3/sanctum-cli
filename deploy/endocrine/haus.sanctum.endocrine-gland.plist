@@ -7,19 +7,18 @@
       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/haus.sanctum.endocrine-gland.plist
 
   Runs one gland tick every 120s (StartInterval) via endocrine-tick.sh.
-  Off-by-default in effect: a running gland publishes a NEUTRAL panel until a
-  seat opts in (SANCTUM_ENDOCRINE=1) AND the operator doses creative mode — so
-  loading this alone changes NO seat behaviour.
+  A running gland publishes a panel that stays NEUTRAL until memory pressure,
+  alerts or a dose of creative mode move it. The council reads the panel unless
+  you opt out (SANCTUM_ENDOCRINE=0).
 
   StartInterval does not overlap a beat that is still running. A tick that
   never exits holds the slot and the sentinel pages GLAND_DOWN at 600s.
   endocrine-tick.sh kills the beat at 25s so one wedge cannot freeze the panel.
 
-  Standard, not Background (2026-11-07): under sustained GPU/CPU load on
-  2026-11-06 (1794013790 / 1794015464), launchd coalesced/deferred Background
-  StartInterval=120 beats past STALE_SEC (1179s / 3468s) while IOPOL_THROTTLE
-  starved cold Python imports past the 25s wall, paging false GLAND_DOWN.
-  One 60ms beat every 120s uses ~0.03% of one core.
+  Standard, not Background: under sustained GPU/CPU load launchd defers
+  Background StartInterval=120 beats past STALE_SEC, and IOPOL_THROTTLE starves
+  cold Python imports past the 25s wall. The sentinel then pages a false
+  GLAND_DOWN. One 60ms beat every 120s uses ~0.03% of one core.
 -->
 <plist version="1.0">
 <dict>

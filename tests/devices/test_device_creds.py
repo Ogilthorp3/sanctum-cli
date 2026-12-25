@@ -1,6 +1,6 @@
 """``net.device_creds`` — generalized, discovery-first device credential resolution.
 
-The helper closes the prior low finding that ``_hub_creds`` hardcoded the Sagemcom
+``_hub_creds`` must not hardcode the Sagemcom
 keychain tuple: a credential's (service, account) must come from instance.yaml
 (``devices.<kind>.keychain.{service,account}``) when set, falling back to a
 per-kind default otherwise. The ``account`` becomes the Creds ``username``; the
@@ -143,9 +143,8 @@ def test_device_keychain_ref_hub_defaults() -> None:
 def test_hub_creds_honors_account_override(monkeypatch: pytest.MonkeyPatch) -> None:
     """_hub_creds must route through device_creds — an account override reaches it.
 
-    Closes the prior low finding that ``_hub_creds`` hardcoded the Sagemcom
-    keychain tuple (so a haus whose hub admin account is not literally "admin"
-    could never be addressed). With the refactor the username comes from
+    ``_hub_creds`` must not hardcode the Sagemcom keychain tuple, or a haus whose hub
+    admin account is not literally "admin" could never be addressed. The username comes from
     instance.yaml ``devices.hub.keychain.account`` (or the per-kind default), NOT
     a constant pinned to the Sagemcom module.
     """

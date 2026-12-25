@@ -30,7 +30,7 @@ def _real_schema_config() -> dict:
             "kid1": {
                 "role": "child",
                 "personal_devices": [
-                    {"name": "Kid One iPhone", "mac": "02:00:AC:CD:8E:01"},
+                    {"name": "Kid One iPhone", "mac": "02:00:00:CD:00:01"},
                 ],
             },
         },
@@ -53,4 +53,4 @@ def test_devices_renders_real_schema(
     assert "Kid One iPhone" in result.stdout  # family personal_devices rendered
     assert "Xbox" in result.stdout  # shared_devices dict rendered, not crashed
     assert "💿" not in result.stdout  # MAC octets not emoji-mangled
-    assert "02:00:AC:CD:8E:01" in result.stdout
+    assert "02:00:00:CD:00:01" in result.stdout

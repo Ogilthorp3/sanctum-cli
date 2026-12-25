@@ -73,7 +73,7 @@ class ManifestVerifier(Protocol):
 
     :func:`sanctum_cli.mesh.artifact.verify_manifest` folds hash + signature into
     one bool; the pipeline needs to name *which* gate rejected, so the seam
-    exposes them separately. The Task 8 adapter implements both against the
+    exposes them separately. The real adapter implements both against the
     downloaded artifact it closes over (hash via
     :func:`~sanctum_cli.mesh.artifact.content_hash`, signature via the ML-DSA
     verify), while unit tests inject a fake.
@@ -92,7 +92,7 @@ class EvalGate(Protocol):
     """The eval seam: score a candidate on the local (tiered) harness.
 
     The comparison against the baseline lives in :func:`beats_baseline` so the
-    same policy is shared with seeding (Task 6); the gate only produces the
+    same policy is shared with seeding; the gate only produces the
     number. The real adapter runs the 109-case autoresearch eval on the adapter.
     """
 
@@ -118,7 +118,7 @@ def beats_baseline(score: float, baseline: float) -> bool:
 
     Adoption is a guard against *regression*, so an exact tie passes; only a
     score strictly below the baseline is rejected. Shared with :mod:`seed`
-    (Task 6) so a haus applies one consistent bar to what it adopts and seeds.
+    so a haus applies one consistent bar to what it adopts and seeds.
     """
     return score >= baseline
 

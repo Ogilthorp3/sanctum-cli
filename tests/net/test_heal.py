@@ -66,7 +66,7 @@ def test_probe_posture_netposture_is_frozen() -> None:
     assert isinstance(p, NetPosture)
 
 
-# ─── Task 2: diagnose_posture — pure topology truth table ──────────────
+# ─── diagnose_posture — pure topology truth table ──────────────
 
 
 def _p(**k: object) -> NetPosture:
@@ -108,7 +108,7 @@ def test_gateway_dead() -> None:
 
 
 def test_wrong_subnet_bell_static() -> None:
-    # Mini Manual 10.0.0.10 while really on Bell 192.168.2.x: static drift takes
+    # A manual address of another network (10.0.0.10 on 192.168.2.x): static drift takes
     # priority; both auto-heal to DHCP (safe).
     d = diagnose_posture(_p(config_method="Manual", gateway_reachable=False))
     assert d.verdict in ("STATIC_DRIFT", "WRONG_SUBNET")
@@ -141,7 +141,7 @@ def test_unverified_action_not_safe() -> None:
     assert not d.action.safe
 
 
-# ─── Task 3: plan_heal — never-strand + no-loop guard ──────────────────
+# ─── plan_heal — never-strand + no-loop guard ──────────────────
 
 
 def test_safe_action_planned() -> None:
@@ -168,11 +168,11 @@ def test_no_spine_no_mutate() -> None:
     assert not hp.execute and "spine" in hp.reason.lower()
 
 
-# ─── Task 5: self-healing daemon assets (plist + wrapper) ──────────────
+# ─── Self-healing daemon assets (plist + wrapper) ──────────────
 
 
 def test_render_heal_plist_round_trips_via_plistlib() -> None:
-    # Real artifact through the real consumer (Contracts at the Boundary): the
+    # Real artifact through the real consumer: the
     # rendered bytes MUST parse as a plist and carry the daemon's label + cadence.
     import plistlib
     from pathlib import Path

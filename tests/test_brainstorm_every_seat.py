@@ -1,8 +1,7 @@
 """`sanctum brainstorm` must let EVERY seat answer — or say exactly why it could not.
 
-Regression suite for the 2026-09-19 council incident (DF2 q12-q14): every Yoda
-attempt and most Cilghal attempts died to the CLIENT's own per-seat clock
-(150 s / 90 s) while the backends were still working; tunnel restarts surfaced as
+Regression suite: seats died to the CLIENT's own per-seat clock (150 s / 90 s)
+while the backends were still working; tunnel restarts surfaced as
 "check proxyd seat routing"; answers cut at the 600-token cap and answers served
 by other models (council-mlx, a HOSTED qwen36-plus, the non-ablated
 council-local-think) were all counted as healthy voices.
@@ -218,7 +217,7 @@ def seat(payload: dict[str, Any], name: str) -> dict[str, Any]:
 # ───────────────────────── budgets ─────────────────────────
 def test_bridge_budget_outlasts_the_bridge_kill() -> None:
     # The Max bridge kills a claude CLI run at 300 s; a client that quits first can
-    # never see the answer (09-19: every Yoda attempt ended at exactly 150 s).
+    # never see the answer.
     assert bs._seat_budget("Yoda", 240) > 300
     assert bs._seat_budget("Mothma", 240) > 300
 
@@ -480,7 +479,7 @@ def test_failed_fallback_error_is_reported_alongside_the_home_error(
 def test_hosted_model_answering_a_local_seat_is_diverted_not_counted(
     full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 09-19 q14b: Qui-Gon's "codestral ok" answer was qwen36-plus on OpenRouter.
+    # Qui-Gon's seat, but a hosted model gave the answer.
     proxy = FakeProxyd({"council-code": [answer("hosted words", served="qwen/qwen3.6-plus")]})
     res = run_cli(["-s", "Qui-Gon", "topic"], proxy, monkeypatch, full_instance_yaml)
     payload = json.loads(res.stdout)
@@ -577,7 +576,7 @@ def test_repoll_gives_a_truncated_seat_room_to_finish(
                   proxy, monkeypatch, full_instance_yaml)
     assert res.exit_code == 0, res.stdout + res.stderr
     assert seat(json.loads(res.stdout), "Qui-Gon")["response"] == "complete"
-    # Qui-Gon is a thinking seat (2026-09-20): it starts at the thinking floor, and the
+    # Qui-Gon is a thinking seat: it starts at the thinking floor, and the
     # re-poll must give it MORE than that — never the doubled CLI cap, which is less.
     sent = [c["max_tokens"] for c in proxy.calls]
     assert sent == [bs.THINKING_BUDGET_FLOOR, bs._bumped_tokens(bs.THINKING_BUDGET_FLOOR)]
@@ -661,7 +660,7 @@ def test_json_contract_keeps_old_keys_and_adds_the_new_ones(
     payload = json.loads(res.stdout)
     row = payload["seats"][0]
     for k in ("seat", "model_attempted", "model_used", "family", "status", "degraded",
-              "fallback_from", "response", "error"):          # what the DF2 senders parse
+              "fallback_from", "response", "error"):          # what other programs read
         assert k in row, k
     assert row["status"] in ("ok", "degraded", "absent")      # still the three historical values
     assert row["model_used"] == "council-max-thinking"         # unchanged for an own-voice answer
@@ -672,16 +671,16 @@ def test_json_contract_keeps_old_keys_and_adds_the_new_ones(
         assert k in payload["diversity"], k
 
 
-# ───────────────── review pass 2 (2026-09-19): one test per finding ─────────────────
+# ───────────────── one test per finding ─────────────────
 def _legacy_answered(payload: dict[str, Any]) -> list[str]:
-    """The exact predicate the DF2 senders use (send_when_ready.sh, repoll_q14a.sh)."""
+    """The old rule of other programs: a seat with a text in `response` has answered."""
     return [s["seat"] for s in payload["seats"] if (s.get("response") or "").strip()]
 
 
 _HERETIC_DOWN = {"council-heretic": {"healthy": False, "error_rate_pct": 100}}
 
 
-# F1 — proxyd's council-heretic entry has no read_timeout_secs, so a NON-streamed heretic
+# proxyd's council-heretic entry has no read_timeout_secs, so a NON-streamed heretic
 # request dies at proxyd's shared 120 s reqwest ceiling and is answered by
 # council-local-think (diverted). A streamed one carries the cathedral's role chunk and
 # 15 s keep-alives from before queue admission, so that inactivity clock never fires.
@@ -718,7 +717,7 @@ def test_no_stream_turns_the_heretic_default_off(
     assert [c["stream"] for c in proxy.calls] == [False, False]
 
 
-# F2 — --require-all must reject a substituted answer (diverted AND client fallback).
+# --require-all must reject a substituted answer (diverted AND client fallback).
 def test_require_all_rejects_a_diverted_seat(
     full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -745,7 +744,7 @@ def test_require_all_rejects_a_client_fallback_answer(
     assert div["own_voice_seats"] == ["Yoda"] and div["all_answered"] is False
 
 
-# F3 — a substituted answer must not sit in `response`, where the DF2 senders count it.
+# A substituted answer must not sit in `response`, where a script that reads the JSON counts it.
 def test_substituted_answers_stay_out_of_response(
     full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -775,7 +774,7 @@ def test_own_voice_answer_still_fills_response(
     assert res.exit_code == 0 and row["response"] == "grok says" and row["degraded_response"] is None
 
 
-# F4 — proxyd moves requests between :3301 and :1337 (council-code -> council-mlx,
+# proxyd moves requests between :3301 and :1337 (council-code -> council-mlx,
 # council-heretic -> council-local-think -> council-code), so the two on-box lanes are
 # ONE serialisation domain.
 def test_code_and_cathedral_seats_never_overlap(
@@ -787,7 +786,7 @@ def test_code_and_cathedral_seats_never_overlap(
     assert proxy.max_total_inflight == 1
 
 
-# F11(C) — the client's own council-mlx fallback must take the on-box lock.
+# The client's own council-mlx fallback must take the on-box lock.
 def test_client_fallback_waits_for_the_on_box_lock(
     full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -803,7 +802,7 @@ def test_client_fallback_waits_for_the_on_box_lock(
     assert proxy.max_inflight["cathedral"] == 1
 
 
-# F5 — --repoll must not re-send a seat that cannot succeed, and must not re-send a
+# --repoll must not re-send a seat that cannot succeed, and must not re-send a
 # timed-out seat into the same budget it already lost.
 def test_repoll_skips_a_seat_proxyd_reports_unhealthy(
     full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
@@ -840,7 +839,7 @@ def test_repoll_doubles_a_timed_out_seats_budget(
     assert len(reads) == 3 and reads[1] >= 2 * reads[0] - 1 and reads[2] >= 2 * reads[1] - 1
 
 
-# F6 — proxyd's 502 on chat/completions means its whole ladder failed (and it already
+# proxyd's 502 on chat/completions means its whole ladder failed (and it already
 # paged Force Flow): never re-walk it, and skip a client fallback the ladder already tried.
 _LADDER_502 = ("ALL SEATS FAILED requested=council-finance · [grok-46-metered✗HTTP 500 · "
                "glm-53✗HTTP 500 · council-mlx✗timeout] · last=timeout · double-esc or shrink context")
@@ -865,7 +864,7 @@ def test_502_without_the_fallback_in_its_ladder_still_falls_back_once(
     assert proxy.models_called() == ["council-finance", "council-mlx"]
 
 
-# F7 + F10 — by default no seat quits before proxyd does: council-finance 300 s,
+# By default no seat quits before proxyd does: council-finance 300 s,
 # council-code / council-local-think 600 s, and the bridge seats' ttfb 600 s (the bridge's
 # 300 s kill only starts once a subprocess slot frees).
 def test_default_budgets_outlast_proxyds_own_limits(
@@ -882,7 +881,7 @@ def test_default_budgets_outlast_proxyds_own_limits(
         assert bs._seat_budget(s, float(default_ceiling)) > limit, s
 
 
-# F8 — a drop while /health answers at once is proxyd closing the response (e.g. an
+# A drop while /health answers at once is proxyd closing the response (e.g. an
 # upstream error inside a raw stream passthrough), not a tunnel restart: never re-sent.
 def test_drop_while_health_answers_is_a_server_abort_not_resent(
     full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
@@ -908,7 +907,7 @@ def test_drop_retry_gets_a_fresh_budget(
     assert seat(json.loads(res.stdout), "Mundi")["response"] == "after"
 
 
-# F9 — an answer that does not say which model produced it, on a seat proxyd reports
+# An answer that does not say which model produced it, on a seat proxyd reports
 # unhealthy, is not proof of the seat's own voice.
 def test_unreported_model_on_an_unhealthy_seat_is_not_own_voice(
     full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
@@ -929,7 +928,7 @@ def test_unreported_model_on_a_healthy_seat_is_still_an_answer() -> None:
     assert v == "unreported"
 
 
-# F11(B) — a later, worse re-poll result never replaces a better earlier one.
+# A later, worse re-poll result never replaces a better earlier one.
 def test_repoll_keeps_the_better_earlier_result(
     full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -954,8 +953,8 @@ def test_prefer_ranks_outcomes() -> None:
     assert bs._prefer(diverted, answered) is answered
 
 
-# ───────── review pass 3 (2026-09-20): WHO ANSWERED is proxyd's word, not a guess ─────────
-# On 09-20 council-heretic returned 503 and proxyd answered from council-local-think:
+# ───────── WHO ANSWERED is proxyd's word, not a guess ─────────
+# When council-heretic returns 503, proxyd can answer from council-local-think:
 # HTTP 200, and the SAME model name ("Qwen3.8-27B-4bit") in the body. The client could
 # only say "ambiguous" — and counted it. A newer proxyd (a) says on the wire which seat
 # answered (x-sanctum-seated / x-sanctum-route-chain) and (b) honours an opt-in
@@ -1055,9 +1054,8 @@ def test_attested_heretic_answer_is_counted_and_recorded_as_proven(
 def test_attested_diversion_is_not_counted_even_when_the_body_looks_like_the_seat(
     flags: list[str], full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The 09-20 incident, replayed against the new proxyd: heretic failed, council-local-think
-    # answered, same model name, seat HEALTHY in /health -> the old client said "ambiguous"
-    # and counted it as Cilghal's vote.
+    # The heretic failed and council-local-think answered, with the same model name and a seat
+    # that is HEALTHY in /health: that must not count as Cilghal's vote.
     hdrs = _seated("council-local-think", "council-heretic", "council-heretic")
     step = (answer("plain qwen", served=_SHARED, headers=hdrs) if flags
             else sse(["plain ", "qwen"], served=_SHARED, headers=hdrs))
@@ -1240,7 +1238,7 @@ def test_strict_503_is_an_absent_seat_named_as_such_and_not_retried(
 def test_strict_503_on_the_streamed_heretic_falls_to_a_flagged_stand_in_once(
     full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 09-20 under the new regime: the heretic 503s -> nothing answers in its name. The
+    # The heretic 503s -> nothing answers in its name. The
     # client's own council-mlx stand-in is asked once, flagged, and never counted.
     proxy = FakeProxyd({"council-heretic": [_strict_503("council-heretic")],
                         "council-mlx": [answer("qwen stand-in", served=_SHARED,
@@ -1287,7 +1285,7 @@ def test_seated_none_503_is_only_a_strict_failure_when_strictness_was_asked_for(
 def test_413_is_never_retried(
     hdrs: dict[str, str] | None, full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A too-large prompt is too large every time (Qui-Gon 413 storm, 2026-08-18).
+    # A too-large prompt is too large every time.
     proxy = FakeProxyd({"council-finance": [http(413, "context too large", headers=hdrs)],
                         "council-mlx": [http(413, "context too large")]})
     res = run_cli(["-s", "Mundi", "topic"], proxy, monkeypatch, full_instance_yaml)

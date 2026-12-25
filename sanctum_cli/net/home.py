@@ -1,4 +1,4 @@
-"""Sanctum Home Network — product-facing health for dogfooding.
+"""Sanctum Home Network: the health of the home network in one view.
 
 Apple-style surface: one glance (GREEN / ATTENTION / DEGRADED) and one safe
 action path (``improve``). Pure assembly lives here; impure probes live in the
@@ -119,7 +119,7 @@ def _internet_row(path: InternetPath | None) -> Probe:
             "Internet",
             Health.DOWN,
             path.detail or "General HTTPS broken",
-            action="Check modem/Firewalla WAN; avoid WAN surgery mid-call",
+            action="Check the modem and the WAN port of the Firewalla",
         )
     return Probe("Internet", Health.UNKNOWN, path.detail or "incomplete probe")
 
@@ -183,7 +183,7 @@ def _armor_row(armor: ArmorState | None) -> Probe:
             "Armor",
             Health.DOWN,
             armor.detail or "Bell /1 poison route present",
-            action="Armor heal / check singlenat-watchdog",
+            action="Check the single-NAT watchdog on the Mac that runs Sanctum",
         )
     if st.startswith("DEGRADED") or st == "DARK":
         return Probe("Armor", Health.DOWN, armor.detail or st)
@@ -198,14 +198,14 @@ def _hub_row(hub: HubReach | None) -> Probe:
             "Hub (optional)",
             Health.ATTENTION,
             hub.detail or f"Reachable at {hub.host} — speed upgrade preflight possible",
-            action="Speed upgrade is optional; only after Zoom/quiet window",
+            action="A faster WAN mode is optional. Do it when nobody needs the internet",
         )
     if hub.reachable is False:
         return Probe(
             "Hub (optional)",
             Health.OK,  # not required for a healthy home
             hub.detail
-            or "Not on this LAN (normal under PPPoE bridge) — ADMZ needs dual-home later",
+            or "Not on this LAN. This is normal when the hub is in PPPoE bridge mode",
         )
     return Probe("Hub (optional)", Health.UNKNOWN, hub.detail or "unknown")
 

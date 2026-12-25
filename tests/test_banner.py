@@ -3,7 +3,7 @@
 Tests cover the PURE parts (the diamond art geometry, the vertical reveal
 frame sequence, the gradient stop math, the animate-or-not policy) AND the
 rendered contract with Rich: the pure geometry can be perfect while the
-renderer skews it (the 2026-06-11 leaning-diamond bug — justify="center"
+renderer skews it (the leaning diamond: justify="center"
 re-centered each line on top of Align.center). The Live animation itself is
 exercised only through the policy gate (a non-TTY / NO_COLOR /
 SANCTUM_NO_ANIM env must never animate).

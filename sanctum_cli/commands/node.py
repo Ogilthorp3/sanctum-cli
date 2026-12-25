@@ -8,12 +8,11 @@ Hive plane (multi-site nervous system)
 * ``ensure-hub`` / ``declare-peer`` — primary + multi-hub join
 * ``export-council`` — overlay council-router hosts from live resolve
 
-Satellite onboarding (closet Mac)
+Satellite onboarding (second Mac)
 ---------------------------------
 * ``scan`` / ``bootstrap-script`` / ``adopt`` — L1-L6 honest-verify adopt
 
-Body plane (per-site LAN design map) lives in firewalla-toolkit identity-rebind.
-Docs: sanctum-docs architecture/hive-topology.
+The address plan of each site is not part of this module.
 
 Every subprocess / socket touchpoint is a module-level seam
 (:func:`_run_local`, :func:`_probe_tcp`, :func:`_run_ssh`,
@@ -644,7 +643,7 @@ echo "Back at the console, finish with:  sanctum node adopt <ip-above>"
 """
 
 
-# ─── pkg installer (the mom-friendly, double-clickable hand-off) ──────
+# ─── pkg installer (the double-clickable hand-off) ──────
 #
 # `--format pkg` (the default) is the Apple-like hand-off: a double-clickable
 # macOS installer whose postinstall runs the SAME field-validated bootstrap as
@@ -877,14 +876,14 @@ def build_pkg(
 
 
 class _HandoffFormat(enum.StrEnum):
-    """Hand-off artifact format: the mom-friendly pkg (default) or the dev script."""
+    """Hand-off artifact format: the double-click pkg (default) or the dev script."""
 
     PKG = "pkg"
     SCRIPT = "script"
 
 
 def _default_pkg_path() -> Path:
-    """Default installer location — the console operator's Desktop (mom-friendly)."""
+    """Default installer location: the console operator's Desktop, easy to find."""
     desktop = Path.home() / "Desktop"
     base = desktop if desktop.is_dir() else Path.cwd()
     return base / "Sanctum-Node-Setup.pkg"
@@ -920,7 +919,7 @@ def _emit_script(pubkey: str, *, sudo_nopasswd: bool, out: Path | None, code: st
 
 
 def _emit_pkg(pubkey: str, *, sudo_nopasswd: bool, out: Path | None, code: str) -> None:
-    """Build the double-click installer and print mom-friendly delivery guidance."""
+    """Build the double-click installer and print simple steps for the delivery."""
     postinstall = render_postinstall(pubkey, sudo_nopasswd=sudo_nopasswd, code=code)
     out_pkg = out if out is not None else _default_pkg_path()
     out_pkg.parent.mkdir(parents=True, exist_ok=True)
@@ -957,7 +956,7 @@ def node_bootstrap_script(
         _HandoffFormat,
         typer.Option(
             "--format",
-            help="pkg = double-click installer (mom-friendly, default); "
+            help="pkg = double-click installer (default, the easy way); "
             "script = developer curl/USB fallback.",
         ),
     ] = _HandoffFormat.PKG,
@@ -1141,7 +1140,7 @@ def _probe_headless(host: str, user: str) -> LayerResult:
     ``pmset -g custom`` needs no root; restart-on-power-failure does, so it is
     verified only when ``sudo -n`` works (the ``--sudo-nopasswd`` path) and
     reported unverified otherwise — never guessed. Divergent pmset values WARN
-    rather than FAIL: the node is adoptable, just not closet-hardened yet, and
+    rather than FAIL: the node is adoptable, just not hardened yet, and
     the scorecard says so with the fix.
     """
     rc, out = _run_ssh(host, user, "pmset -g custom")
@@ -1178,9 +1177,9 @@ def _probe_headless(host: str, user: str) -> LayerResult:
 
 # ─── hive roster (name-only cross-site) ───────────────────────────────────────
 #
-# Design contract (see sanctum-docs architecture/hive-topology):
-#   * Local body: isomorphic design map (.1 FW · .2 Orbi · .3 HA · .10 Mini)
-#     via firewalla-toolkit identity-pins — never merged L3 across sites.
+# Design contract:
+#   * Local network: every site may use the same address plan, so a LAN address
+#     never names a machine of another site. The networks are never merged.
 #   * Hive plane: address peers by node name (MagicDNS / Tailscale), never bare
 #     10.0.0.x across sites.
 #   * nodes.* is the roster SoT; adopt writes satellites; hubs are declared.
@@ -1724,10 +1723,10 @@ def node_vault_host() -> None:
 
 @node_app.command(
     "declare-peer",
-    help="Declare a peer hub on the hive roster (multi-hub join, Phase 3).",
+    help="Declare a peer hub on the hive roster (a second hub).",
 )
 def node_declare_peer(
-    name: Annotated[str, typer.Argument(help="Hive node name (e.g. montreal)")],
+    name: Annotated[str, typer.Argument(help="Hive node name (e.g. office)")],
     tailscale_name: Annotated[
         str | None,
         typer.Option("--tailscale-name", help="MagicDNS stem (default: same as name)"),
@@ -1746,7 +1745,7 @@ def node_declare_peer(
     if not is_valid_hive_name(name):
         exc = LocalError(
             f"invalid hive name {name!r}",
-            fix="use short place name (montreal) — see `sanctum node names`",
+            fix="use short place name (office) — see `sanctum node names`",
         )
         _report(exc)
         raise typer.Exit(code=int(exc.exit_code))
@@ -1793,7 +1792,6 @@ def node_declare_peer(
         data["topology"] = {
             "design": "isomorphic-enclave",
             "hive": "name-only",
-            "identity_pins": "openclaw-skills/firewalla-toolkit/config/identity-pins.json",
         }
     if target.exists():
         bak = target.parent / (target.name + ".bak")
@@ -1802,7 +1800,7 @@ def node_declare_peer(
     target.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
     problems = validate_roster(nodes)
     console.print(f"[green]declared peer hub[/] {escape(name)} (tailscale={escape(ts)} site={escape(site_id)})")
-    console.print("  next: identity-rebind on that site's Firewalla · set ~/.sanctum/.node_id · join tailnet")
+    console.print("  next: on that Mac, join the tailnet and write its name into ~/.sanctum/.node_id")
     if problems:
         for p in problems:
             console.print(f"  [yellow]note:[/] {escape(p)}")
@@ -1859,7 +1857,6 @@ def node_ensure_hub(
         {
             "design": "isomorphic-enclave",
             "hive": "name-only",
-            "identity_pins": "openclaw-skills/firewalla-toolkit/config/identity-pins.json",
         },
     )
     if target.exists():
@@ -1876,25 +1873,13 @@ def node_ensure_hub(
 )
 def node_export_council(
     council_file: Annotated[
-        Path | None,
-        typer.Option(
-            "--from",
-            help="Path to council-router config/nodes.json",
-        ),
-    ] = None,
+        Path, typer.Option("--from", help="Path to the nodes.json of your council router.")
+    ],
 ) -> None:
     """Replace drift-prone 100.x hosts with live Tailscale IPs from hive names."""
-    default = (
-        Path.home()
-        / "Projects"
-        / "openclaw-skills"
-        / "council-router"
-        / "config"
-        / "nodes.json"
-    )
-    src = council_file or default
+    src = council_file
     if not src.exists():
-        exc = LocalError(f"council nodes file not found: {src}", fix="pass --from PATH")
+        exc = LocalError(f"council nodes file not found: {src}", fix="check the path after --from")
         _report(exc)
         raise typer.Exit(code=int(exc.exit_code))
     council = json.loads(src.read_text(encoding="utf-8"))
@@ -1936,16 +1921,7 @@ def node_validate() -> None:
 def node_ha_check() -> None:
     script = Path.home() / ".sanctum" / "tailnet" / "tools" / "ha-check.sh"
     if not script.is_file():
-        script = (
-            Path.home()
-            / "Projects"
-            / "openclaw-skills"
-            / "tailnet-toolkit"
-            / "tools"
-            / "ha-check.sh"
-        )
-    if not script.is_file():
-        exc = LocalError("ha-check.sh not found", fix="sync openclaw-skills/tailnet-toolkit")
+        exc = LocalError("ha-check.sh not found", fix="put your check script at ~/.sanctum/tailnet/tools/ha-check.sh")
         _report(exc)
         raise typer.Exit(code=int(exc.exit_code))
     code, out = _run_local([str(script)], timeout=60)
@@ -1964,16 +1940,10 @@ def node_apply_names_local(
 ) -> None:
     script = Path.home() / ".sanctum" / "tailnet" / "tools" / "apply-hive-names-local.sh"
     if not script.is_file():
-        script = (
-            Path.home()
-            / "Projects"
-            / "openclaw-skills"
-            / "tailnet-toolkit"
-            / "tools"
-            / "apply-hive-names-local.sh"
+        exc = LocalError(
+            "apply-hive-names-local.sh not found",
+            fix="put your script at ~/.sanctum/tailnet/tools/apply-hive-names-local.sh",
         )
-    if not script.is_file():
-        exc = LocalError("apply-hive-names-local.sh not found", fix="sync tailnet-toolkit")
         _report(exc)
         raise typer.Exit(code=int(exc.exit_code))
     act = (action or "plan").strip().lower()
@@ -1988,7 +1958,7 @@ def node_apply_names_local(
 
 @node_app.command(
     "apply-names",
-    help="Converge Tailscale MagicDNS names via tailnet-toolkit (plan|apply|status).",
+    help="Give your Macs their hive names in Tailscale (plan|apply|status).",
 )
 def node_apply_names(
     action: Annotated[
@@ -2003,18 +1973,9 @@ def node_apply_names(
     """Thin wrapper around ``~/.sanctum/tailnet/tools/apply-hive-names.sh``."""
     script = Path.home() / ".sanctum" / "tailnet" / "tools" / "apply-hive-names.sh"
     if not script.is_file():
-        script = (
-            Path.home()
-            / "Projects"
-            / "openclaw-skills"
-            / "tailnet-toolkit"
-            / "tools"
-            / "apply-hive-names.sh"
-        )
-    if not script.is_file():
         exc = LocalError(
-            "tailnet-toolkit apply-hive-names.sh not found",
-            fix="ensure ~/.sanctum/tailnet → openclaw-skills/tailnet-toolkit",
+            "apply-hive-names.sh not found",
+            fix="put your script at ~/.sanctum/tailnet/tools/apply-hive-names.sh",
         )
         _report(exc)
         raise typer.Exit(code=int(exc.exit_code))
@@ -2047,13 +2008,13 @@ def node_names() -> None:
     table.add_column("Kind")
     table.add_column("Pattern")
     table.add_column("Examples")
-    table.add_row("Site brain", "{place}", "home, studio, montreal")
+    table.add_row("Site brain", "{place}", "home, studio, office")
     table.add_row("Mobile", "{device}", "mbp  (not alice-mbp)")
     table.add_row("Site infra", "{place}-{role}", "home-fw, home-ha, studio-fw")
     table.add_row("Agent", "{jedi}", "yoda, ahsoka  (never a TS host)")
     console.print(table)
     console.print("\n[bold]Same three places:[/] roster key · ~/.sanctum/.node_id · MagicDNS stem")
-    console.print("[bold]Forbidden:[/] owner prefixes, MM64/MBP128 codes, dual names without aliases:")
+    console.print("[bold]Not allowed:[/] the name of a person, a memory size, or a second name without aliases:")
     example = (
         "  mbp:\n"
         "    tailscale_name: mbp\n"
@@ -2161,7 +2122,7 @@ def node_adopt(
     * L2 ssh auth — the automation key logs in as the expected user
     * L3 identity — hostname / macOS version / arch read back (display only)
     * L4 key hygiene — 700/600 perms + OUR key in authorized_keys
-    * L5 headless — pmset posture (WARN-only: adoptable but not closet-ready)
+    * L5 headless — pmset posture (WARN-only: adoptable, but not ready to run without a screen)
     * L6 register — ``nodes.<name>`` written to instance.yaml and READ BACK
 
     L1-L4 are required: any FAIL skips registration and exits non-zero with the
@@ -2216,7 +2177,7 @@ def node_adopt(
     # L6: register only over a proven L1-L4, and trust only the read-back.
     if required_ok:
         # The name is the operator's --name or the machine's recorded .node_id, never
-        # its self-reported hostname (S1: a remote host's own claim is not identity).
+        # its self-reported hostname (a remote host's own claim is not identity).
         node_name = name or remote_node_id
         failure = "instance.yaml write did not read back"
         written = False
@@ -2261,4 +2222,6 @@ def node_adopt(
             f"{escape(host)} is registered; see the WARN rows above."
         )
     else:
-        console.print(f"[green]ADOPTED[/] — {escape(host)} is registered and closet-ready.")
+        console.print(
+            f"[green]ADOPTED[/] — {escape(host)} is registered and ready to run without a screen."
+        )

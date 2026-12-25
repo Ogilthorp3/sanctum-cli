@@ -1,16 +1,16 @@
-"""sanctum onboard — trifecta cred-capture SEAM (Task 3).
+"""sanctum onboard — trifecta cred-capture SEAM.
 
 When a captured device admin secret is written (the network-gear pairing gate,
-:func:`store_device_secret`), the Keychain is the GUARANTEED tier (CLAUDE.md
-secrets-trifecta). On a full haus — where the 1Password CLI service-account
+:func:`store_device_secret`), the Keychain is the GUARANTEED tier.
+On a full haus — where the 1Password CLI service-account
 token and SOPS are present — the secret is ALSO best-effort mirrored into the
 trifecta: a 1P item is written/updated AND a ``providers.yaml`` ``sync_mirrors``
-mapping is emitted so the daily drift-sync (`tools/secret-rotator/sync.py`)
+mapping is emitted so the daily drift-sync
 manages real cross-tier propagation thereafter.
 
-The military-grade contract here is fail-soft:
+The contract here is fail-soft:
 
-* On a stock friend-install (no ``op`` token / no ``sops``) the mirror is a clean
+* On a stock install (no ``op`` token / no ``sops``) the mirror is a clean
   NO-OP — keychain-only, no error, no block. Onboarding must NEVER hard-fail on
   the haus tooling being absent.
 * Even when the haus IS present, the mirror is BEST-EFFORT: a failing ``op``

@@ -83,11 +83,11 @@ def test_parse_mbp_preflight_ready_and_guards() -> None:
     assert asleep.ok is False and asleep.reason == "mbp_not_awake"
 
     # Competing GPU training or interactive ds4-agent blocks auto-dock, while idle editor on repo path does not
-    busy = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\npython3 /Users/operator/Projects/council-autoresearch/rl/raft.py\n")
+    busy = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\npython3 /Users/operator/Projects/my-training/rl/raft.py\n")
     assert busy.ok is False and busy.reason.startswith("mbp_gpu_busy:")
     busy_ds4 = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\n/Users/operator/Projects/ds4/ds4-agent -m gguf/model.gguf\n")
     assert busy_ds4.ok is False and busy_ds4.reason.startswith("mbp_gpu_busy:ds4-agent")
-    editor = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\nvim /Users/operator/Projects/council-autoresearch/README.md\n")
+    editor = parse_mbp_preflight(SAMPLE_IDLE_MBP + "\nvim /Users/operator/Projects/my-training/README.md\n")
     assert editor.ok is True
 
     # Our own omlx_tb5_runner, sanctum-mlx --layer-range, and TB5 ds4-server --port 31337 workers are classified as orphans
@@ -226,7 +226,8 @@ def test_autodock_manual_down_latch_survives_mbp_sleep_and_rearms_only_on_undock
     assert ctrl.step(now_mono=10.0, now_epoch=1000.0).action == "paused"
     assert len(starts) == 0
 
-    # MBP sleeps while cable stays plugged (carrier_up=True, peer_ping=False) -> latch MUST STAY SET
+    # The other Mac sleeps while the cable stays plugged (carrier_up=True, peer_ping=False)
+    # -> latch MUST STAY SET
     bridge[1] = False
     assert ctrl.step(now_mono=15.0, now_epoch=1005.0).action == "paused"
     assert load_autodock_state()["paused_until_undock"] is True
@@ -237,7 +238,7 @@ def test_autodock_manual_down_latch_survives_mbp_sleep_and_rearms_only_on_undock
     assert len(starts) == 0
 
     # One missed carrier read with the cable still in (a slow `ifconfig`) -> latch MUST STAY SET.
-    # On 2026-12-07 and 2026-12-08 one such miss re-armed the dock minutes after `tb5 down`.
+    # One such miss must not re-arm the dock minutes after `tb5 down`.
     bridge[0] = False
     bridge[1] = False
     dec_blip = ctrl.step(now_mono=22.0, now_epoch=1012.0)
@@ -357,9 +358,8 @@ def test_autodock_one_missed_carrier_read_does_not_stop_a_live_cluster(
 ) -> None:
     """A carrier miss that does not last is reported and nothing else.
 
-    The carrier probe is an ``ifconfig`` call with a 3 s limit. Four times between
-    2026-12-06 and 2026-12-08 the daemon logged an unplugged cable and saw the link up
-    again 6 to 34 s later: twice it stopped a healthy cluster on that single read.
+    The carrier probe is an ``ifconfig`` call with a 3 s limit. One slow or failed call
+    is no unplugged cable: a healthy cluster must not stop on that single read.
     """
     monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
 
@@ -486,8 +486,8 @@ def test_autodock_miss_reason_says_what_kind_of_miss_it_was(
 ) -> None:
     """With the default probe, a miss's reason carries its kind.
 
-    The four events of 2026-12-06 to 2026-12-08 left no way to tell a probe that timed
-    out from a link that dropped. The first line of a miss now says which it was.
+    Without it nobody can tell a probe that timed out from a link that dropped.
+    The first line of a miss says which it was.
     """
     monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
 
@@ -665,7 +665,7 @@ def test_boot_id_prevents_pid_reuse_and_honors_boot_ready_contract(
 def test_autodock_self_heals_stranded_tb5_orphan_blocking_preflight_ram(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Reproduces the Dec 8-16 orphan deadlock: stranded sanctum-mlx pins 70 GiB compressed RAM."""
+    """An orphan deadlock: a stranded sanctum-mlx pins 70 GiB compressed RAM."""
     monkeypatch.setenv("SANCTUM_HOME", str(tmp_path))
 
     # Stranded orphan causes compressed RAM = 70.3 GiB (>16 GiB) while local cluster is inactive

@@ -1,11 +1,11 @@
-"""pynetgear/SOAP-boundary encoding contract + registry listing (Task 3).
+"""pynetgear/SOAP-boundary encoding contract + registry listing.
 
 Two concerns live here, both about the *boundary* between the Orbi provider and
 the real ``pynetgear`` SOAP transport — the seam where a caller-supplied value
 crosses into the SOAP request body that hits the wire.
 
-1. **Hostile-input boundary.** CLAUDE.md "Own the escaping at the boundary; test
-   the hostile input, not the happy path": a value carrying a literal ``%``, a
+1. **Hostile-input boundary.** Own the escaping at the boundary; test
+   the hostile input, not the happy path: a value carrying a literal ``%``, a
    space, AND a non-ASCII char must reach the SOAP request *correctly* — and for
    the pynetgear transport that means **verbatim**. ``pynetgear`` builds its SOAP
    body by raw string interpolation of each param into XML
@@ -48,8 +48,8 @@ pynetgear = pytest.importorskip("pynetgear")
 import pynetgear.const as c  # noqa: E402 - after importorskip on purpose
 
 # A deliberately hostile param value: a literal '%' (data, not a percent-escape we
-# want preserved), a space, AND a non-ASCII char (CLAUDE.md: never test the
-# boundary with "Deals/Example"). If the provider pre-encoded, the '%' would
+# want preserved), a space, AND a non-ASCII char (never test the
+# boundary with a harmless value). If the provider pre-encoded, the '%' would
 # round-trip wrong as '%25' and silently write the wrong value.
 HOSTILE_VALUE = "on %20 café 50%"
 

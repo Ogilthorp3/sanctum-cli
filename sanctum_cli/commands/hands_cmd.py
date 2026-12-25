@@ -243,7 +243,11 @@ def act_cmd(
         bool, typer.Option("--system-machine", help="Declare non-human system/machine payload (required with --skip-turing).")
     ] = False,
     skip_turing: Annotated[
-        bool, typer.Option("--skip-turing", help="Bypass VOICE.md Turing Gate (only valid with --system-machine per Lean 4).")
+        bool,
+        typer.Option(
+            "--skip-turing",
+            help="Skip the check of the writing style (only valid with --system-machine).",
+        ),
     ] = False,
     socket_path: Annotated[
         Path | None, typer.Option("--socket", help="Override Unix domain socket path.")
@@ -384,7 +388,8 @@ def whatsapp_on_cmd(
 
 @hands_app.command(
     "kill",
-    help="2am kill switch: bootout LaunchAgent, SIGKILL, reset Accessibility TCC, remove socket.",
+    help="Stop Sanctum Hands at once: unload its LaunchAgent, end the process, reset Accessibility, "
+    "remove the socket.",
 )
 def kill_cmd(
     dry_run: Annotated[

@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 runner = CliRunner()
 
-# The reference incident's two MACs (randomized live address vs hardware MAC).
+# Two MACs of one Mac: the randomized live address and the hardware MAC.
 RANDOMIZED_MAC = "02:00:00:00:00:02"
 HARDWARE_MAC = "00:00:5e:00:53:01"
 
@@ -31,7 +31,7 @@ def _randomized_probe() -> link.WifiProbe:
         iface="en0",
         current_mac=RANDOMIZED_MAC,
         hardware_mac=HARDWARE_MAC,
-        ssid="ClosetNet",
+        ssid="HomeNet",
     )
 
 
@@ -40,16 +40,15 @@ def _stable_probe() -> link.WifiProbe:
         iface="en0",
         current_mac=HARDWARE_MAC,
         hardware_mac=HARDWARE_MAC,
-        ssid="ClosetNet",
+        ssid="HomeNet",
     )
 
 # A LOAD-bound sentinel window (latency tracks load, zero loss).
 LOAD_LOG = """\
-2026-06-29T21:07:03 ssid=x rtt=2.479/34.863/106.761/36.142 loss=0.0% load=[3.19 3.28 3.17] DEGRADED
-2026-06-29T21:10:09 ssid=x rtt=2.531/5.408/13.028/2.637 loss=0.0% load=[2.84 3.19 3.15] ok
-2026-06-29T21:13:14 ssid=x rtt=3.425/35.831/164.101/53.661 loss=0.0% load=[3.58 3.86 3.51] DEGRADED
-2026-06-29T21:16:19 ssid=x rtt=3.217/42.700/122.192/45.775 loss=0.0% load=[4.49 4.10 3.66] DEGRADED
-2026-06-29T21:25:35 ssid=x rtt=4.748/107.547/520.332/138.349 loss=0.0% load=[6.48 4.39 3.89] DEGRADED
+2026-01-01T00:00:00 ssid=x rtt=2.000/40.000/110.000/35.000 loss=0.0% load=[4.00 3.50 3.00] DEGRADED
+2026-01-01T00:03:00 ssid=x rtt=2.000/5.000/12.000/2.000 loss=0.0% load=[2.00 3.00 3.00] ok
+2026-01-01T00:06:00 ssid=x rtt=2.000/60.000/180.000/50.000 loss=0.0% load=[5.00 3.80 3.20] DEGRADED
+2026-01-01T00:09:00 ssid=x rtt=2.000/100.000/500.000/125.000 loss=0.0% load=[7.00 4.50 3.50] DEGRADED
 """
 
 
@@ -64,7 +63,7 @@ def _quarantined_probe() -> link.IdentityProbe:
     """
     return link.IdentityProbe(
         iface="en1",
-        ssid="Sanctum-6G",
+        ssid="HomeNet-6G",
         current_mac="02:00:00:00:00:02",
         hardware_mac="00:00:5e:00:53:01",
         security="WPA2_PSK",
@@ -185,10 +184,10 @@ def test_install_reports_when_launchctl_fails_but_still_exits_zero(
     assert "not confirmed" in result.stdout.lower() or "manually" in result.stdout.lower()
 
 
-# ─── optimize (P2 — Optimize client) ─────────────────────────────────
+# ─── optimize ─────────────────────────────────
 #
-# NOTE (Task 6): ``optimize`` now leads with the identity verdict + node class and
-# gates --apply on the node being a fixed-infra SERVER. The four P2 audit tests below
+# ``optimize`` leads with the identity verdict + node class and
+# gates --apply on the node being a fixed-infra SERVER. The four audit tests below
 # still assert the LEGACY MAC-stability audit output (RANDOMIZED / STABLE / the written
 # profile) — that headline is preserved beneath the new identity block — but they now
 # also patch the new module seams (``probe_identity`` / ``_node_signals``) so they stay
@@ -199,7 +198,7 @@ def _rotating_id_probe() -> link.IdentityProbe:
     """A SERVER-shaped, at-risk (ROTATING) identity probe for the enroll path."""
     return link.IdentityProbe(
         iface="en0",
-        ssid="ClosetNet",
+        ssid="HomeNet",
         current_mac=RANDOMIZED_MAC,
         hardware_mac=HARDWARE_MAC,
         security="WPA3_SAE",
@@ -238,7 +237,7 @@ def test_optimize_audit_reports_stable_for_hardware_mac(
     # A stable identity probe so neither the identity block nor the audit says RANDOMIZED.
     stable_id = link.IdentityProbe(
         iface="en0",
-        ssid="ClosetNet",
+        ssid="HomeNet",
         current_mac=HARDWARE_MAC,
         hardware_mac=HARDWARE_MAC,
         security="WPA3_SAE",
@@ -276,7 +275,7 @@ def test_optimize_apply_writes_valid_mobileconfig(
     parsed = plistlib.loads(out.read_bytes())
     assert parsed["PayloadType"] == "Configuration"
     payload = parsed["PayloadContent"][0]
-    assert payload["SSID_STR"] == "ClosetNet"
+    assert payload["SSID_STR"] == "HomeNet"
     assert payload["MACAddressRandomization"] is False
 
     # Apple-like guidance (open + approve), and the honest no-toggle note.
@@ -304,7 +303,7 @@ def test_status_shows_identity_verdict(tmp_path: Path) -> None:
     log.write_text("2026-07-01T10:00:00 ssid=X rtt=2/3/4/1 loss=0.0% load=[1] ok\n")
     quarantined = linkmod.IdentityProbe(
         iface="en1",
-        ssid="Sanctum-6G",
+        ssid="HomeNet-6G",
         current_mac="02:00:00:00:00:02",
         hardware_mac="00:00:5e:00:53:01",
         security="WPA2_PSK",
@@ -319,13 +318,13 @@ def test_status_shows_identity_verdict(tmp_path: Path) -> None:
     assert "HEALTHY" in r.stdout  # existing link-health verdict still shown
 
 
-# ─── optimize (Task 6 — node-classify + --verify + server-gated --apply) ──
+# ─── optimize: node-classify + --verify + server-gated --apply ──
 
 
 def _mk_probe(**kw: object) -> link.IdentityProbe:
     base: dict[str, object] = dict(
         iface="en1",
-        ssid="Sanctum-6G",
+        ssid="HomeNet-6G",
         current_mac="02:00:00:00:00:02",
         hardware_mac="00:00:5e:00:53:01",
         security="WPA2_PSK",
@@ -344,7 +343,7 @@ def test_optimize_apply_enrolls_server(tmp_path: Path) -> None:
         linkmod,
         "probe_wifi",
         return_value=linkmod.WifiProbe(
-            "en1", "02:00:00:00:00:02", "00:00:5e:00:53:01", "Sanctum-6G"
+            "en1", "02:00:00:00:00:02", "00:00:5e:00:53:01", "HomeNet-6G"
         ),
     ), patch(
         "sanctum_cli.commands.link._node_signals",

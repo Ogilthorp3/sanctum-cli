@@ -2,16 +2,16 @@
 
 The ``apply_armor`` stage of the :func:`sanctum_cli.devices.intents.single_nat_dmz`
 cutover installs the ``sanctum-singlenat-armor`` kit onto the Firewalla (via the
-Mini jump host) and arms the watchdog/sentinel launch agents on the Mini, exactly
+jump host) and arms the watchdog/sentinel launch agents on the jump host, exactly
 as the kit's ``README.md`` deploy section prescribes. The orchestrator drives it
 through the :class:`~sanctum_cli.devices.intents.ArmorInstaller` Protocol so the
 install is mockable; this module is the *real* implementation behind that seam.
 
 These tests author their expectations from the **consumer's contract** (the
 kit's README deploy steps + the orchestrator's ``ArmorInstaller`` Protocol +
-``OpResult`` shape) — never from the production module's own assumptions
-(Contracts at the Boundary). The genuinely-dangerous edge (a real ``scp``/``ssh``
-to a live Firewalla + ``launchctl bootstrap`` on the Mini) is the ONLY thing
+``OpResult`` shape) — never from the production module's own assumptions.
+The genuinely-dangerous edge (a real ``scp``/``ssh``
+to a live Firewalla + ``launchctl bootstrap`` on the jump host) is the ONLY thing
 mocked, via an injected command runner that records every argv and returns a
 scripted exit code; a happy-path install must drive the real ordered step
 sequence through it, and a hostile (non-zero / raising) step must fail-closed —
@@ -76,7 +76,7 @@ class RecordingRunner:
 class RecordingConfirmRunner:
     """Records the confirm-step argv; returns the kit verify.sh's stdout JSON.
 
-    The README's step 3 ("Confirm") runs ``singlenat-verify.sh`` on the Mini and
+    The README's step 3 ("Confirm") runs ``singlenat-verify.sh`` on the jump host and
     reads its ``{"state":"HEALTHY",...}`` JSON line — so the confirm seam, unlike
     the exit-code-only deploy runner, must hand back the script's STDOUT for the
     installer to parse ``state``. This double records the confirm argv (so the
@@ -102,7 +102,7 @@ def _installer(runner: RecordingRunner, confirm: RecordingConfirmRunner | None =
     from sanctum_cli.devices.armor import SinglenatArmorInstaller
 
     return SinglenatArmorInstaller(
-        kit_dir="/Users/operator/Documents/Claude_Code/sanctum-singlenat-armor",
+        kit_dir="/Users/operator/.sanctum/sanctum-singlenat-armor",
         firewalla_host="10.0.0.1",
         mini_host="operator@10.0.0.10",
         runner=runner.__call__,
@@ -130,10 +130,10 @@ def test_install_runs_deploy_sequence_and_reports_ok() -> None:
     """A clean install fires the README deploy steps in order and reports ok=True.
 
     Authored from the kit README's deploy section, NOT the module's own list:
-      1. scp the boot-armor to the Firewalla (via the Mini jump host);
+      1. scp the boot-armor to the Firewalla (via the jump host);
       2. ssh the Firewalla to append post_main.sh + run the boot-armor once;
-      3. scp the lib + bin + plists onto the Mini;
-      4. launchctl bootstrap the watchdog + ota-sentinel launch agents on the Mini.
+      3. scp the lib + bin + plists onto the jump host;
+      4. launchctl bootstrap the watchdog + ota-sentinel launch agents on the jump host.
     """
     runner = RecordingRunner()
     res = _installer(runner).install()
@@ -149,7 +149,7 @@ def test_install_runs_deploy_sequence_and_reports_ok() -> None:
     # The Firewalla boot-armor lands + post_main.sh wiring + a one-shot run.
     assert any("scp" in c and "singlenat-armor-boot.sh" in c for c in flat)
     assert "post_main.sh" in joined
-    # The Mini gets the lib/bin/plists + the watchdog AND sentinel arms.
+    # The jump host gets the lib/bin/plists + the watchdog AND sentinel arms.
     assert "launchctl" in joined
     assert "haus.sanctum.singlenat-watchdog" in joined
     assert "haus.sanctum.singlenat-ota-sentinel" in joined
@@ -162,7 +162,7 @@ def test_deploy_makes_the_armor_script_executable() -> None:
     from the deploy author's assumption: ``scp`` lands the script 0644, and post_main.sh
     runs it via ``bash`` (no +x needed to FUNCTION), so without an explicit chmod the
     STRUCTURAL armed-check is flaky — it passed only when the boot-armor run happened to
-    set +x. On 2026-06-27 fires #1/#3 left it 0644 → "hook NOT armed" → refused DMZ.
+    set +x. With 0644 the check says "hook NOT armed" and refuses DMZ.
     """
     runner = RecordingRunner()
     _installer(runner).install()
@@ -175,12 +175,12 @@ def test_deploy_makes_the_armor_script_executable() -> None:
 
 
 def test_install_targets_the_configured_hosts() -> None:
-    """The deploy is parameterized on the Firewalla + Mini hosts (no hardcode)."""
+    """The deploy is parameterized on the Firewalla + jump hosts (no hardcode)."""
     runner = RecordingRunner()
     _installer(runner).install()
     joined = "\n".join(" ".join(argv) for argv in runner.calls)
     assert "10.0.0.1" in joined  # Firewalla
-    assert "operator@10.0.0.10" in joined  # Mini jump host
+    assert "operator@10.0.0.10" in joined  # jump host
 
 
 # ── fail-closed: a failed step reports ok=False, NEVER a green cutover ────────
@@ -189,7 +189,7 @@ def test_install_targets_the_configured_hosts() -> None:
 def test_install_fails_closed_on_nonzero_step() -> None:
     """A deploy step returning non-zero fails-closed: ok=False, never silent green.
 
-    The whole reason the seam exists (Contracts at the Boundary): a swallowed
+    The whole reason the seam exists: a swallowed
     install would report a green cutover while the armor never landed and the
     rails' rollback would never fire.
     """
@@ -226,7 +226,7 @@ def test_install_stops_at_the_first_failed_step() -> None:
     assert len(runner.calls) == 2
 
 
-# ── README confirm gate (Task c): parse JSON state==HEALTHY, never blind ok ───
+# ── README confirm gate: parse JSON state==HEALTHY, never blind ok ───
 
 
 def test_install_runs_the_readme_confirm_step_and_parses_state() -> None:
@@ -234,7 +234,7 @@ def test_install_runs_the_readme_confirm_step_and_parses_state() -> None:
 
     README step 3: ``ssh operator@10.0.0.10 '~/.sanctum/bin/singlenat-verify.sh'`` →
     ``{"state":"HEALTHY",...}``. The installer must actually fire that confirm
-    (an ``ssh`` to the Mini running ``singlenat-verify.sh``) and parse its JSON —
+    (an ``ssh`` to the jump host running ``singlenat-verify.sh``) and parse its JSON —
     a HEALTHY verdict is the ONLY thing that lets ``install`` report ok=True. This
     is the gate that proves the armor LANDED, not merely that the deploy commands
     exited zero (a scp can exit 0 while the watchdog never comes up HEALTHY).
@@ -242,12 +242,12 @@ def test_install_runs_the_readme_confirm_step_and_parses_state() -> None:
     confirm = RecordingConfirmRunner(stdout=HEALTHY_JSON)
     res = _installer(RecordingRunner(), confirm).install()
     assert res.ok is True
-    # The confirm actually ran: an ssh to the Mini invoking the verify script.
+    # The confirm actually ran: an ssh to the jump host invoking the verify script.
     assert confirm.calls, "install() must run the README confirm step, not skip it"
     confirm_argv = confirm.calls[-1]
     joined = " ".join(confirm_argv)
     assert "ssh" in confirm_argv
-    assert "operator@10.0.0.10" in joined  # the Mini jump host
+    assert "operator@10.0.0.10" in joined  # the jump host
     assert "singlenat-verify.sh" in joined
 
 
@@ -256,7 +256,7 @@ def test_install_reports_not_ok_when_confirm_state_not_healthy() -> None:
 
     The deploy commands all exit zero, but the armor came up DEGRADED — the
     cutover did NOT land a healthy single NAT. Reporting ok=True here would commit
-    a broken cutover the rails should have unwound (Contracts at the Boundary: the
+    a broken cutover the rails should have unwound (the
     confirm must read the consumer's real verdict, not trust that the steps ran).
     """
     confirm = RecordingConfirmRunner(stdout=DEGRADED_JSON)
@@ -304,13 +304,13 @@ def test_install_does_not_confirm_when_a_deploy_step_failed() -> None:
     assert confirm.calls == []  # the confirm never ran
 
 
-# ── stage() (FIX-2): PRE-DMZ deploy + STRUCTURAL armed check, fail-closed ─────
+# ── stage(): PRE-DMZ deploy + STRUCTURAL armed check, fail-closed ─────
 
 
 def test_stage_runs_deploy_then_structural_armed_check_ok() -> None:
     """stage() deploys the kit AND runs a structural armed check, reporting ok=True.
 
-    FIX-2: the pre-DMZ stage must land the /32 hook (the deploy steps) and then
+    The pre-DMZ stage must land the /32 hook (the deploy steps) and then
     PROVE it is armed structurally — the hook file present + executable + wired into
     post_main.sh — NOT the HEALTHY egress confirm (single-NAT is not live yet). The
     armed check is the LAST runner call, an ssh to the Firewalla testing the hook.
@@ -352,7 +352,7 @@ def test_stage_fails_closed_when_armed_check_fails() -> None:
 
     If the deploy steps all exit zero but the hook is NOT actually wired (the armed
     check returns non-zero), stage() must refuse — engaging DMZ over an un-armored
-    box is the 06-26 strand. The armed check is the 8th runner call (after 7 deploy
+    box collapses the LAN. The armed check is the 8th runner call (after 7 deploy
     steps), so failing index 7 models a deploy-OK-but-not-armed box.
     """
     runner = RecordingRunner(fail_on_index=7)  # the armed check (post-deploy) fails
@@ -390,7 +390,7 @@ def test_default_installer_uses_a_real_subprocess_runner() -> None:
     from sanctum_cli.devices.armor import SinglenatArmorInstaller
 
     inst = SinglenatArmorInstaller(
-        kit_dir="/Users/operator/Documents/Claude_Code/sanctum-singlenat-armor",
+        kit_dir="/Users/operator/.sanctum/sanctum-singlenat-armor",
         firewalla_host="10.0.0.1",
         mini_host="operator@10.0.0.10",
     )

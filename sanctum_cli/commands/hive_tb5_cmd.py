@@ -1,4 +1,4 @@
-"""``sanctum hive tb5`` — Thunderbolt 5 192 GB Apple Silicon Cluster Mode CLI.
+"""``sanctum hive tb5`` — Thunderbolt 5 Apple Silicon Cluster Mode CLI.
 
 Apple-simple commands over real 80 Gb/s Thunderbolt 5 links:
 - ``status`` — inspect live TB5 link speed, RDMA/JACCL status, pooled RAM & model fit
@@ -79,12 +79,12 @@ from sanctum_cli.hive.tb5_cluster import (
 console = Console()
 tb5_app = typer.Typer(
     name="tb5",
-    help="Thunderbolt 5 Apple Silicon Cluster Mode (pool 64 GB + 128 GB = 192 GB for giant models).",
+    help="Thunderbolt 5 Cluster Mode: 2 Macs with one cable share their memory for a large model.",
     no_args_is_help=True,
 )
 tb5_auto_app = typer.Typer(
     name="auto",
-    help="Auto-Dock daemon: automatically boot 192 GB TB5 Sovereign Oracle (:31337) when TB5 cable connects.",
+    help="Background job: start the shared model (:31337) when the Thunderbolt 5 cable connects.",
     no_args_is_help=True,
 )
 tb5_app.add_typer(tb5_auto_app, name="auto")
@@ -387,7 +387,7 @@ def _ensure_temp_omlx_settings(peer_host: str, tier: str) -> list[str]:
     return managed
 
 
-@tb5_app.command("up", help="Start the Thunderbolt 5 Sovereign Oracle (:31337) in tandem (ds4) or 2-Mac distributed mode.")
+@tb5_app.command("up", help="Start the shared model (:31337) on the other Mac (ds4) or on both Macs.")
 def tb5_up(
     model: Annotated[
         str | None,
@@ -397,11 +397,15 @@ def tb5_up(
         ClusterEngine | None,
         typer.Option(
             "--engine",
-            help="Runtime engine: ds4 (single-peer MBP tandem, zero hub RAM/parking), sanctum-mlx (2-Mac Rust GLM-5.3), omlx, or mlx-lm.",
+            help="Runtime engine: ds4 (the model runs on the other Mac only), sanctum-mlx (on both "
+            "Macs), omlx, or mlx-lm.",
         ),
     ] = None,
     peer: Annotated[str, typer.Option("--peer", help="SSH host alias of TB5 peer Mac.")] = DEFAULT_TB5_PEER_HOST,
-    mode: Annotated[ClusterMode | None, typer.Option("--mode", help="pipeline (full 192 GB) or tensor.")] = None,
+    mode: Annotated[
+        ClusterMode | None,
+        typer.Option("--mode", help="pipeline (uses the memory of both Macs) or tensor."),
+    ] = None,
     backend: Annotated[ClusterBackend | None, typer.Option("--backend", help="ring or jaccl.")] = None,
     port: Annotated[int, typer.Option("--port", help="Local OpenAI server port.")] = DEFAULT_CLUSTER_PORT,
     ctx: Annotated[
@@ -445,7 +449,10 @@ def tb5_up(
     ] = None,
     park_all: Annotated[
         bool,
-        typer.Option("--park-all", help="Batch isolation mode: also park TTS, Laya, and GitHub Actions runners."),
+        typer.Option(
+            "--park-all",
+            help="Also stop speech, the small helper model and the GitHub Actions runners of this Mac.",
+        ),
     ] = False,
     wait_ci: Annotated[
         int,
@@ -1930,7 +1937,9 @@ def _kick_autodock_launchagent(enable: bool) -> str:
     return "unloaded"
 
 
-@tb5_auto_app.command("on", help="Enable TB5 Auto-Dock (boot 320B on cable plug-in + AC power + GPU idle).")
+@tb5_auto_app.command(
+    "on", help="Start the shared model when the cable connects (other Mac on power, its GPU idle)."
+)
 def tb5_auto_on(
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
@@ -1972,7 +1981,9 @@ def tb5_auto_resume(
     console.print("[green]✓[/] TB5 Auto-Dock pause latch cleared.")
 
 
-@tb5_auto_app.command("status", help="Inspect TB5 Auto-Dock daemon state, bridge carrier, and MBP preflight.")
+@tb5_auto_app.command(
+    "status", help="Show the state of Auto-Dock, the cable, and the check of the other Mac."
+)
 def tb5_auto_status(
     peer: Annotated[str, typer.Option("--peer", help="SSH host alias of TB5 peer Mac.")] = DEFAULT_TB5_PEER_HOST,
     peer_ip: Annotated[str, typer.Option("--peer-ip", help="TB5 IP of peer Mac.")] = DEFAULT_TB5_PEER_IP,
@@ -2016,7 +2027,7 @@ def tb5_auto_status(
             f"Phase:       [bold]{ad.get('phase')}[/] ({ad.get('last_reason') or 'idle'})\n"
             f"Paused:      {ad.get('paused_until_undock', False)}\n"
             f"Bridge:      carrier={carrier_up} · tcp({peer_ip}:22)={peer_ping}\n"
-            f"MBP Check:   {pre_str}\n"
+            f"Other Mac:   {pre_str}\n"
             f"Cluster:     {'ACTIVE ' + str(cstate.get('endpoint')) if cstate.get('active') else 'idle'}",
             title="Sanctum TB5 Auto-Dock",
             border_style="cyan",
@@ -2028,7 +2039,7 @@ def tb5_auto_status(
 def tb5_auto_run(
     peer: Annotated[str, typer.Option("--peer", help="SSH host alias of TB5 peer Mac.")] = DEFAULT_TB5_PEER_HOST,
     peer_ip: Annotated[str, typer.Option("--peer-ip", help="TB5 IP of peer Mac.")] = DEFAULT_TB5_PEER_IP,
-    port: Annotated[int, typer.Option("--port", help="Loopback port for Sovereign Oracle.")] = DEFAULT_CLUSTER_PORT,
+    port: Annotated[int, typer.Option("--port", help="Local port of the shared model.")] = DEFAULT_CLUSTER_PORT,
     poll_sec: Annotated[float, typer.Option("--poll-sec", help="Poll interval seconds.")] = DEFAULT_POLL_SEC,
     debounce_ticks: Annotated[
         int, typer.Option("--debounce-ticks", help="Consecutive ready ticks before launch.")

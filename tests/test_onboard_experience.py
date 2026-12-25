@@ -1,4 +1,4 @@
-"""sanctum onboard — Apple-grade experience layer (Task 2).
+"""sanctum onboard — Apple-grade experience layer.
 
 Two halves:
 
@@ -392,7 +392,7 @@ def test_interactive_ai_chapter_rejected_key_persists_nothing_and_recap_says_ski
 
     Fail-closed: the user enters a non-empty key but the (mocked) health-probe
     rejects it; the key is revoked and no `via=direct` config is written. The recap
-    must reflect that on-disk truth as 'skipped', not 'connected'. Mirrors the P4
+    must reflect that on-disk truth as 'skipped', not 'connected'. Mirrors the
     auth-probe contract at the experience layer.
     """
     inst = tmp_path / "instance.yaml"

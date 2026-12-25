@@ -1,6 +1,6 @@
 """Unit tests for mesh discovery (tracker primary + DHT-fallback wrapper).
 
-Covers the Task 4 guarantees, driven entirely by an in-memory fake transport
+Covers these guarantees, driven entirely by an in-memory fake transport
 (the real HTTP tracker + DHT transports live in adapters):
 
 * ``announce(manifest, addr)`` then ``find(hash)`` returns the ``ArtifactRef``

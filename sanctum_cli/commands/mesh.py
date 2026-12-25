@@ -23,7 +23,7 @@ Every external dependency is an injected seam behind a module-level builder
 unit-tested with fakes and touches no live tailnet / tracker / VM. The real
 composite SLH-DSA signer (legacy Ed25519 still verifies), HTTP tracker,
 autoresearch eval-gate, and
-VM-air-gap sandbox adapters are wired into those builders here (Task 8); the
+VM-air-gap sandbox adapters are wired into those builders here; the
 pure orchestration and honest-verify proven with fakes stay unchanged behind
 them.
 """
@@ -123,11 +123,11 @@ mesh_app = typer.Typer(help="Join the open Sanctum mesh; pull and seed council c
 class MeshDirectory(Protocol):
     """The discovery/tracker surface the ``sanctum mesh`` CLI consumes.
 
-    A superset of the Task-4 :class:`~sanctum_cli.mesh.discovery.Discovery` shape
+    A superset of the :class:`~sanctum_cli.mesh.discovery.Discovery` shape
     (``announce`` / ``find`` / ``peers``) plus the two node-level operations the
     bootstrap needs: ``register`` (join advertises this node + its addr and returns
     the tracker's ack — the real outcome behind the "registered ✓") and ``catalog``
-    (status enumerates the champions currently advertised). Task 8's HTTP-tracker
+    (status enumerates the champions currently advertised). The HTTP-tracker
     adapter implements this; unit tests inject a recording fake.
     """
 
@@ -157,7 +157,7 @@ class MeshDirectory(Protocol):
         The caller signs a fresh ``community-request:<pubkey>:<ts>`` challenge; the
         tracker verifies ownership + freshness + contribution and returns a typed
         :class:`~sanctum_cli.mesh.tracker.CommunityOutcome` (the invite on ``ok``,
-        else an honest refusal). Task 8's HTTP-tracker adapter implements this.
+        else an honest refusal). The HTTP-tracker adapter implements this.
         """
         ...
 
@@ -177,7 +177,7 @@ class AdoptSeams:
     Bundled so the ``pull`` command has a single builder/monkeypatch point. The
     real adapters (a hash+signature verifier bound to the downloaded artifact, the
     autoresearch eval gate, the VM air-gap sandbox, and the local-champion promote)
-    are assembled in Task 8; unit tests inject fakes.
+    are assembled in :func:`_build_adopt_seams`; unit tests inject fakes.
     """
 
     verifier: ManifestVerifier
@@ -605,7 +605,7 @@ def _persist_mesh_config(label: str, addr: str | None) -> None:
         return
 
 
-# ─── builders — the Task-8 adapter boundary (monkeypatched in tests) ─────
+# ─── builders — the adapter boundary (monkeypatched in tests) ─────
 
 
 def _real_run(argv: list[str], timeout: int = 8) -> str:

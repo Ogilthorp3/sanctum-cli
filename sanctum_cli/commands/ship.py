@@ -2,7 +2,7 @@
 
 Scores a module manifest against the six ship-bar gates. Side effects
 (keychain, HTTP probes, subprocess) are injected as callables so the
-evaluator is unit-testable with fake adapters (Contracts at the Boundary).
+evaluator is unit-testable with fake adapters.
 
 Real adapters live in ``default_adapters()``. They deliberately err on
 the conservative side for the two gates that need future work:
@@ -16,7 +16,7 @@ the conservative side for the two gates that need future work:
   once the self-test runner exposes that signal.
 
 - ``soak_days`` / ``soak_clean``: read from the soak result file
-  (Phase 6, Task 6). If the file is absent or unparseable, returns
+  (``soak.result_path`` of the module). If the file is absent or unparseable, returns
   (None, False) — treated as a RED soak gate.
 """
 from __future__ import annotations

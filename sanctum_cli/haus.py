@@ -1,7 +1,7 @@
 """Haus-only command gate — banner + cheap presence detection.
 
 Several ``sanctum`` subcommands only mean something on a *full Sanctum haus*:
-the Mini, the council proxyd (``:4040``), the mTLS Root CA, the bridge gateway,
+the hub Mac, the council proxyd (``:4040``), the mTLS Root CA, the bridge gateway,
 the Firewalla, the screen-time ``devices.yaml``. They are not part of the public
 beta. An outside tester who runs them today gets a fail-soft mystery (timeouts,
 "no devices.yaml", empty council). This module turns that into one clean banner.

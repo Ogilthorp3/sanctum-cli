@@ -46,7 +46,7 @@ LOCAL_CLONE_DIR = Path("~/.sanctum/cli/github-tier-0").expanduser()
 
 def _gh_login() -> str | None:
     """The authenticated GitHub login via ``gh api user``, or ``None`` if gh is
-    unavailable / unauthenticated. No personal literal — discovery-first."""
+    unavailable / unauthenticated."""
     if not shutil.which(GH_BIN):
         return None
     proc = subprocess.run(
@@ -63,12 +63,12 @@ def _gh_login() -> str | None:
 
 
 def default_owner() -> str:
-    """GitHub owner for host-backup repos — no baked-in personal account.
+    """GitHub owner for host-backup repos.
 
     Resolution order (discovery-first):
       1. instance.yaml ``vcs.github_owner`` (explicit operator config);
       2. the authenticated GitHub user via ``gh api user``;
-      3. raise :class:`UserError` — there is no personal fallback to ship.
+      3. raise :class:`UserError`.
     """
     configured = config.instance_value("vcs.github_owner", None)
     if configured:

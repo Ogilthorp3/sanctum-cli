@@ -5,8 +5,8 @@ A Gold-class box in router mode blocks unconditionally; a Red/Blue (or a
 Purple in "simple" mode) enforces via ARP spoofing, so a kid's device that
 slips monitoring is silently unenforced. Capacity also differs (Red caps at
 1,000 policy rules vs 3,000 elsewhere — values read from the box firmware's
-platform/*/Platform.js on 2026-06-10), and the 2026-06-09 corpse-pile incident
-showed what living near the cap does to the policy API.
+platform/*/Platform.js). Expired rules that nobody removes can fill a box up
+to its cap.
 
 The gate asserts compatibility at onboard time instead of letting a beta
 parent discover the gap the hard way. Expectations here are derived from the

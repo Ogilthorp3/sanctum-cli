@@ -326,7 +326,7 @@ def test_daemon_last_result_surfaced_in_detail() -> None:
     assert daemon_row.status is RowStatus.OK
 
 
-# ─── MUST-FIX [HIGH]: a loaded-but-WEDGED daemon must NOT read GREEN ──
+# ─── A loaded-but-WEDGED daemon must NOT read GREEN ──
 #
 # The heal daemon is a *continuous-protection* layer: it is only doing its job if
 # it is heart-beating on its LaunchDaemon interval (HEAL_INTERVAL_S=120s). A daemon

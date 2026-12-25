@@ -1,14 +1,14 @@
 """Transport-boundary tests for ``sanctum_cli.proxyd``.
 
-Per the Contracts-at-the-Boundary doctrine, these do NOT assert that a config
+These tests do NOT assert that a config
 field equals a string. They stand up a **real TLS server** with a freshly
 minted EC P-256 CA + leaf and drive the actual client paths across it:
 
 * httpx (``council``) with ``verify=<ca>`` completes a CA-verified handshake.
 * urllib + ssl (``self-test`` probe) completes the same handshake.
 * the wrong CA is REJECTED (the verify boundary actually holds).
-* an ``https://`` URL against a PLAINTEXT listener fails fast (the cutover
-  footgun) and the error hint is debuggable.
+* an ``https://`` URL against a PLAINTEXT listener fails fast, and the error
+  hint is debuggable.
 
 The certs are EC P-256 — the same classical curve sanctum ships today — but the
 client code pins no curve or KEM, so this stays valid when the server later
@@ -200,7 +200,7 @@ def tls_proxyd(tmp_path: Path) -> Iterator[tuple[str, Path, Path]]:
 
 @pytest.fixture
 def plaintext_proxyd() -> Iterator[str]:
-    """A real PLAINTEXT server — the cutover footgun (https URL → plain port)."""
+    """A real PLAINTEXT server — an https URL can reach this plain port."""
     httpd = _QuietTLSServer(("127.0.0.1", 0), _QuietHandler)
     port = httpd.server_address[1]
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -337,10 +337,10 @@ class TestTlsBoundary:
         assert "no HTTP response" in res.detail
 
 
-# ── The cutover footgun: https URL hitting a plaintext listener ───────
+# ── An https URL that reaches a plaintext listener ───────
 
 
-class TestCutoverFootgun:
+class TestHttpsUrlOnAPlainPort:
     def test_https_to_plaintext_fails_fast_with_hint(
         self, monkeypatch: pytest.MonkeyPatch, plaintext_proxyd: str
     ) -> None:
@@ -352,8 +352,8 @@ class TestCutoverFootgun:
         monkeypatch.delenv(proxyd.INSECURE_ENV, raising=False)
         res = st.probe_proxyd()
         assert res.passed is False
-        # The hint names the cutover so the operator reaches for the port, not the cert.
-        assert ":4041" in res.detail or "PLAINTEXT" in res.detail
+        # The hint names the plaintext listener, so the reader checks the port, not the cert.
+        assert "PLAINTEXT" in res.detail
 
     def test_describe_transport_error_explains_wrong_version(
         self, monkeypatch: pytest.MonkeyPatch
@@ -361,12 +361,12 @@ class TestCutoverFootgun:
         monkeypatch.setenv(proxyd.URL_ENV, "https://127.0.0.1:4040")
         err = ssl.SSLError("[SSL: WRONG_VERSION_NUMBER] wrong version number")
         hint = proxyd.describe_transport_error(err)
-        assert "PLAINTEXT" in hint and ":4041" in hint
+        assert "PLAINTEXT" in hint and proxyd.URL_ENV in hint
 
     def test_describe_transport_error_passthrough_on_plain_url(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # No https → no cutover hint; the raw error is returned unchanged.
+        # No https → no hint; the raw error is returned unchanged.
         monkeypatch.setenv(proxyd.URL_ENV, "http://127.0.0.1:4040")
         err = OSError("connection refused")
         assert proxyd.describe_transport_error(err) == "connection refused"

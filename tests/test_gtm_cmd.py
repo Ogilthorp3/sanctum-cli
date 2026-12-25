@@ -1,4 +1,4 @@
-"""Tests for `sanctum gtm` (Saatchi x Sid Lee x Surprise & Delight GTM Atelier)."""
+"""Tests for `sanctum gtm`."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def test_lint_gtm_copy_clean_post1() -> None:
     assert verdict["x_char_count"] <= 280
 
 
-def test_lint_gtm_copy_rejects_em_dash_slop_url_and_tos() -> None:
+def test_lint_gtm_copy_rejects_em_dash_slop_url_and_internal_names() -> None:
     bad = (
         f"Thrilled to announce {EM_DASH} visit https://sanctum.run and "
         "https://github.com/sanctum-haus/sanctum-cli via proxyd :3456 #LocalAI"
@@ -40,7 +40,7 @@ def test_lint_gtm_copy_rejects_em_dash_slop_url_and_tos() -> None:
     assert "em dash" in joined
     assert "AI-slop" in joined
     assert "outbound URL" in joined
-    assert "ToS/opsec" in joined
+    assert "internal part" in joined
     assert "hashtag" in joined
 
     strict_zero_url = lint_gtm_copy(
@@ -54,7 +54,7 @@ def test_lint_gtm_copy_rejects_em_dash_slop_url_and_tos() -> None:
 
 
 def test_cli_gtm_lint_json_pass_and_fail(tmp_path: Path) -> None:
-    clean = "Three Macs in Quebec. 208 GB unified RAM. Seed #1 is open."
+    clean = "One Mac at home. 64 GB unified RAM. Seed #1 is open."
     res_ok = runner.invoke(app, ["gtm", "lint", "--text", clean, "--json"])
     assert res_ok.exit_code == 0, res_ok.output
     parsed_ok = json.loads(res_ok.stdout)

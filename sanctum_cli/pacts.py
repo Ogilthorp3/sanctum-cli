@@ -1,8 +1,8 @@
 """Constitutional Ulysses Pacts engine (Art. I s3, II s2/4/5, IV s5, V s2, VI s1-6, IX s5).
 
 Self-authored, expiring transition scaffolding for consenting adults with:
-- Strict air-gap from health/neurotype stores (Art. VI s6 entrenched): this module
-  never imports, reads, or touches health, biometric, or neurotype files.
+- No access to health data (Art. VI s6 entrenched): this module never imports,
+  reads, or touches health or biometric files.
 - Fail-closed Lean 4 kernel verification (`sanctum-law-kernel --verify-pact -`).
 - Local 0600 HMAC-signed pact ledger (`~/.sanctum/pacts/pacts.json`), bounded TTL
   (1..30 days), and instant 1-step owner override / physical kill-switch.

@@ -328,12 +328,6 @@ const HTML = {
       </div>
 
       <div class="card">
-        <h3>Background permissions</h3>
-        <p class="sub">Grants the long tail of file/media access Sanctum's services need. Run once, then re-check.</p>
-        ${cmd('bash ~/.sanctum/scripts/sanctum-grant-tcc.sh')}
-      </div>
-
-      <div class="card">
         <div class="row"><span class="dot ${local.autoOK?'ok':'unk'}" id="autodot"></span>
           <div class="grow"><h3>Automation</h3><p class="sub">Lets Sanctum drive Messages / Calendar. macOS can't report this one, so tick it once you've allowed it.</p></div></div>
         <div class="row" style="margin-top:8px"><button class="btn sec" id="autoopen">Open Settings</button>

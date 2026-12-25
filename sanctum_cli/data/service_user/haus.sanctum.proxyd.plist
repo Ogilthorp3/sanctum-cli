@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Wave-1: proxyd as UserName=sanctum. @OPERATOR_HOME@ expanded at install. -->
+<!-- proxyd as UserName=sanctum. @OPERATOR_HOME@ expanded at install. -->
 <plist version="1.0">
 <dict>
   <key>EnvironmentVariables</key>

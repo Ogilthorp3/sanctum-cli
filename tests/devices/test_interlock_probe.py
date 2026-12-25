@@ -1,9 +1,9 @@
-"""``interlock.tailscale_oob_live`` — the LAN-independent OOB probe (FIX-3).
+"""``interlock.tailscale_oob_live`` — the LAN-independent OOB probe.
 
 The prevent-interlock's "out-of-band channel proven-live" precondition is derived
-from a real root-SSH round-trip to the Tailscale-on-box node (``ts-firewalla``,
+from a real key-SSH round-trip to the Tailscale-on-box node (``ts-firewalla``,
 :data:`sanctum_cli.devices.interlock.TS_FIREWALLA_ADDR`) — the only recovery
-channel proven to survive a LAN collapse (06-26). These tests author their
+channel proven to survive a LAN collapse. These tests author their
 expectations from ssh's REAL exit-code contract (0 live; non-zero / timeout /
 spawn-fail = not-live), inject the transport so the gate is exercised OFFLINE, and
 prove the boundary owns its argv encoding (a hostile address can never inject an
@@ -34,7 +34,7 @@ class _RecordingProbe:
 
 
 def test_oob_live_true_only_on_exit_zero(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A root-SSH round-trip returning exit 0 means the channel is genuinely live."""
+    """A key-SSH round-trip returning exit 0 means the channel is genuinely live."""
     monkeypatch.setenv("SANCTUM_FIREWALLA_TS_ADDR", "100.64.0.16")
     probe = _RecordingProbe(0)
     assert interlock.tailscale_oob_live(probe=probe) is True
@@ -49,7 +49,7 @@ def test_oob_live_false_on_any_nonzero_exit(
     """ssh-fail (255), timeout (124), and any other non-zero exit read as NOT-live.
 
     A non-zero outcome is the ABSENCE of proof the recovery channel is usable —
-    fail-closed, never the fail-open that re-creates the 06-26 blindness.
+    fail-closed, never the fail-open that hides a dead recovery channel.
     """
     monkeypatch.setenv("SANCTUM_FIREWALLA_TS_ADDR", "100.64.0.16")
     assert interlock.tailscale_oob_live(probe=_RecordingProbe(code)) is False
@@ -62,7 +62,7 @@ def test_oob_live_probes_a_caller_supplied_addr() -> None:
     assert probe.addrs == ["100.64.0.9"]
 
 
-# ── FIX-d1: the tailnet recovery address is config-first, not hardcoded ────────
+# ── The tailnet recovery address comes from the settings ────────
 
 
 def test_firewalla_ts_addr_reads_instance_yaml(
@@ -85,7 +85,7 @@ def test_firewalla_ts_addr_reads_instance_yaml(
 def test_firewalla_ts_addr_fails_closed_when_unconfigured(
     tmp_path: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No config and no env → None (fail closed, no hardcoded personal IP)."""
+    """No config and no env → None (fail closed)."""
     monkeypatch.delenv("SANCTUM_FIREWALLA_TS_ADDR", raising=False)
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(tmp_path / "absent.yaml"))  # type: ignore[operator]
     assert interlock.TS_FIREWALLA_ADDR is None
@@ -120,11 +120,10 @@ def test_oob_live_probes_the_config_resolved_addr(
 def test_ts_ssh_argv_is_key_only_pi_over_tailnet() -> None:
     """The probe argv is the key-only BatchMode envelope to ``pi@<tailnet-addr>``.
 
-    The Firewalla's SSH user is ``pi`` (root login is denied) — LIVE-VERIFIED 2026-06-27
-    against the real box (``ssh pi@…`` succeeds, ``ssh root@…`` is "Permission denied"),
+    The Firewalla's SSH user is ``pi`` (root login is denied), verified
+    against a real box (``ssh pi@…`` succeeds, ``ssh root@…`` is "Permission denied"),
     and it matches the runner's transport. The expectation is derived from the box's REAL
-    behavior, not the producer's old ``root@`` assumption (which the prod code + this test
-    once shared — CLAUDE.md "don't share assumptions between test and production").
+    behavior, not from the producer.
     """
     addr = "100.64.0.16"
     argv = interlock._ts_ssh_argv(addr, "true")
@@ -142,8 +141,7 @@ def test_ts_ssh_argv_hostile_addr_stays_one_argv_element() -> None:
 
     Built as a list (never a shell string), so a value carrying ``; rm -rf /`` or a
     space can never split into a separate argument — ssh sees a single (bogus) host
-    token and the injected command never executes (CLAUDE.md: own the boundary,
-    test the hostile input).
+    token and the injected command never executes.
     """
     hostile = "100.64.0.16 ; rm -rf / # café %20"
     argv = interlock._ts_ssh_argv(hostile, "true")

@@ -1,1 +1,1 @@
-"""Packaged wave-1 service-user assets (plists + install helpers)."""
+"""Packaged files of the service user (plists)."""

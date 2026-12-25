@@ -218,7 +218,7 @@ def test_coverage_renders_user_strings_literally(
             "kidA": {
                 "role": "child",
                 "personal_devices": [
-                    {"name": "[red]Pwn[/] phone", "mac": "02:00:AC:CD:8E:01"}
+                    {"name": "[red]Pwn[/] phone", "mac": "02:00:00:CD:00:01"}
                 ],
             }
         }
@@ -228,5 +228,5 @@ def test_coverage_renders_user_strings_literally(
     result = runner.invoke(app, ["screen-time", "coverage"])
     assert result.exit_code == 0, result.stdout
     assert "💿" not in result.stdout  # MAC not mangled into an emoji
-    assert "AC:CD:8E" in result.stdout  # MAC octets intact
+    assert "00:CD:00" in result.stdout  # MAC octets intact
     assert "[red]" in result.stdout  # device name not parsed as markup

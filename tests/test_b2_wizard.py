@@ -50,9 +50,8 @@ def test_b2_key_id_regex() -> None:
 
 def test_keychain_account_restic_pins_legacy_value() -> None:
     """Regression: the restic passphrase Keychain entry is at account
-    'sanctum-backup', not 'sanctum'. Bash-era backup script created it that
-    way; renaming would orphan every existing install. Live-discovered
-    2026-04-27 — never let this drift again."""
+    'sanctum-backup', not 'sanctum'. Older installs have it there;
+    renaming would orphan every existing install."""
     assert b2.KEYCHAIN_ACCOUNT_RESTIC == "sanctum-backup"
     assert b2.KEYCHAIN_SERVICE_RESTIC == "sanctum-backup-key"
 

@@ -1,6 +1,6 @@
 """``sanctum net firewalla`` CLI surface — driven against an in-memory FakeProvider.
 
-Task 4 wires the Layer-1 Firewalla provider under a Typer ``firewalla`` sub-app of
+The CLI puts the Layer-1 Firewalla provider under a Typer ``firewalla`` sub-app of
 ``net`` (mirroring the ``hub`` sub-app). These tests exercise that surface
 end-to-end through Typer's ``CliRunner`` while pointing the registry at a
 :class:`FakeFirewalla` (monkeypatched ``registry.resolve``) and stubbing
@@ -10,7 +10,7 @@ Firewalla (10.0.0.1 / firewalla.local) is ever touched.
 SAFETY: the ``pause`` command is MUTATING and must default to a **dry-run** that
 fires ZERO ``set`` calls; the cutover to a paused policy is opt-in (``--apply``)
 and routes through the ``guarded_apply`` rails (snapshot → confirm → verify →
-rollback). The overnight build never mutates live gear.
+rollback). A test run never mutates live gear.
 """
 
 from __future__ import annotations
@@ -197,7 +197,7 @@ def test_net_firewalla_flows_prints_flow_read(
 
 # ── pause (DESCOPED to read-only preview — bridge routes do not exist yet) ──
 #
-# The mutating apply path is descoped (Task 6 finding 2): POST /policies/<id>/pause
+# The mutating apply path is descoped: POST /policies/<id>/pause
 # (apply) and POST /policies/restore (rollback) appear NOWHERE in the established
 # Firewalla bridge contract — the shipping screen_time surface only GETs /info,
 # /policies, /host/<mac>, /hosts and references the one documented mutate
@@ -205,7 +205,7 @@ def test_net_firewalla_flows_prints_flow_read(
 # pause/rollback path cannot succeed and emits a "ROLLBACK FAILED" message on the
 # happy path. Pause is therefore a read-only PREVIEW until the routes exist + an
 # env-gated contract smoke confirms their shapes. The rails-level contract for the
-# return-convention adapter (finding 1) lives durably in test_rails.py for the
+# return-convention adapter lives durably in test_rails.py for the
 # future re-enable.
 
 
@@ -233,7 +233,7 @@ def test_net_firewalla_pause_apply_is_descoped_and_fires_nothing(
     not in the bridge contract, so firing the mutation would 404 → ok=False →
     a "ROLLBACK FAILED" message on a route that also does not exist. The command
     refuses loudly (LOCAL_ERROR exit 4) instead of reaching provider.set /
-    guarded_apply — the hard guardrail for the overnight build.
+    guarded_apply, so `--apply` can never change the box.
     """
     p = FakeFirewalla()
     _point_registry_at(monkeypatch, p)

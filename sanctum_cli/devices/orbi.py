@@ -18,13 +18,12 @@ provider owns no event loop (unlike the Sagemcom hub); it holds one logged-in
 Read paths (guest-wifi state, channel, firmware, model) are safe to exercise
 against a live Orbi (the env-gated ``SANCTUM_LIVE_ORBI=1`` smoke); write paths
 (guest-wifi / channels) are unit-tested against a mocked client and are NEVER
-fired against live gear in the overnight build — every mutation is composed
+fired against live gear in a test run — every mutation is composed
 behind :func:`sanctum_cli.devices.rails.guarded_apply` (dry-run / guarded_apply
 rails) at the intent layer and defaults to dry-run.
 
-We have NO live Orbi creds yet, so live validation is deferred — ``connect`` is
-tolerant of an unreachable / un-authable box (best-effort brand refine), exactly
-like the other providers, and the build never blocks on a live call.
+``connect`` is tolerant of an unreachable / un-authable box (best-effort brand
+refine), exactly like the other providers.
 """
 
 from __future__ import annotations
@@ -163,8 +162,7 @@ class OrbiProvider:
         self._client: Any = None
         # Whether the last connect() genuinely authenticated. ``connect`` is
         # deliberately BEST-EFFORT (it never raises on a rejected/unreachable
-        # login — we have no live creds yet, so the build must not block on a live
-        # call), so "connect did not raise" is NOT proof of auth for this brand.
+        # login), so "connect did not raise" is NOT proof of auth for this brand.
         # This flag records the real ``login()`` outcome so an auth-probe caller
         # (onboard's pairing gate) can positively verify the session is authed via
         # :meth:`auth_ok` instead of mis-reading a tolerated failure as success.
@@ -190,8 +188,7 @@ class OrbiProvider:
         builds the client via :func:`_make_client`, and logs in. Login is
         BEST-EFFORT: an unreachable / un-authable box leaves ``brand`` as the
         generic ``orbi`` rather than failing the connect (reads degrade to a
-        legible :class:`DeviceError`, never a crash at connect — we have no live
-        creds yet, so the build must never block on a live call). Refines
+        legible :class:`DeviceError`, never a crash at connect). Refines
         ``brand`` to a concrete model when login succeeds and the device
         advertises one.
         """
@@ -220,7 +217,7 @@ class OrbiProvider:
         self._client = client
         self._authed = False
         # Login is best-effort: a failed/unreachable login must not raise at
-        # connect (we have no live creds yet). The client is retained either way;
+        # connect. The client is retained either way;
         # a later get/set raises DeviceError on the transport failure per contract.
         # ``pynetgear.login()`` returns a bool — False (or any falsey) means the
         # box rejected the creds, so we do NOT refine the brand off a session that

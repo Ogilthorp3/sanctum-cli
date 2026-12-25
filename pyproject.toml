@@ -38,8 +38,8 @@ dependencies = [
   # aiohttp is imported directly by mesh/tracker.py (the tracker server); declare it
   # explicitly rather than relying on the sagemcom_api transitive (a fresh install crashed without it).
   "aiohttp>=3.9",
-  # websocket-client is imported by ~/.sanctum/scripts/ha-green-bridge.py, which
-  # runs under ~/.sanctum/cli-venv (haus.sanctum.ha-green-bridge LaunchAgent).
+  # websocket-client is for programs that run next to this one and
+  # use its Python; nothing in this repository imports it.
   "websocket-client>=1.8",
 ]
 
@@ -49,8 +49,8 @@ dependencies = [
 # sagemcom_api" hint if absent (see sanctum_cli/devices/sagemcom.py) — but the
 # boundary test in tests/devices/test_sagemcom_boundary.py drives the REAL
 # library encoding path on purpose, so it must be in any install set that runs
-# the gate. `dev` includes `hub` so `pip install -e ".[dev]"` (what make
-# check / CI / the overnight gate use) brings it in; the test still
+# the gate. `dev` includes `hub`, so the dev extra (which `make install` and CI
+# use) brings it in; the test still
 # `pytest.importorskip`s it so a contributor without the extra SKIPs (not ERRORs).
 hub = [
   "sagemcom_api>=1.7.0,<2",

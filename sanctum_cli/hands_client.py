@@ -50,7 +50,7 @@ def default_safari_flag_path() -> Path:
 
 
 def set_safari_enabled(*, enabled: bool, flag_path: Path | None = None) -> dict[str, Any]:
-    """Toggle Mothma's config-flag Safari kill switch without touching code or sudo."""
+    """Turn Safari on or off for Sanctum Hands with a flag file, without touching code or sudo."""
     path = flag_path or default_safari_flag_path()
     if enabled:
         path.unlink(missing_ok=True)
@@ -285,7 +285,7 @@ def enforce_hands_turing_gate(
     explicit_skip: bool = False,
     crm_bin: Path | None = None,
 ) -> dict[str, Any]:
-    """Fail-closed Lean 4 VOICE.md Turing Gate for messaging bundles in Sanctum Hands."""
+    """Check a text before Sanctum Hands types it into a messaging app; refuse when in doubt."""
     binary = crm_bin
     if binary is None:
         env_bin = os.environ.get("SANCTUM_CRM_BIN")
@@ -297,7 +297,7 @@ def enforce_hands_turing_gate(
             binary = cand if cand.is_file() else (Path(which_crm) if which_crm else cand)
     if not binary.is_file():
         raise UserError(
-            f"Lean 4 VOICE.md Turing Gate binary missing: {binary}",
+            f"the program that checks messages is missing: {binary}",
             fix="Ensure ~/.sanctum/bin/sanctum-crm is installed before sending via Sanctum Hands.",
         )
     cmd = [str(binary), "turing", "check", "--channel", channel, "--text", "-", "--json"]
@@ -316,8 +316,8 @@ def enforce_hands_turing_gate(
         return parsed
     detail = parsed.get("error") or (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
     raise UserError(
-        f"Blocked by Lean 4 VOICE.md Turing Gate ({channel}): {detail}",
-        fix="Rewrite in the operator's concise VOICE.md style (no em dashes, no AI fluff, no chat memos).",
+        f"The text check stopped this message ({channel}): {detail}",
+        fix="Rewrite it in short, plain sentences, without long dashes and stock phrases.",
     )
 
 
@@ -370,7 +370,7 @@ def hands_kill(
     socket_path: Path | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Independent 2am kill switch: bootout LaunchAgent, SIGKILL, reset TCC, unlink socket."""
+    """Stop Hands at once: bootout LaunchAgent, SIGKILL, reset TCC, unlink socket."""
     sock = socket_path or default_socket_path()
     uid = os.getuid()
     commands = [

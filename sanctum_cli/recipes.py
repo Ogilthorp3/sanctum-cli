@@ -4,7 +4,7 @@ A recipe is a named source-list + exclude-list bundle. The CLI ships three
 defaults, all overridable via ``instance.yaml``::
 
     family   — crucial family data (documents, secrets) sized to fit R2 free.
-    operator — Sanctum-host configuration; matches the bash sanctum-backup.sh.
+    operator — the settings of a Mac that runs Sanctum.
     code     — source-code projects only; pairs with free GitHub Tier 0.
 
 Resolution order at runtime: instance.yaml ``cli.recipes.<name>`` first,
@@ -79,9 +79,8 @@ BUILTINS: dict[str, Recipe] = {
     ),
     "operator": Recipe(
         description=(
-            "Sanctum host configuration — matches the original bash "
-            "sanctum-backup.sh source list. Use this on a Sanctum operator "
-            "host (e.g. a hub Mac Mini or a laptop) to back up infra config + dev projects."
+            "The settings of the Mac that runs Sanctum. Use this on a Sanctum "
+            "host (e.g. a hub Mac Mini or a laptop). Your own projects are in the recipe `code`."
         ),
         sources=[
             "~/.sanctum",

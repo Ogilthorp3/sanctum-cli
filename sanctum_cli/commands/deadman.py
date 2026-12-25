@@ -47,12 +47,12 @@ def _gh_login() -> str | None:
 
 
 def default_repo() -> str:
-    """Deadman heartbeat repo — no baked-in personal account.
+    """Deadman heartbeat repo.
 
     Resolution order (discovery-first):
       1. instance.yaml ``vcs.deadman_repo`` (explicit operator config);
       2. ``<gh-login>/sanctum-backup-deadman`` from the authenticated ``gh`` user;
-      3. raise :class:`UserError` — there is no personal fallback to ship.
+      3. raise :class:`UserError`.
     """
     configured = config.instance_value("vcs.deadman_repo", None)
     if configured:

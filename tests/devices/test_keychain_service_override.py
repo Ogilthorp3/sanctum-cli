@@ -1,7 +1,7 @@
 """Cross-layer contract: a devices.<kind>.keychain.service override reaches the
 provider's Keychain password read — not just the login username.
 
-CLAUDE.md "Contracts at the Boundary": a structural assertion that
+A structural assertion that
 ``device_creds`` carries the resolved ``(service, account)`` only proves the
 field exists. It does NOT prove the *downstream consumer* (the provider's
 ``connect`` → ``keychain.read``) actually reads the password under that resolved
@@ -63,7 +63,7 @@ def _capture_keychain(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
 
 def test_hub_service_override_reaches_keychain_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """A devices.hub.keychain.{service,account} override is the tuple the password
-    is READ under — closing the finding: the override is no longer dead."""
+    is READ under."""
 
     class _FakeSah:
         async def login(self) -> None: ...

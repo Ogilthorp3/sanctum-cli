@@ -1,6 +1,6 @@
 """``sanctum hive swarm`` — Collective Apple Silicon GPU/RAM Compute Grid CLI.
 
-Apple-simple commands over a military-grade, zero-RCE, post-quantum-signed
+Apple-simple commands over a zero-RCE, post-quantum-signed
 distributed compute protocol:
 - ``init``   — mint/show this Mac's PQ (Ed25519 + SLH-DSA-SHA2-128s) swarm keypair
 - ``serve``  — run the loopback-safe coordinator (sit behind ``sanctum-pq-terminator``)

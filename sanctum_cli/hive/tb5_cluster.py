@@ -1,11 +1,11 @@
-"""Thunderbolt 5 192 GB Apple Silicon Cluster Mode (``sanctum hive tb5``).
+"""Thunderbolt 5 Apple Silicon Cluster Mode (``sanctum hive tb5``).
 
 Pure, testable orchestration over injected seams plus live macOS TB5 discovery:
 - Auto-discovers Thunderbolt 5 ``bridge0`` links (80/120 Gb/s), Apple ``rdma_ctl``
   status (``jaccl`` <10 us RDMA vs ``ring`` over TB5 IP), and remote Apple Silicon
   RAM/chip inventory.
-- Plans optimal sharding for **asymmetric** Mac pairs (e.g. 64 GB M4 Pro + 128 GB
-  M4 Max = 192 GB):
+- Plans optimal sharding for **asymmetric** Mac pairs (e.g. 64 GB + 128 GB
+  = 192 GB):
   - ``pipeline``: proportional layer split (e.g. 1/3 + 2/3) unlocking full ~154 GB
     usable GPU VRAM for 235B 4-bit MoE / 120B-253B models.
   - ``tensor``: 50/50 split capped by ``2 x smallest_usable_gb`` (~100 GB) at full
@@ -123,9 +123,9 @@ def validate_tb5_peer_host(host: str) -> str:
             raise ValueError(msg)
     return cleaned
 # Default interactive / Auto-Dock park set: ONLY local LLM model servers replaced by
-# TB5 Sovereign :31337 (proxyd automatically fails council-mlx AND council-code/forge
-# over to council-sovereign). Voice (:8008 TTS), Reflex (:1989 Laya), and CI runners
-# stay 100% live unless `--park-all` is requested for unattended batch distillation.
+# the shared model on :31337 (proxyd automatically fails council-mlx AND council-code/forge
+# over to council-sovereign). Voice (:8008), the reflex model (:1989) and CI runners
+# stay 100% live unless `--park-all` is requested for unattended batch work.
 _LOCAL_MLX_LABELS: tuple[str, ...] = (
     "haus.sanctum.mlx",
     "haus.sanctum.quigon-seat",
@@ -469,9 +469,9 @@ def plan_sanctum_mlx_pipeline(
 ) -> dict[str, Any]:
     """Compute unequal 2-stage ``sanctum-mlx`` TB5 pipeline assignments and ``MLX_HOSTFILE``.
 
-    Matches the verified zero-swap 128 GB MBP + 64 GB Mini split:
-    - Rank 0 Coordinator (``mbp``, 128 GB): layers ``14..45`` + ``norm`` + ``lm_head`` + ``mtp.0``
-    - Rank 1 Worker (``hub-mini``, 64 GB): ``embed_tokens`` + layers ``0..14``
+    Matches the tested zero-swap split of a 128 GB and a 64 GB Mac:
+    - Rank 0 Coordinator (128 GB): layers ``14..45`` + ``norm`` + ``lm_head`` + ``mtp.0``
+    - Rank 1 Worker (64 GB): ``embed_tokens`` + layers ``0..14``
     """
     coordinator, ordered = pick_omlx_coordinator(nodes)
     worker = ordered[1]
@@ -1213,7 +1213,7 @@ def _discover_local_park_labels(
     agents_dir: Path | None = None,
     include_batch_isolation: bool = False,
 ) -> list[str]:
-    """Return local LLM labels to park (plus TTS/Laya/CI runners only when ``include_batch_isolation=True``)."""
+    """Return local LLM labels to park (plus voice/reflex/CI runners only when ``include_batch_isolation=True``)."""
     resolved = list(base_labels)
     if include_batch_isolation:
         for extra in _BATCH_ISOLATION_LABELS:
@@ -1844,7 +1844,7 @@ def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
             peer_host = validate_tb5_peer_host(raw_peer)
         port = int(state.get("port") or DEFAULT_CLUSTER_PORT)
 
-        # CRITICAL-01: For native Rust `sanctum-mlx`, signal remote Rank 0 Coordinator FIRST
+        # For native Rust `sanctum-mlx`, signal remote Rank 0 Coordinator FIRST
         # while local Rank 1 Worker is still alive on the TCP ring, so Rank 0 can send
         # `CMD_SHUTDOWN` cleanly and never strand ~103 GiB wired Metal RAM on the peer.
         # Bounded to 12s (4s connect + 3s TERM wait + KILL) so TB5->Tailscale fallback
@@ -1866,7 +1866,7 @@ def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
                     killed = True
 
         # 1. Reap local worker processes FIRST so wired Metal RAM (~40.5 GiB) is genuinely
-        #    freed before waking Yoda/Qui-Gon/TTS/Laya, never blocked behind unreachable SSH.
+        #    freed before waking the parked local services, never blocked behind unreachable SSH.
         if engine == ClusterEngine.DS4.value:
             _reap_local_pattern(rf"ds4-server.*--port {port}", wait_sec=5.0)
         elif engine == ClusterEngine.SANCTUM_MLX.value:
@@ -1881,7 +1881,7 @@ def stop_tb5_cluster(*, unpark_local: bool = True) -> dict[str, Any]:
             _reap_local_pattern(rf"mlx_lm\.server.*--port {port}", wait_sec=5.0)
 
         # 2. Release TB5 park lease and unconditionally unpark local services BEFORE
-        #    best-effort remote SSH cleanup so cable-pull / MBP-offline never delays recovery.
+        #    best-effort remote SSH cleanup so a pulled cable or an offline peer never delays recovery.
         parked = list(state.get("parked_services") or [])
         stopped_payload: dict[str, Any] = {
             "active": False,

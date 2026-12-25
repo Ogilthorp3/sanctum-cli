@@ -48,7 +48,7 @@ def test_detect_only_returns_known_playbook_ids() -> None:
         assert pb.id in playbooks.BUILTINS
 
 
-# ── Bell single-NAT field learnings (2026-06 cutover incident) ──────────────
+# ── Bell single-NAT rules ───────────────────────────────────────────────────
 
 
 def test_bell_playbook_encodes_path_mtu() -> None:

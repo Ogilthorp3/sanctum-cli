@@ -8,8 +8,8 @@ mocked-client / real-loop pattern the rest of the Sagemcom suite uses (see
 provider's own async-wrapping seam (``_run`` / the persistent event loop) is
 exercised for real against a fake exposing genuine ``async def`` methods.
 
-Reboot is fail-closed for the SAME reason ``set`` is (Contracts at the
-Boundary): the ``sagemcom_api`` transport RETURNS (does not raise) on an error
+Reboot is fail-closed for the SAME reason ``set`` is: the ``sagemcom_api``
+transport RETURNS (does not raise) on an error
 description it does not model, so "the call did not raise" is NOT proof the hub
 accepted the reboot. The recording fake therefore returns a full SAH reply
 envelope (``{"reply": {"error": {"description": ...}}}``) — the exact shape the
@@ -37,7 +37,7 @@ class RecordingRebootClient:
     raising ``RuntimeError`` exactly as aiohttp would on a regression.
 
     Crucially, this fake's surface is authored from the *library's actual
-    behaviour*, not the production code's hopes (CLAUDE.md: a test cannot catch a
+    behaviour*, not the production code's hopes (a test cannot catch a
     bug it shares). The real ``SagemcomClient.reboot()`` returns
     ``__get_response_value(response)`` — the extracted leaf value, NOT the reply
     envelope (and for the reboot action, ``''`` for both clean and rejected
@@ -211,15 +211,14 @@ def test_reboot_capability_advertised(monkeypatch: pytest.MonkeyPatch) -> None:
     assert Capability.REBOOT in p.capabilities()
 
 
-# ─── FIX-1: the reboot SUCCESS contract (the 06-26 root cause) ───────────────
+# ─── The reboot SUCCESS contract ──────────────────────────────────────
 #
 # A SAH reboot kills its own connection as the box restarts, so the request that
 # issued it almost never gets a clean ``XMO_NO_ERR`` back. The hub returns one of
 # the "already in progress / callback died" tokens — XMO_ACTION_CALLBACK_ERR or
 # XMO_REBOOTING_ERR — or the connection simply drops (reset / disconnect / read
-# timeout). ALL of these mean the reboot was INITIATED = SUCCESS. On 2026-06-26
-# the tool read them as FAILURE → tripped a rollback against an already-rebooting
-# hub → rollback could not run → DMZ left engaged un-armored → LAN collapse.
+# timeout). ALL of these mean the reboot was INITIATED = SUCCESS. To read
+# them as FAILURE would start a rollback against an already-rebooting hub.
 #
 # These cases are authored from the DEVICE's real reply shapes (the tokens a SAH
 # reboot actually returns), NOT the production code's old assumption that only
@@ -240,7 +239,7 @@ def test_reboot_initiated_tokens_are_success(
     XMO_REBOOTING_ERR (the box is already rebooting) are the NORMAL signals that
     the reboot started — they must yield ``ok=True``, never a DeviceError. The old
     contract ran them through the generic ``_reply_error`` (XMO_NO_ERR only) and
-    raised — the exact misread that stranded the haus on 06-26.
+    raised.
     """
     fake = RecordingRebootClient(reply={"reply": {"error": {"description": token}}})
     p = _connected(monkeypatch, fake)

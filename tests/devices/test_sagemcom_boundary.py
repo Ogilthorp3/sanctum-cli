@@ -1,11 +1,11 @@
-"""SAH-boundary encoding contract + env-gated live read-only smoke (Task 7).
+"""SAH-boundary encoding contract + env-gated live read-only smoke.
 
 Two concerns live here, both about the *boundary* between the provider and the
 real ``sagemcom_api`` transport — the seam where a caller-supplied path/value
 crosses into the SAH ``json-req`` request.
 
-1. **Hostile-input boundary (Step 1).** CLAUDE.md "Own the escaping at the
-   boundary; test the hostile input, not the happy path": a path/value carrying
+1. **Hostile-input boundary.** Own the escaping at the
+   boundary; test the hostile input, not the happy path: a path/value carrying
    a literal ``%``, a space, AND a non-ASCII char must be encoded *correctly* for
    the SAH request — exactly once. The footgun is double-encoding: the SAH xpath
    is URL-quoted by ``sagemcom_api`` (``urllib.parse.quote``), so if the provider
@@ -23,8 +23,8 @@ crosses into the SAH ``json-req`` request.
    (the network ``__post``), then asserts on the real SAH ``actions`` the
    transport built — the contract, not the field.
 
-2. **Live read-only smoke (Step 2).** Opt-in via ``SANCTUM_LIVE_HUB=1`` so the
-   default gate (CI, clean checkout, overnight build) NEVER touches the live Bell
+2. **Live read-only smoke.** Opt-in via ``SANCTUM_LIVE_HUB=1`` so the
+   default gate (CI, clean checkout) NEVER touches the live Bell
    hub. Read-only: ``get("Device/DeviceInfo/SoftwareVersion")`` → asserts a
    non-empty version. No ``set``. Skipped unless the env var is set.
 """
@@ -48,7 +48,7 @@ from sanctum_cli.devices.base import Creds
 BRIDGE_PATH = "Device/Services/BellNetworkCfg/SetBridgeMode"
 
 # A deliberately hostile path/value: a literal '%', a space, and a non-ASCII
-# char (CLAUDE.md: never test the boundary with "Deals/Example"). If the provider
+# char (never test the boundary with a harmless value). If the provider
 # double-encoded, the '%' would round-trip wrong.
 HOSTILE_PATH = "Device/Services/BellNetworkCfg/Leaf%41 café"
 HOSTILE_VALUE = "on %20 café 50%"
@@ -202,7 +202,7 @@ def test_hostile_path_passed_verbatim_to_library_get(
     assert "%2525" not in action["xpath"]
 
 
-# ─── Live read-only smoke (Step 2) — opt-in, default-skipped ─────────────
+# ─── Live read-only smoke — opt-in, default-skipped ─────────────
 
 LIVE_HUB = os.environ.get("SANCTUM_LIVE_HUB") == "1"
 
@@ -216,7 +216,7 @@ def test_live_hub_read_only_software_version() -> None:
 
     Connects with the Keychain password and reads the firmware version leaf,
     asserting a non-empty string. NO ``set`` is performed. Skipped unless
-    ``SANCTUM_LIVE_HUB=1`` so the default gate (CI/overnight) never opens a
+    ``SANCTUM_LIVE_HUB=1`` so the default gate (CI) never opens a
     socket to the live gateway.
     """
     from sanctum_cli.devices.sagemcom import SagemcomHubProvider

@@ -195,7 +195,7 @@ def test_net_speedtest_human_renders_fw_hops_and_pppoe_band() -> None:
     assert "pppoe" in out  # the PPPoE advice band rendered
 
 
-# ─── net heal (Task 4 — dry-run + guarded --apply) ───────────────────
+# ─── net heal (dry-run + guarded --apply) ───────────────────
 #
 # The heal CLI reads posture via an injected CommandRunner (argv -> stdout), so
 # NO live networksetup/ipconfig/route/ping/sudo is ever touched here. The tests
@@ -234,7 +234,7 @@ class _HealFakeRunner:
         return ""
 
 
-# A Manual/static Mini on a foreign LAN with the tailnet spine up — STATIC_DRIFT.
+# A Mac with a fixed address on a foreign LAN with the tailnet spine up — STATIC_DRIFT.
 _STATIC_DRIFT_BEFORE: dict[str, str] = {
     "listallhardwareports": "Hardware Port: Wi-Fi\nDevice: en1\nEthernet Address: 02:00:00:00:00:01",
     "getsummary en1": "  LinkStatusActive : TRUE\n  ConfigMethod : Manual\n",
@@ -296,7 +296,7 @@ def test_net_heal_dry_run_shows_spine_state() -> None:
     with patch("sanctum_cli.commands.net._build_heal_runner", return_value=fake):
         result = runner.invoke(app, ["net", "heal"])
     assert result.exit_code == 0, result.stdout
-    # The tailnet spine (100.107.x present) must be reported as up.
+    # The tailnet spine (a 100.64.0.0/10 address) must be reported as up.
     lower = result.stdout.lower()
     assert "tailnet" in lower or "spine" in lower
 
@@ -351,8 +351,8 @@ def test_net_heal_apply_stays_broken_reverts_and_alerts() -> None:
     assert "revert" in lower and ("✗" in result.stdout or "not healed" in lower or "stop" in lower)
 
 
-def test_h15_net_heal_dhcp_revert_uses_setdhcp_not_setmanual() -> None:
-    """H-15 regression: when a DHCP interface fails to heal (e.g. GATEWAY_DEAD),
+def test_net_heal_dhcp_revert_uses_setdhcp_not_setmanual() -> None:
+    """Regression: when a DHCP interface fails to heal (e.g. GATEWAY_DEAD),
     revert MUST restore DHCP (`networksetup -setdhcp <service>`) instead of stranding
     the Mac on a permanent static `-setmanual` address."""
     dhcp_dead_before = {
@@ -467,7 +467,7 @@ def test_net_heal_apply_risky_emits_noop_token() -> None:
 
 
 def test_wrapper_success_detector_matches_healed_but_not_revert_output() -> None:
-    """Cross-layer contract (Contracts at the Boundary): feed the REAL CLI outputs
+    """Cross-layer contract: feed the REAL CLI outputs
     through the EXACT `grep` the shipped HEAL_WRAPPER uses. The grep pattern comes
     from production (heal.HEAL_RESULT_HEALED, embedded in HEAL_WRAPPER); the output
     comes from the real CLI — no shared assumption. The detector MUST match the
@@ -505,7 +505,7 @@ def test_wrapper_success_detector_matches_healed_but_not_revert_output() -> None
     assert grep_matches(reverted_out) is False
 
 
-# ─── net heal --install (Task 5 — self-healing LaunchDaemon) ─────────
+# ─── net heal --install (self-healing LaunchDaemon) ─────────
 #
 # The install path writes a wrapper (0755) + a LaunchDaemon plist into paths
 # redirected to a temp dir, and stubs the one sudo step (launchctl bootstrap
@@ -574,7 +574,7 @@ def test_net_heal_install_non_root_prints_sudo_hint_no_write(
     assert not plist.exists()
 
 
-# ─── net status (Task 3 — one-glance roll-up pane) ───────────────────
+# ─── net status (one-glance roll-up pane) ───────────────────
 #
 # The status handler gathers each subsystem behind a module-level probe seam
 # (each wrapped so a raised error degrades that row to UNKNOWN — never a crash),
@@ -761,7 +761,7 @@ def test_net_status_all_probes_fail_renders_all_unknown() -> None:
         assert label in result.stdout
 
 
-# ─── heal-daemon heartbeat parsing (MUST-FIX): timestamp + freshness ──
+# ─── heal-daemon heartbeat parsing: timestamp + freshness ──
 #
 # `_daemon_last_result` USED to regex only the status word and discard the ISO
 # timestamp, so a wedged daemon looked GREEN. The parser now keeps the timestamp
@@ -821,7 +821,7 @@ def test_parse_daemon_heartbeat_empty_is_none() -> None:
 
 
 def test_net_heal_apply_healthy_as_root_never_calls_runner_empty_and_emits_healthy() -> None:
-    """H-CLI-2: healthy node under `--apply` as root must NOT call runner([]) and
+    """Healthy node under `--apply` as root must NOT call runner([]) and
     must emit NET_HEAL_RESULT=healthy (not noop/healed)."""
     fake = _HealFakeRunner(_STATIC_DRIFT_AFTER)
     with (

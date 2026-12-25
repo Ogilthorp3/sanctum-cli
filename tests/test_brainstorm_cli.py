@@ -195,9 +195,8 @@ def test_ask_gemini_starvation_escalates_same_model_no_fallback() -> None:
 
 
 def test_empty_at_the_cap_is_starvation_even_when_no_reasoning_tokens_are_reported() -> None:
-    # Live 2026-09-20: council-code (Glimmer) returned content "" with finish=length and
-    # NO reasoning-token count, twice at 900 tokens; the client called it a plain empty
-    # answer, never escalated, and a stand-in spoke for Qui-Gon.
+    # A model can return content "" with finish=length and NO reasoning-token count.
+    # That is no plain empty answer: escalate, or a stand-in speaks for Qui-Gon.
     calls: list[tuple[str, int]] = []
 
     def handler(body: dict) -> _FakeResp:
@@ -443,7 +442,7 @@ def test_e2e_real_boundary_gemini_starve_then_escalate(
     ]
 
 
-# ───────────────────────── M-CLI-2: TLS fail-closed ─────────────────────────
+# ───────────────────────── TLS fail-closed ─────────────────────────
 def _mint_brainstorm_ca_and_leaf(tmp_path: Path, cn: str = "sanctum-mlx") -> tuple[Path, Path, Path]:
     import datetime
 

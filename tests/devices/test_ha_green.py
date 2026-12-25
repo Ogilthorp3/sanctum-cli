@@ -111,9 +111,8 @@ def _install_strict_transport(
 
     Mirrors the Firewalla suite's pattern: intercept only at the socket layer so
     httpx's real URL-construction / status / JSON parsing runs — the cross-layer
-    contract is proven against the actual transport, not a stub of the seam
-    (CLAUDE.md "Don't mock cheap subprocess boundaries"). ``status=None`` simulates
-    an unreachable Green (ConnectError).
+    contract is proven against the actual transport, not a stub of the seam.
+    ``status=None`` simulates an unreachable Green (ConnectError).
     """
     import json as _json
 

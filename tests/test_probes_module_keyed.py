@@ -1,4 +1,4 @@
-"""Tests for Task 9 — module-keyed probe registry.
+"""Tests for the module-keyed probe registry.
 
 Part (a): regression guard — existing CLI+haus probes still run, ``--only``
          still filters, exit codes unchanged.
@@ -257,7 +257,7 @@ def test_run_soak_no_module_probes_does_not_crash(tmp_path, monkeypatch):
     assert sample["red_probes"] == []
 
 
-# ── Part (d): H-CLI-7 probe import restriction ───────────────────────────
+# ── Part (d): probe import restriction ───────────────────────────
 
 
 def test_probe_search_prefixes_exclude_empty_prefix() -> None:

@@ -28,7 +28,7 @@ def test_valid_patterns() -> None:
 def test_forbidden_patterns() -> None:
     assert not is_valid_hive_name("alice-mbp")
     assert not is_valid_hive_name("owner-mbp")
-    assert not is_valid_hive_name("MM64")
+    assert not is_valid_hive_name("MM32")
     assert not is_valid_hive_name("mbp128")
     assert not is_valid_hive_name("10.0.0.10")
     assert not is_valid_hive_name("home.local")

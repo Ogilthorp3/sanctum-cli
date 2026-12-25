@@ -15,7 +15,7 @@ live read-only smoke is a separate, env-gated test (``SANCTUM_LIVE_FIREWALLA=1``
 that does a single ``get('/info')`` and never mutates.
 
 SAFETY: mutating ops (``set``, the policy ``snapshot``/``rollback`` restore path)
-are exercised only against the mocked bridge; the overnight build never fires a
+are exercised only against the mocked bridge; a test run never fires a
 write against live gear. The provider's own ``set`` returns an ``OpResult`` and
 is composed behind ``guarded_apply`` (dry-run / guarded_apply rails) at the
 intent layer — never auto-fired.
@@ -150,8 +150,7 @@ def _install_strict_transport(
     Mirrors the characterization suite's MockTransport pattern: intercept only at
     the socket layer so httpx's real URL-construction / status / JSON parsing runs
     — the cross-layer contract is proven against the actual transport, not a stub
-    of the seam (CLAUDE.md "Don't mock cheap subprocess boundaries"). ``status=None``
-    simulates an unreachable bridge (ConnectError).
+    of the seam. ``status=None`` simulates an unreachable bridge (ConnectError).
     """
     import json as _json
 
@@ -443,7 +442,7 @@ def test_live_firewalla_read_only_info() -> None:
     Connects with the on-disk bridge token + ssh key and reads ``/info``,
     asserting a non-empty payload. NO ``set`` / pause / policy mutation is
     performed. Skipped unless ``SANCTUM_LIVE_FIREWALLA=1`` so the default gate
-    (CI / overnight build / clean checkout) never opens a socket to live gear.
+    (CI / clean checkout) never opens a socket to live gear.
     """
     from sanctum_cli.devices.firewalla import FirewallaProvider
 

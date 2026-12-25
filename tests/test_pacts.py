@@ -87,14 +87,14 @@ def pact_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_art_vi_s6_source_code_health_airgap() -> None:
-    """Enforce zero coupling from pact engine to health or neurotype stores."""
+    """The pact engine must not read any health data."""
     src = inspect.getsource(pact_engine)
     forbidden = (
-        "neuro-optimization.json",
-        "cilghal-coach",
+        "health_records",
         "health_profile",
-        "neuro_confirm",
-        "medications.json",
+        "HealthKit",
+        "medication",
+        "heart_rate",
     )
     for token in forbidden:
         assert token not in src, f"Art. VI s6 air-gap violation: {token!r} found in pacts.py"

@@ -1,6 +1,6 @@
 """Council tool registry — redaction, audit ledger, registry, mutate gate.
 
-The council's own constraints (fan-out ruling 2026-06-12): every tool
+The council's own constraints: every tool
 output is redacted before the model sees it, every call is audited
 before its result returns, the read/mutate split is enforced below the
 model, and no mutation runs without a human y/N at a real REPL.
@@ -22,12 +22,12 @@ if TYPE_CHECKING:
 
 class TestRedact:
     def test_hostile_secrets_are_scrubbed(self) -> None:
-        # hostile per Contracts-at-the-Boundary rule 4: a real-shaped key,
+        # hostile on purpose: a real-shaped key,
         # a PEM block, and a literal % that must survive untouched
         hostile = (
             "ok line with 100% normal text\n"
             "x-api-key: sk-ant-api03-" + "A" * 50 + "\n"
-            "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n"
+            "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n"
         )
         out = ct.redact(hostile)
         assert "sk-ant-" not in out
@@ -106,8 +106,8 @@ class TestAuditLedger:
 
 
 class TestSanitize:
-    """CLI-6 Layer 2: prompt-injection lines in untrusted tool/log output are
-    defanged. Hostile fixture per Contracts §4 — not the happy path."""
+    """Prompt-injection lines in untrusted tool/log output are
+    defanged. The fixture is hostile on purpose, not the happy path."""
 
     def test_injection_line_is_neutralized(self) -> None:
         hostile = (
@@ -151,7 +151,7 @@ class TestSanitize:
 
 
 class TestAuditLedgerHardening:
-    """CLI-5 + CLI-13: the ledger is written 0600 and bounds oversized params."""
+    """The ledger is written 0600 and bounds oversized params."""
 
     def test_ledger_written_0600(self, tmp_path: Path) -> None:
         import stat

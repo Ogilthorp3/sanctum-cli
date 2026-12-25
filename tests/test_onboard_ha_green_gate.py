@@ -449,7 +449,7 @@ def test_full_onboard_ha_green_gate_records_verified_pairing(
     assert result.exit_code == 0, out
     # The verified pairing landed; the token is masked in output. With no HA_GREEN_URL /
     # HA_GREEN_MAC set, the recorded pairing uses the GENERIC default host and an EMPTY
-    # device_mac — never one operator's LAN IP or MAC baked into a stranger's config.
+    # device_mac.
     data = yaml.safe_load(inst.read_text(encoding="utf-8"))
     assert data["services"]["ha_green"]["host"] == "homeassistant.local"
     assert data["services"]["ha_green"]["device_mac"] == ""

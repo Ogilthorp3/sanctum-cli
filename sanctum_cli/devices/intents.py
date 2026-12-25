@@ -8,12 +8,12 @@ brand-specific change that achieves it, and runs that change through
 confirmed (unless ``force``), verified against the real world, and rolled back
 on failure.
 
-The one intent shipped in Phase 1 is :func:`single_nat`. Flipping a Bell hub
+The first intent is :func:`single_nat`. Flipping a Bell hub
 into bridge mode briefly drops the whole household's internet, and the cutover is
 **attended-only** — so the intent is *dry-run by default*. ``single_nat(...)``
 with the default ``apply=False`` returns a human-readable plan and makes **zero**
 ``set`` calls; a caller must pass ``apply=True`` to actually fire it. Nothing in
-this module mutates a device on import or by default; the overnight build never
+this module mutates a device on import or by default; a test run never
 fires it against live gear.
 
 The default verification is real-site reachability via
@@ -140,7 +140,7 @@ def single_nat(
     briefly drops the household's internet, so:
 
     * ``apply=False`` (the default) is a **dry-run**: it returns the plan and makes
-      **no** ``set`` calls. This is what the overnight build runs.
+      **no** ``set`` calls. This is what a run without `--apply` does.
     * ``apply=True`` fires the change through ``guarded_apply`` — snapshot →
       confirm (unless ``force``) → set → verify → rollback-on-failure — and returns
       the resulting :class:`OpResult` in ``IntentResult.result``.
@@ -159,8 +159,8 @@ def single_nat(
     op = _resolve_bridge_op(provider)
     plan = _bridge_mode_plan(op)
     if not apply:
-        # Dry-run: describe, do not mutate. The hard guardrail for the overnight
-        # build — no provider.set / guarded_apply is reached on this branch.
+        # Dry-run: describe, do not mutate. No provider.set / guarded_apply is
+        # reached on this branch.
         return IntentResult(plan=plan, applied=False, result=None)
 
     def change(pv: DeviceProvider) -> None:
@@ -232,11 +232,11 @@ class ArmorInstaller(Protocol):
 
     The armor kit (``sanctum-singlenat-armor``: the self-healing ``/32`` + MTU
     DHCP hook, the watchdog, the OTA sentinel) is installed onto the Firewalla +
-    the Mini as part of the cutover. The orchestrator drives it through TWO methods
-    so the install is mockable in tests and never touches real hosts in the
-    overnight build:
+    the jump host as part of the cutover. The orchestrator drives it through TWO methods
+    so the install is mockable in tests and never touches real hosts in a
+    test run:
 
-    * :meth:`stage` — the PRE-DMZ stage (FIX-2): deploy the ``/32`` hook + MTU clamp
+    * :meth:`stage` — the PRE-DMZ stage: deploy the ``/32`` hook + MTU clamp
       onto the box and verify it is STRUCTURALLY ARMED (hook present + wired) WHILE
       the LAN is still healthy, so the supersede is in place the instant the
       post-DMZ poison ``/1`` lease arrives. Run before ``enable_dmz``.
@@ -267,13 +267,13 @@ _RUNNER_WAN_DHCP = ("wan_dhcp",)
 _RUNNER_LEASE_OBSERVE = ("lease_observe",)
 _RUNNER_ARMOR_ARM = ("armor_arm",)
 _RUNNER_DHCP_RELEASE = ("dhcp_release",)
-# FIX (c): raw readbacks that KEEP the /PREFIX + the route table (which the
+# Raw readbacks that KEEP the /PREFIX + the route table (which the
 # IPv4-only ``lease_observe`` strips), so the poison gate can prove the /32 armor
 # is holding. Resolved by the net-layer runner's raw-readback tags.
 _RUNNER_WAN_ADDR_CIDR = ("wan_addr_cidr",)
 _RUNNER_WAN_ROUTES = ("wan_routes",)
 
-# FIX (a): the bounded settle-poll window for ``observe_lease``. After the hub
+# The bounded settle-poll window for ``observe_lease``. After the hub
 # reboot the downstream WAN is normally dark (apipa/none) for the 2-5 min hub-reboot
 # window before the public lease arrives; the poll waits THROUGH that window before
 # declaring failure. 360s = 6 min (> the worst-case 5-min window + ~1 min margin);
@@ -282,13 +282,13 @@ _RUNNER_WAN_ROUTES = ("wan_routes",)
 _SETTLE_TIMEOUT_S = 360.0
 _SETTLE_POLL_INTERVAL_S = 15.0
 
-# FIX (a-2): the bounded dark-window RIDE for the ACTIVE post-reboot box ops — the
+# The bounded dark-window RIDE for the ACTIVE post-reboot box ops — the
 # ``wan_dhcp`` re-lease (a flip stage) and the rollback's ``dhcp_release``. Unlike
 # ``observe_lease`` (which settle/polls a LEASE CLASS), these ride the box's
 # REACHABILITY: the op reaches the box only over the link the cutover bounces, so during
 # the 2-5 min hub-reboot window its SSH transport fails. The ride RETRIES the op THROUGH
-# that window, bounded by a monotonic deadline; a single shot false-failed the instant
-# the box was unreachable (the 2026-06-27 "ROLLBACK FAILED, half-applied"). 480 s = 8 min
+# that window, bounded by a monotonic deadline; a single shot would fail the instant
+# the box is unreachable. 480 s = 8 min
 # (> the worst-case 5-min hub reboot + margin — wider than observe_lease's 360 s because
 # the rollback re-lease rides a SECOND reboot, the latch-reboot); a 15 s cadence. Exposed
 # as constants so the window is tunable and tests can drive a tiny real timeout.
@@ -297,27 +297,26 @@ _BOX_OP_POLL_INTERVAL_S = 15.0
 
 # Default deploy coordinates for the armor-kit installer when a caller does not
 # inject an ``armor=`` seam. They mirror the kit README's deploy section (the
-# checkout dir + the Firewalla and the Mini jump host); a caller that needs other
-# coordinates passes a pre-built ``armor=`` installer (and tests always do, so the
-# overnight build never reaches these against live gear). The kit checkout dir is
-# NO LONGER a hardcode (FIX-d2): it resolves config-first via :func:`_armor_kit_dir`
+# checkout dir + the Firewalla and the jump host); a caller that needs other
+# coordinates passes a pre-built ``armor=`` installer (and tests always do, so a
+# test run never reaches these against live gear). The kit checkout dir is
+# not fixed: it resolves config-first via :func:`_armor_kit_dir`
 # (``paths.armor_kit_dir`` → this default), so a fresh operator whose checkout lives
 # elsewhere points the deploy at their own path. This constant is the shipped
 # fallback only.
 _DEFAULT_ARMOR_KIT_DIR = str(
-    Path.home() / "Documents" / "Claude_Code" / "sanctum-singlenat-armor"
+    Path.home() / ".sanctum" / "sanctum-singlenat-armor"
 )
 # The SHIPPED LAN defaults — the general-purpose tool is unchanged for other users.
-# An operator's haus pins the tailnet transport in ~/.sanctum/instance.yaml (FIX-b);
-# these defaults are NEVER personal tailnet IPs, only the LAN coordinates the kit
-# README documents.
+# An operator's haus pins the tailnet transport in ~/.sanctum/instance.yaml;
+# these defaults are only the LAN coordinates that the kit README documents.
 _DEFAULT_ARMOR_FIREWALLA_HOST = "10.0.0.1"  # ip-allow: shipped LAN default for the armor deploy target (Firewalla); overridden config-first via devices.firewalla.host
 _DEFAULT_ARMOR_FIREWALLA_USER = "pi"
 _DEFAULT_ARMOR_MINI_HOST = f"{getpass.getuser()}@10.0.0.10"  # ip-allow: shipped LAN default for the armor jump host; overridden config-first via devices.mini.host
 
 
 def _armor_firewalla_host() -> str:
-    """The box (Firewalla) host the armor scp/ssh targets — config-first (FIX-b).
+    """The box (Firewalla) host the armor scp/ssh targets — config-first.
 
     Reads ``devices.firewalla.host`` from instance.yaml at CALL TIME (so a haus on
     the off-LAN cutover perch pins its tailnet box IP), falling back to the shipped
@@ -342,7 +341,7 @@ def _armor_mini_host() -> str:
 
 
 def _armor_kit_dir() -> str:
-    """The local armor-kit checkout dir the installer scp's from — config-first (FIX-d2).
+    """The local armor-kit checkout dir the installer scp's from — config-first.
 
     Reads ``paths.armor_kit_dir`` from instance.yaml at CALL TIME, falling back to
     the shipped :data:`_DEFAULT_ARMOR_KIT_DIR` so the general-purpose tool is
@@ -359,8 +358,8 @@ def _default_armor_installer() -> ArmorInstaller:
     """Build the real :class:`SinglenatArmorInstaller` from config-or-default coordinates.
 
     The single seam through which an un-injected :func:`single_nat_dmz` reaches a
-    concrete armor install. The box + Mini hosts are resolved config-first (FIX-b:
-    ``devices.firewalla.host`` / ``devices.firewalla.ssh_user`` / ``devices.mini.host``)
+    concrete armor install. The box and the jump host are resolved config-first
+    (``devices.firewalla.host`` / ``devices.firewalla.ssh_user`` / ``devices.mini.host``)
     so an off-LAN operator's deploy rides the tailnet, defaulting to the LAN
     coordinates so the shipped tool is unchanged. Constructed lazily (only on the
     apply path) so the dry-run makes zero host contact, and so tests that swap
@@ -387,7 +386,7 @@ class _StageError(Exception):
 def _dmz_plan(op: CapabilityOp, *, requires_slash32_armor: bool = True) -> list[str]:
     """The ordered, human-readable Advanced-DMZ cutover steps (for the dry-run).
 
-    When ``requires_slash32_armor`` is False (FIX-e: a non-Bell ISP whose passthrough
+    When ``requires_slash32_armor`` is False (a non-Bell ISP whose passthrough
     lease carries no /1 poison) the two ``/32``-armor steps are OMITTED — the cutover
     neither stages nor confirms the armor for an ISP that does not need it — and the
     surviving steps are renumbered so the plan reads honestly. The numbers are derived
@@ -447,8 +446,8 @@ _SINGLE_NAT_CAPABILITIES = (Capability.BRIDGE_MODE, Capability.DMZ)
 # Map a brand's ENGAGED sentinel to its DISENGAGED opposite, WITHIN the leaf's own
 # value-space. A boolean true/false leaf (Bell's ``AdvancedDMZ/Enable``, engaged
 # ``"true"``) MUST disengage to ``"false"`` — NEVER ``"on"``: the SAH boolean leaf
-# rejects ``"on"`` with ``XMO_INVALID_PARAMETER_TYPE_ERR``, which left the
-# 2026-06-27 ``--rollback`` unable to disable DMZ. An on/off leaf (engaged ``"on"``)
+# rejects ``"on"`` with ``XMO_INVALID_PARAMETER_TYPE_ERR``, and
+# then ``--rollback`` cannot disable DMZ. An on/off leaf (engaged ``"on"``)
 # disengages to ``"off"``. Keyed off the brand's OWN engaged value, so this seam
 # learns no brand vocabulary.
 _DISENGAGED_SENTINEL: dict[str, str] = {
@@ -473,7 +472,7 @@ def disengaged_value(op: CapabilityOp) -> str:
 def disengaged_baseline_snapshot(provider: DeviceProvider) -> Snapshot:
     """Build the captured pre-cutover baseline: every single-NAT leaf disengaged.
 
-    The honest substitute (FIX-5 c) for the CLI ``--rollback`` path's old
+    The honest substitute for the CLI ``--rollback`` path's old
     fabricated single-key ``{dmz_path: disengaged}`` dict. A standalone
     ``--rollback`` has no in-process snapshot from the apply run to restore, so it
     must reconstruct the *pre-cutover* baseline — the state every single-NAT-
@@ -502,7 +501,7 @@ def disengaged_baseline_snapshot(provider: DeviceProvider) -> Snapshot:
 def _verify_recovered_double_nat(runner: Runner) -> tuple[bool, str]:
     """Did the WAN come back to a working (non-APIPA) double-NAT lease post-rollback?
 
-    The rollback's HONEST recovery check (FIX-5 a). After disabling DMZ + rebooting
+    The rollback's HONEST recovery check. After disabling DMZ + rebooting
     + re-leasing, a recovered household is back behind the hub's NAT — double-NAT —
     so the REAL :func:`sanctum_cli.net.verify.verify` over the runner returns
     :attr:`Verdict.NOT_YET` ("still double-NAT"), which here is the *success* state.
@@ -548,9 +547,9 @@ class _DmzRollbackProvider:
     def rollback(self, snap: Snapshot) -> OpResult:
         """Disable DMZ → reboot the hub → re-lease DHCP → verify the WAN recovered.
 
-        The Advanced-DMZ unwind is NOT a disable + a blind re-lease. Two things the
-        old path got wrong (FIX-5 a + b) and that left the household dark while
-        reporting green:
+        The Advanced-DMZ unwind is NOT a disable + a blind re-lease. Two things a
+        naive path gets wrong, so that the WAN stays down while it
+        reports green:
 
         * **Engaging Advanced DMZ needs a hub reboot to latch — so does disabling
           it.** After the inner rollback restores the DMZ leaf to ``"off"`` we
@@ -591,10 +590,10 @@ class _DmzRollbackProvider:
                     ),
                 )
         # Now re-pull a downstream lease so the WAN recovers behind the hub's NAT —
-        # RIDING the post-reboot dark window (FIX a-2). The hub was JUST rebooted above
+        # RIDING the post-reboot dark window. The hub was JUST rebooted above
         # to latch the disable, so the box's WAN→Tailscale is down for the 2-5 min
-        # window; a single SSH shot false-failed the instant the box was unreachable
-        # (the 2026-06-27 "ROLLBACK FAILED, half-applied"). The ride retries the re-lease
+        # window; a single SSH shot would fail the instant the box is unreachable.
+        # The ride retries the re-lease
         # THROUGH the window, failing closed (raising) only if the box never returns by
         # the bound — which we surface as an HONEST ok=False with the manual-recovery
         # instruction (the rollback contract returns an OpResult, it never raises).
@@ -656,7 +655,7 @@ def _ride_dark_window(
     The two active post-reboot box ops — the ``wan_dhcp`` re-lease and the rollback's
     ``dhcp_release`` — reach the box ONLY over the link the cutover is bouncing, so a
     single SSH attempt false-fails the instant the box is unreachable mid-reboot (the
-    2-5 min window — the 2026-06-27 "ROLLBACK FAILED, half-applied"). This rides that
+    2-5 min window). This rides that
     window with the SAME bounded-poll machinery as :func:`_observe_lease` — an injectable
     monotonic clock + sleep, the :func:`_settle_max_iters` defensive cap — driven by the
     pure :func:`flip.box_op_retry_decision`:
@@ -705,15 +704,15 @@ def _ride_dark_window(
 
 
 def _assert_wan_not_poisoned(runner: Runner, *, requires_slash32_armor: bool = True) -> None:
-    """FIX (c): refuse to commit a "public" lease still carrying Bell's /1 poison.
+    """Refuse to commit a "public" lease still carrying Bell's /1 poison.
 
-    A ``public`` lease can still be the 2026-06-26 condition — a public IP with a
+    A ``public`` lease can still be poisoned — a public IP with a
     ``/1`` netmask + a ``0.0.0.0/1`` on-link route that collapses LAN forwarding —
     if the ``/32`` armor's supersede did not hold. ``lease_observe`` strips the
     prefix, so we read the WAN's raw CIDR + route table (the runner's raw-readback
     tags) and consult the pure :func:`flip.evaluate_wan_poison`.
 
-    ``requires_slash32_armor`` (FIX-e) is the per-playbook gate: True for the Bell
+    ``requires_slash32_armor`` is the per-playbook gate: True for the Bell
     Advanced-DMZ cutover (committable IFF the WAN is pinned to ``/32`` AND no
     ``0.0.0.0/1`` route is present); False for every other ISP (a healthy public lease
     of any prefix commits — there is no /1 poison to supersede). A non-committable
@@ -746,7 +745,7 @@ def _observe_lease(
     The ``observe_lease`` stage's real I/O. Engaging Advanced DMZ + rebooting the
     hub leaves the downstream WAN dark (apipa/none) for the NORMAL 2-5 min hub-reboot
     window before the public lease arrives — the old single-shot read raced that
-    window and FALSE-FAILED a cutover that would have succeeded (FIX a). This polls
+    window and FALSE-FAILED a cutover that would have succeeded. This polls
     THROUGH the window, driven by the pure :func:`flip.settle_poll_decision`, with an
     injectable monotonic clock + sleep so the suite runs offline and instant:
 
@@ -755,7 +754,7 @@ def _observe_lease(
       settling*, not an instant fail (the recovery-over-LAN seam can blip mid-reboot);
     * consult the pure decision with the elapsed monotonic time:
         - ``settled_ok`` (a ``public`` lease) → run the poison gate
-          (:func:`_assert_wan_not_poisoned`, FIX c) and return (commit);
+          (:func:`_assert_wan_not_poisoned`) and return (commit);
         - ``hard_fail`` (``double_nat`` at once, or a transient that survived the
           whole window) → raise :class:`_StageError` so the rails unwind (disable
           DMZ + re-lease) rather than leave the hub in DMZ on a dead WAN;
@@ -786,7 +785,7 @@ def _observe_lease(
         if decision.action == "settled_ok":
             # The lease is public — but a Bell public lease can still carry the /1
             # poison if the /32 armor did not hold. Refuse to commit until proven
-            # (FIX-e: the /32 requirement is gated per-playbook; a non-Bell public
+            # (the /32 requirement is gated per-playbook; a non-Bell public
             # lease of any prefix commits, the Bell /1 guards still apply).
             _assert_wan_not_poisoned(runner, requires_slash32_armor=requires_slash32_armor)
             return
@@ -827,12 +826,12 @@ def _run_stage(
     enclosing ``guarded_apply`` change closure trips the rollback rails.
     """
     if stage == "wan_dhcp":
-        # FIX (a-2): the active WAN re-lease RIDES the hub-reboot dark window — a single
+        # The active WAN re-lease RIDES the hub-reboot dark window — a single
         # SSH shot false-failed the instant the box was unreachable mid-reboot. Retries
         # through the window, failing closed only if the box never returns by the bound.
         _ride_dark_window(lambda: runner(_RUNNER_WAN_DHCP), op="wan_dhcp")
     elif stage == "stage_armor":
-        # FIX-2: deploy + structurally arm the /32 armor on the box BEFORE DMZ
+        # Deploy + structurally arm the /32 armor on the box BEFORE DMZ
         # engages, while the LAN is still healthy, so the supersede is in place when
         # the post-reboot poison /1 lease arrives. A failed stage unwinds the flip
         # before the hub is ever touched (worst case: a clean, still-double-NAT box).
@@ -900,7 +899,7 @@ def _assert_interlock(
     out_of_band_reachable: bool,
     requires_slash32_armor: bool = True,
 ) -> None:
-    """Fail-closed prevent-interlock, evaluated AT the DMZ-engage moment (FIX-3).
+    """Fail-closed prevent-interlock, evaluated AT the DMZ-engage moment.
 
     Consults the pure :func:`flip.evaluate_interlock` with the three preconditions
     sampled RIGHT NOW, immediately before the irreversible ``set(DMZ, engaged)``:
@@ -911,9 +910,9 @@ def _assert_interlock(
       boolean. A channel can die between preflight and engage, so the live re-probe
       is the authoritative signal.
     * **armor staged** — ``"stage_armor" in done``: the pre-DMZ armor stage actually
-      completed in THIS walk (FIX-2 puts it before ``enable_dmz``), so the ``/32``
+      completed in THIS walk (it comes before ``enable_dmz``), so the ``/32``
       supersede is on the box before the poison ``/1`` can land. When
-      ``requires_slash32_armor`` is False (FIX-e: a non-Bell ISP whose lease carries
+      ``requires_slash32_armor`` is False (a non-Bell ISP whose lease carries
       no /1 poison) the armor stages are skipped, so this precondition is satisfied
       by construction — there is no poison ``/1`` to supersede.
     * **rollback staged** — a non-empty disengaged baseline exists to unwind to.
@@ -981,19 +980,19 @@ def single_nat_dmz(
     * ``apply=False`` (the default) is a **dry-run**: it resolves the DMZ op (so an
       unsupported hub fails legibly) and returns the staged plan, making **ZERO**
       device writes — no ``set``, no ``reboot``, no ``runner`` op, no armor install.
-      This is what the overnight build runs.
+      This is what a run without `--apply` does.
     * ``out_of_band_reachable=False`` **refuses** the flip with ``ok=False`` and
       makes zero writes: the cutover drops the WAN and a misstep could strand the
       household dark with no recovery path (:func:`flip.gate_ok`). Checked before
       any mutation.
     * ``oob_probe`` is the LIVE, moment-of-op recovery re-check the prevent-interlock
-      (FIX-3) consults AT the ``enable_dmz`` seam — the authoritative gate. When
+      consults AT the ``enable_dmz`` seam — the authoritative gate. When
       injected (the CLI passes the Tailscale-first ``_out_of_band_reachable``) it is
       re-sampled immediately before the irreversible DMZ ``set``, so a channel that
       died between preflight and engage refuses the engage with ZERO DMZ writes. When
       ``None`` the interlock falls back to the ``out_of_band_reachable`` boolean
       already proven at the top. The interlock ALSO requires the ``/32`` armor staged
-      (``stage_armor`` completed before ``enable_dmz``, FIX-2) and a rollback baseline
+      (``stage_armor`` completed before ``enable_dmz``) and a rollback baseline
       captured — fail-closed unless all three hold. ``force`` never waives it.
     * ``apply=True`` (with the gate passed) drives the stages through
       ``guarded_apply``: snapshot → confirm (unless ``force``) → walk the stages →
@@ -1006,7 +1005,7 @@ def single_nat_dmz(
     real reachability/lease probes. A stage with no entry uses
     :func:`_default_stage_verifier`.
 
-    ``requires_slash32_armor`` (FIX-e) decouples the ``/32`` armor from the cutover so
+    ``requires_slash32_armor`` decouples the ``/32`` armor from the cutover so
     it is no longer Bell-only-hardcoded. True (the default) is the Bell Advanced-DMZ
     behavior: the ``stage_armor`` + ``apply_armor`` stages run and the poison gate
     requires the WAN pinned to ``/32``. False (resolved by the CLI from the matched
@@ -1020,7 +1019,7 @@ def single_nat_dmz(
     plan = _dmz_plan(op, requires_slash32_armor=requires_slash32_armor)
     if not apply:
         # Dry-run: describe, do not mutate. No provider.set / reboot / runner /
-        # armor.install is reached on this branch — the overnight-build guardrail.
+        # armor.install is reached on this branch.
         return IntentResult(plan=plan, applied=False, result=None)
 
     # The out-of-band gate is the start precondition (flip.gate_ok). It is checked
@@ -1047,7 +1046,7 @@ def single_nat_dmz(
 
     verifiers = stage_verifiers or {}
 
-    # FIX-e: a non-Bell ISP's passthrough yields a NORMAL public lease (no Bell /1
+    # A non-Bell ISP's passthrough yields a NORMAL public lease (no Bell /1
     # poison), so the self-healing /32 armor is unnecessary — skip the deploy
     # (``stage_armor``) and the post-cutover confirm (``apply_armor``) entirely. The
     # poison gate (above) is relaxed to accept any public prefix for the same flag.
@@ -1078,7 +1077,7 @@ def single_nat_dmz(
                 # skipped stage must be marked done to move on) WITHOUT any host contact.
                 done.append(nxt)
                 continue
-            # FIX-3: the fail-closed prevent-interlock fires AT the DMZ-engage moment
+            # The fail-closed prevent-interlock fires AT the DMZ-engage moment
             # — immediately before the irreversible set() — re-sampling (OOB live,
             # armor staged, rollback staged) right now. A refusal raises before the
             # DMZ is ever touched, so guarded_apply unwinds on the disengaged baseline.

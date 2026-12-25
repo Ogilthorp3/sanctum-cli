@@ -1,6 +1,6 @@
 """Pin that ``screen_time`` reads the Firewalla bridge through the provider.
 
-Task-3 contract: ``sanctum_cli.commands.screen_time`` must consume
+The contract: ``sanctum_cli.commands.screen_time`` must consume
 :class:`sanctum_cli.devices.firewalla.FirewallaProvider` for its bridge access
 instead of its own private httpx plumbing. These tests assert the *routing* —
 that screen_time's ``_fetch_bridge_json`` delegates to the provider's

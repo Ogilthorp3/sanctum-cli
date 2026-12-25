@@ -344,7 +344,7 @@ def test_doctor_source_has_no_hardcoded_operator_home() -> None:
 
     from sanctum_cli.commands import doctor
 
-    assert "/Users/" + "be" + "rt" not in Path(doctor.__file__).read_text(encoding="utf-8")
+    assert "/Users/" not in Path(doctor.__file__).read_text(encoding="utf-8")
 
 
 def test_doctor_restic_check_accepts_zero_tcc_backup_receipt() -> None:
@@ -353,7 +353,7 @@ def test_doctor_restic_check_accepts_zero_tcc_backup_receipt() -> None:
 
     tcc_err = _completed(
         returncode=1,
-        stderr="Fatal: open /Volumes/Ark/sanctum-restic/config: operation not permitted",
+        stderr="Fatal: open /Volumes/Backup/sanctum-restic/config: operation not permitted",
     )
     fake_receipt = RemovableVolumeBackupReceipt(
         last_snapshot_iso="2026-12-08T10:00:00+00:00",
@@ -369,6 +369,6 @@ def test_doctor_restic_check_accepts_zero_tcc_backup_receipt() -> None:
             return_value=fake_receipt,
         ),
     ):
-        row = doctor._restic_check("/Volumes/Ark/sanctum-restic", "pw")
+        row = doctor._restic_check("/Volumes/Backup/sanctum-restic", "pw")
     assert row.status == "OPERATIONAL"
     assert "SanctumBackup log" in (row.detail or "")

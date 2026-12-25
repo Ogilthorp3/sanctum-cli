@@ -411,7 +411,7 @@ def test_bootout_uses_gui_domain_for_launchagent(tmp_path: Path) -> None:
     assert booted == [f"gui/{os.getuid()}/com.sanctum.shipbar-test-agent"]
 
 
-# ── H-CLI-6 & H-CLI-7: mint stdin + purge confirm/allowlist/symlink ───
+# ── Mint stdin + purge confirm/allowlist/symlink ───
 
 
 def test_real_keychain_mint_delegates_to_keychain_write_and_wraps_error(

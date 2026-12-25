@@ -22,11 +22,11 @@ The stages, in order (:data:`FLIP_STAGES`):
 2. ``wan_dhcp``      — put the hub's WAN into DHCP/PPPoE-passthrough so the
                        downstream router can obtain the public lease.
 3. ``stage_armor``   — install + verify the self-healing ``/32`` armor on the box
-                       WHILE THE LAN IS STILL HEALTHY (FIX-2), so the supersede is
+                       WHILE THE LAN IS STILL HEALTHY, so the supersede is
                        already in place when the post-DMZ lease arrives. The armor
-                       MUST be staged before DMZ engages — on 2026-06-26 it landed
-                       AFTER the reboot, so the box pulled Bell's poison ``/1``
-                       un-armored and the LAN collapsed.
+                       MUST be staged before DMZ engages. After the reboot it is
+                       too late: the box pulls Bell's poison ``/1`` un-armored
+                       and the LAN collapses.
 4. ``enable_dmz``    — engage Bell Advanced DMZ (the bridge-equivalent single-NAT).
 5. ``hub_reboot``    — reboot the hub so the new WAN/DMZ config takes effect.
 6. ``observe_lease`` — read the downstream router's new WAN lease + classify it.
@@ -55,9 +55,9 @@ if TYPE_CHECKING:
 FLIP_STAGES: tuple[str, ...] = (
     "preflight",
     "wan_dhcp",
-    # FIX-2: the /32 armor is STAGED (deployed + structurally verified) while the LAN
+    # The /32 armor is STAGED (deployed + structurally verified) while the LAN
     # is still healthy, BEFORE Advanced DMZ engages and the hub reboots — so the box
-    # never pulls Bell's poison /1 lease un-armored (the 06-26 LAN-collapse window).
+    # never pulls Bell's poison /1 lease un-armored (that collapses the LAN).
     "stage_armor",
     "enable_dmz",
     "hub_reboot",
@@ -124,14 +124,14 @@ def should_retry_apipa(observed_class: str, attempt: int) -> bool:
     return attempt == 1 and observed_class in _RETRYABLE_LEASE_CLASSES
 
 
-# ── settle/poll brain (FIX a): wait THROUGH the normal post-reboot hub-dark window
+# ── settle/poll brain: wait THROUGH the normal post-reboot hub-dark window
 #
 # Engaging Advanced DMZ + rebooting the hub leaves the downstream WAN dark for the
 # normal 2-5 min hub-reboot window (apipa/none) before the public lease arrives.
 # The old single-shot observe_lease raced that window and false-failed a cutover
 # that would have succeeded. :func:`settle_poll_decision` is the PURE decision the
 # bounded poll consults each tick: it distinguishes "still settling within the
-# window" from "hard fail past the bound" — the (a) contract — and NEVER masks a
+# window" from "hard fail past the bound", and NEVER masks a
 # genuine failure (``double_nat`` fails at once; a transient that survives the whole
 # window fails at the bound). It takes ``elapsed_s`` (no clock of its own) so every
 # branch is exercised with a hostile fixture.
@@ -217,14 +217,14 @@ def settle_poll_decision(
     )
 
 
-# ── box-op dark-window ride (FIX a-2): an ACTIVE post-reboot box op must RIDE the
+# ── box-op dark-window ride: an ACTIVE post-reboot box op must RIDE the
 #    hub-reboot dark window, not single-shot through it ──────────────────────────
 #
 # ``settle_poll_decision`` rides the dark window for the OBSERVE (a lease-class read).
 # But the two ACTIVE box ops — the ``wan_dhcp`` re-lease and the rollback's
 # ``dhcp_release`` — were single SSH attempts: the instant the box's WAN→Tailscale was
 # down during the 2-5 min hub-reboot window, the op's transport timed out and the stage
-# / the rollback false-failed (the 2026-06-27 "ROLLBACK FAILED, half-applied"). The
+# / the rollback false-failed ("ROLLBACK FAILED, half-applied"). The
 # fix rides those ops through the window with the SAME bounded-poll machinery, but the
 # signal is the box's REACHABILITY (did the op's transport succeed) rather than a lease
 # class. :func:`box_op_retry_decision` is the PURE decision the ride consults AFTER a
@@ -287,7 +287,7 @@ def classify_wan_ip(wan_ip: str | None) -> str:
 
     A faithful Python port of the armor kit's ``classify_wan_ip``
     (``sanctum-singlenat-armor/lib/singlenat-eval.sh``) so the CLI cutover and the
-    on-box self-heal classify a lease IDENTICALLY (Contracts at the Boundary — the
+    on-box self-heal classify a lease IDENTICALLY (the
     two must never drift). Returns exactly one of:
 
     * ``"none"``       — empty/no lease or ``0.0.0.0`` (the router pulled nothing);
@@ -333,14 +333,14 @@ def _is_rfc1918(wan_ip: str) -> bool:
     return False
 
 
-# ── netmask/route poison gate (FIX c): a "public" lease can still be poisoned ───
+# ── netmask/route poison gate: a "public" lease can still be poisoned ───
 #
 # Bell's Advanced DMZ hands the WAN a PUBLIC IP carrying a /1 netmask whose on-link
 # 0.0.0.0/1 route overlaps the 1-127.x LAN and collapses forwarding. The /32 armor's
 # supersede pins the WAN to /32 + an on-link gateway. ``classify_wan_ip`` reads only
 # the bare IPv4 (``lease_observe`` strips the prefix), so a "public" lease that is
 # actually carrying the poison — the /32 armor NOT holding — would commit GREEN on a
-# dead LAN. This is the exact 2026-06-26 condition. :func:`evaluate_wan_poison` is
+# dead LAN. :func:`evaluate_wan_poison` is
 # the PURE gate the observe_lease seam consults before committing a "public" lease:
 # committable IFF the armor is provably holding (WAN pinned to /32 AND no 0.0.0.0/1
 # route). Authored from the consumer's real artifact (`ip -4 -o addr show` /
@@ -406,7 +406,7 @@ def evaluate_wan_poison(
 ) -> PoisonVerdict:
     """Is a "public" WAN lease SAFE to commit, or is it carrying Bell's /1 poison?
 
-    ``requires_slash32_armor`` is the per-playbook gate (FIX-e). It is True ONLY for
+    ``requires_slash32_armor`` is the per-playbook gate. It is True ONLY for
     the Bell Advanced-DMZ cutover, whose public lease can still be carrying the /1
     poison if the ``/32`` armor did not hold; for every other ISP it is False (the
     passthrough yields a NORMAL public lease — there is no /1 poison to supersede).
@@ -462,7 +462,7 @@ def evaluate_wan_poison(
     return PoisonVerdict(committable=True, reason=ok_reason)
 
 
-# ── box preflight (FIX-f): the box must be CAPABLE of the cutover's ops ────────
+# ── box preflight: the box must be CAPABLE of the cutover's ops ────────
 #
 # The cutover's ACTIVE box ops (``wan_dhcp`` re-lease, the rollback's ``dhcp_release``)
 # run ``sudo dhclient <wan>`` over the key-SSH transport. Two box-side capabilities
@@ -527,7 +527,7 @@ def gate_ok(out_of_band_reachable: bool) -> bool:
 
     The cutover briefly drops the WAN, and a misstep can leave the hub
     unreachable over the very link the flip is changing. The attended-only
-    safety contract requires an out-of-band path (e.g. the Mini jump host on a
+    safety contract requires an out-of-band path (e.g. the jump host on a
     separate link, or physical access) to recover the hub if the cutover
     strands it — so without that path the gate refuses and the flip never
     starts. Pure boolean precondition; the caller decides *how* it learned
@@ -536,14 +536,14 @@ def gate_ok(out_of_band_reachable: bool) -> bool:
     return out_of_band_reachable
 
 
-# ── the prevent-interlock (FIX-3): a fail-closed gate AT the DMZ-engage moment ─
+# ── the prevent-interlock: a fail-closed gate AT the DMZ-engage moment ─
 #
 # ``gate_ok`` is the cheap START precondition checked once. The interlock is the
 # AUTHORITATIVE gate evaluated AT THE MOMENT DMZ is engaged (the irreversible step
 # that hands the WAN to Bell's DMZ), so it reflects state *right then* — a channel
-# can die between preflight and engage. On 2026-06-26 the cutover engaged DMZ with
-# NO armor staged and only a LAN-bound recovery channel that died with the LAN; the
-# interlock refuses to engage unless all three of those holes are closed.
+# can die between preflight and engage. With NO armor
+# staged and only a LAN-bound recovery channel, that channel dies with the LAN; the
+# interlock refuses to engage unless all three preconditions hold.
 
 # The stage(s) whose mutation is guarded by :func:`evaluate_interlock`. ``enable_dmz``
 # is the irreversible "hand the WAN to Bell's DMZ" step — the one that must never
@@ -573,10 +573,10 @@ def evaluate_interlock(
 
     * ``oob_channel_live`` — the LAN-INDEPENDENT out-of-band channel (the
       Tailscale-on-box path) is proven-live, so a cutover that drops the LAN can
-      still be recovered. (06-26: the LAN-bound channel died with the LAN.)
+      still be recovered. (A LAN-bound channel dies with the LAN.)
     * ``armor_staged`` — the self-healing ``/32`` armor is already staged on the
       box, so Bell's poison ``/1`` lease is superseded the instant it arrives.
-      (06-26: armor was installed AFTER the reboot — too late.)
+      (Armor that is installed AFTER the reboot is too late.)
     * ``rollback_staged`` — a rollback baseline is captured, so a failed engage can
       be unwound.
 

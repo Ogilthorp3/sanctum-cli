@@ -1,4 +1,4 @@
-"""Unit tests for shared restic environment builder (CRIT-02)."""
+"""Unit tests for shared restic environment builder."""
 
 from __future__ import annotations
 
@@ -132,9 +132,9 @@ def test_removable_volume_tcc_receipt_fresh_stale_and_fail_closed(tmp_path: Path
     snap_str = (now_local - timedelta(hours=6)).strftime("%Y-%m-%d %H:%M:%S")
     log_file.write_text(
         f"""\
-[sanctum-backup 20261208-050005] → Ark backup (/Volumes/FakeArk/sanctum-restic)
+[sanctum-backup 20261208-050005] → Disk backup (/Volumes/FakeDisk/sanctum-restic)
 snapshot 2a327c49 saved
-[sanctum-backup 20261208-050005] → Ark recent snapshots:
+[sanctum-backup 20261208-050005] → Disk recent snapshots:
 2a327c49  {snap_str}  host.lan  daily   31.208 GiB
 -------------------------------------------------------------
 88 snapshots
@@ -145,8 +145,8 @@ snapshot 2a327c49 saved
 
     with patch.object(Path, "is_dir", return_value=True):
         rec = removable_volume_tcc_receipt(
-            "/Volumes/FakeArk/sanctum-restic",
-            "Fatal: unable to open config file: open /Volumes/FakeArk/sanctum-restic/config: operation not permitted",
+            "/Volumes/FakeDisk/sanctum-restic",
+            "Fatal: unable to open config file: open /Volumes/FakeDisk/sanctum-restic/config: operation not permitted",
             log_path=log_file,
             now=now_local.astimezone(UTC),
         )
@@ -157,7 +157,7 @@ snapshot 2a327c49 saved
         # Non-TCC errors (e.g., wrong password) MUST fail closed.
         assert (
             removable_volume_tcc_receipt(
-                "/Volumes/FakeArk/sanctum-restic",
+                "/Volumes/FakeDisk/sanctum-restic",
                 "Fatal: wrong password or no key found",
                 log_path=log_file,
                 now=now_local.astimezone(UTC),
@@ -170,17 +170,17 @@ snapshot 2a327c49 saved
         truncated_log = tmp_path / "truncated-backup.log"
         truncated_log.write_text(
             f"""\
-[sanctum-backup 20261208-050005] → Ark backup (/Volumes/FakeArk/sanctum-restic)
-[sanctum-backup 20261208-050005] → Ark recent snapshots:
+[sanctum-backup 20261208-050005] → Disk backup (/Volumes/FakeDisk/sanctum-restic)
+[sanctum-backup 20261208-050005] → Disk recent snapshots:
 2a327c49  {snap_str}  host.lan  daily   31.208 GiB
 88 snapshots
-[sanctum-backup 20261209-050005] → Ark backup (/Volumes/FakeArk/sanctum-restic)
+[sanctum-backup 20261209-050005] → Disk backup (/Volumes/FakeDisk/sanctum-restic)
 """,
             encoding="utf-8",
         )
         assert (
             removable_volume_tcc_receipt(
-                "/Volumes/FakeArk/sanctum-restic",
+                "/Volumes/FakeDisk/sanctum-restic",
                 "operation not permitted",
                 log_path=truncated_log,
                 now=now_local.astimezone(UTC),
@@ -192,13 +192,13 @@ snapshot 2a327c49 saved
         failed_log = tmp_path / "failed-backup.log"
         failed_log.write_text(
             log_file.read_text(encoding="utf-8")
-            + "[sanctum-backup 20261209-050005] → Ark backup (/Volumes/FakeArk/sanctum-restic)\n"
-            + "[sanctum-backup 20261209-050010] WARN: Ark backup FAILED (rc=1)\n",
+            + "[sanctum-backup 20261209-050005] → Disk backup (/Volumes/FakeDisk/sanctum-restic)\n"
+            + "[sanctum-backup 20261209-050010] WARN: Disk backup FAILED (rc=1)\n",
             encoding="utf-8",
         )
         assert (
             removable_volume_tcc_receipt(
-                "/Volumes/FakeArk/sanctum-restic",
+                "/Volumes/FakeDisk/sanctum-restic",
                 "operation not permitted",
                 log_path=failed_log,
                 now=now_local.astimezone(UTC),
@@ -210,7 +210,7 @@ snapshot 2a327c49 saved
     with patch.object(Path, "is_dir", return_value=False):
         assert (
             removable_volume_tcc_receipt(
-                "/Volumes/FakeArk/sanctum-restic",
+                "/Volumes/FakeDisk/sanctum-restic",
                 "operation not permitted",
                 log_path=log_file,
                 now=now_local.astimezone(UTC),
@@ -219,19 +219,19 @@ snapshot 2a327c49 saved
         )
 
     # Multi-megabyte Sunday GFS `restic forget --prune` path tables (>256 KiB, e.g. 2.2 MiB)
-    # between `→ Ark backup` and `→ Ark recent snapshots:` MUST still locate the run start
+    # between `→ Disk backup` and `→ Disk recent snapshots:` MUST still locate the run start
     # via backward chunk scanning, while still failing closed if a later run logged FAILED.
     sunday_gfs_padding = (" " * 80 + "/Users/operator/Projects/repo-data-chunk\n") * 20_000
     assert len(sunday_gfs_padding.encode("utf-8")) > 2_000_000
     sunday_log = tmp_path / "sunday-gfs-backup.log"
     sunday_log.write_text(
         f"""\
-[sanctum-backup 20261220-050006] → Ark backup (/Volumes/FakeArk/sanctum-restic)
+[sanctum-backup 20261220-050006] → Disk backup (/Volumes/FakeDisk/sanctum-restic)
 snapshot f83ff898 saved
-[sanctum-backup 20261220-050006] WARN: Ark backup completed with non-fatal read warnings (rc=3, snapshot saved)
-[sanctum-backup 20261220-050006] → Ark forget+prune (Sunday — GFS 7d/4w/12m)
+[sanctum-backup 20261220-050006] WARN: Disk backup completed with non-fatal read warnings (rc=3, snapshot saved)
+[sanctum-backup 20261220-050006] → Disk forget+prune (Sunday — GFS 7d/4w/12m)
 {sunday_gfs_padding}
-[sanctum-backup 20261220-050006] → Ark recent snapshots:
+[sanctum-backup 20261220-050006] → Disk recent snapshots:
 f83ff898  {snap_str}  sanctum-hub.local  daily   37.082 GiB
 -------------------------------------------------------------
 1 snapshots
@@ -241,8 +241,8 @@ f83ff898  {snap_str}  sanctum-hub.local  daily   37.082 GiB
     )
     with patch.object(Path, "is_dir", return_value=True):
         sunday_rec = removable_volume_tcc_receipt(
-            "/Volumes/FakeArk/sanctum-restic",
-            "Fatal: unable to open config file: open /Volumes/FakeArk/sanctum-restic/config: operation not permitted",
+            "/Volumes/FakeDisk/sanctum-restic",
+            "Fatal: unable to open config file: open /Volumes/FakeDisk/sanctum-restic/config: operation not permitted",
             log_path=sunday_log,
             now=now_local.astimezone(UTC),
         )
@@ -253,20 +253,20 @@ f83ff898  {snap_str}  sanctum-hub.local  daily   37.082 GiB
         # Exact 256 KiB chunk-boundary straddle: `[sanctum-backup ...]` prefix sits just before
         # `read_start` while `backup (<repo>)` lands in the current chunk.
         tail_body = (
-            f"[sanctum-backup 20261220-050006] → Ark backup (/Volumes/FakeArk/sanctum-restic)\n"
+            f"[sanctum-backup 20261220-050006] → Disk backup (/Volumes/FakeDisk/sanctum-restic)\n"
             f"snapshot f83ff898 saved\n"
-            f"[sanctum-backup 20261220-050006] → Ark recent snapshots:\n"
+            f"[sanctum-backup 20261220-050006] → Disk recent snapshots:\n"
             f"f83ff898  {snap_str}  sanctum-hub.local  daily   37.082 GiB\n"
             f"1 snapshots\n"
         )
         tail_bytes = tail_body.encode("utf-8")
-        needle_offset_in_line = tail_bytes.index(b"backup (/Volumes/FakeArk/sanctum-restic)")
+        needle_offset_in_line = tail_bytes.index(b"backup (/Volumes/FakeDisk/sanctum-restic)")
         # Pad after tail_body so `(size - 262_144)` lands right inside the `[sanctum-backup ...]` prefix!
         pad_after = b"#" * (262_144 - (len(tail_bytes) - (needle_offset_in_line - 5))) + b"\n"
         straddle_log = tmp_path / "straddle-backup.log"
         straddle_log.write_bytes(b"old-line\n" + tail_bytes + pad_after)
         straddle_rec = removable_volume_tcc_receipt(
-            "/Volumes/FakeArk/sanctum-restic",
+            "/Volumes/FakeDisk/sanctum-restic",
             "operation not permitted",
             log_path=straddle_log,
             now=now_local.astimezone(UTC),

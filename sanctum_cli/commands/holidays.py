@@ -205,7 +205,7 @@ def parse_iso_date(raw: str, *, field: str = "date") -> date:
     if not _DATE_RE.match(text):
         raise UserError(
             f"invalid {field} {raw!r}",
-            fix="expected YYYY-MM-DD (for example 2027-01-04)",
+            fix="expected YYYY-MM-DD (for example 2027-05-18)",
         )
     try:
         return date.fromisoformat(text)
@@ -297,7 +297,7 @@ def parse_ics(text: str, *, include_all: bool = False) -> list[HolidayEntry]:
     """Parse RFC 5545 iCalendar (``.ics``) into :class:`HolidayEntry` items.
 
     All-day events follow RFC 5545 exclusive ``DTEND`` semantics (e.g.,
-    ``DTSTART:20270104`` + ``DTEND:20270105`` yields a single day ``2027-01-04``).
+    ``DTSTART:20270518`` + ``DTEND:20270519`` yields a single day ``2027-05-18``).
     """
     lines = _unfold_ics_lines(text)
     events: list[dict[str, tuple[str, str]]] = []

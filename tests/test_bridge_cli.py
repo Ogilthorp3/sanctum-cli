@@ -173,9 +173,9 @@ def test_bridge_upload_happy_path(tmp_path):
                     "bridge",
                     "upload",
                     str(f),
-                    "Deals/Example/Memos",
+                    "Projects/Example/Memos",
                     "--doc-type",
-                    "investment-memo",
+                    "report",
                     "--if-exists",
                     "version",
                 ],
@@ -213,9 +213,9 @@ def test_bridge_upload_warns_when_metadata_not_applied(tmp_path):
                     "bridge",
                     "upload",
                     str(f),
-                    "Deals/X",
+                    "Projects/X",
                     "--doc-type",
-                    "investment-memo",
+                    "report",
                 ],
             )
     finally:
@@ -246,12 +246,12 @@ def test_bridge_children_lists_entries():
                                 "child_count": 4,
                             },
                             {
-                                "name": "term-sheet.pdf",
+                                "name": "notes.pdf",
                                 "drive_item_id": "D1",
                                 "is_folder": False,
                                 "is_file": True,
                                 "size": 2048,
-                                "web_url": "https://sp/ts.pdf",
+                                "web_url": "https://sp/notes.pdf",
                                 "last_modified": "2026-05-02T00:00:00Z",
                                 "child_count": None,
                             },
@@ -260,12 +260,12 @@ def test_bridge_children_lists_entries():
                     },
                 )
             )
-            r = runner.invoke(app, ["bridge", "children", "Deals/Example"])
+            r = runner.invoke(app, ["bridge", "children", "Projects/Example"])
     finally:
         _exit_all(patches)
     assert r.exit_code == 0, r.output
     assert "Memos" in r.output
-    assert "term-sheet.pdf" in r.output
+    assert "notes.pdf" in r.output
 
 
 def test_bridge_children_json():
@@ -278,7 +278,7 @@ def test_bridge_children_json():
                     200, json={"children": [], "truncated": True}
                 )
             )
-            r = runner.invoke(app, ["bridge", "children", "Deals", "--json"])
+            r = runner.invoke(app, ["bridge", "children", "Projects", "--json"])
     finally:
         _exit_all(patches)
     assert r.exit_code == 0, r.output
@@ -337,7 +337,7 @@ def test_bridge_download_writes_bytes_to_out(tmp_path):
             )
             r = runner.invoke(
                 app,
-                ["bridge", "download", "Deals/Example/memo.txt", "--out", str(out)],
+                ["bridge", "download", "Projects/Example/memo.txt", "--out", str(out)],
             )
     finally:
         _exit_all(patches)
@@ -357,7 +357,7 @@ def test_bridge_download_extract_text_prints_text(tmp_path):
                 "size": 2,
                 "content_type": "application/pdf",
                 "extracted": True,
-                "text": "Example term sheet body",
+                "text": "Example text",
             },
         )
 
@@ -368,12 +368,12 @@ def test_bridge_download_extract_text_prints_text(tmp_path):
             rx.post("https://bridge.test/sharepoint/download").mock(side_effect=handle)
             r = runner.invoke(
                 app,
-                ["bridge", "download", "Deals/ts.pdf", "--extract-text"],
+                ["bridge", "download", "Projects/notes.pdf", "--extract-text"],
             )
     finally:
         _exit_all(patches)
     assert r.exit_code == 0, r.output
-    assert "Example term sheet body" in r.output
+    assert "Example text" in r.output
     assert b'"extract_text":true' in captured["body"]
 
 
@@ -387,7 +387,7 @@ def test_bridge_rename_happy_path():
             json={
                 "drive_item_id": "01ITEM",
                 "web_url": "https://sp/renamed",
-                "name": "investment-memo.docx",
+                "name": "report.docx",
             },
         )
 
@@ -401,19 +401,19 @@ def test_bridge_rename_happy_path():
                 [
                     "bridge",
                     "rename",
-                    "Deals/Example/Memos/draft.docx",
-                    "investment-memo.docx",
+                    "Projects/Example/Memos/draft.docx",
+                    "report.docx",
                 ],
             )
     finally:
         _exit_all(patches)
     assert r.exit_code == 0, r.output
     assert "renamed" in r.output
-    assert "investment-memo.docx" in r.output
+    assert "report.docx" in r.output
     assert "01ITEM" in r.output
     body = captured["body"]
-    assert b'"path":"Deals/Example/Memos/draft.docx"' in body
-    assert b'"new_name":"investment-memo.docx"' in body
+    assert b'"path":"Projects/Example/Memos/draft.docx"' in body
+    assert b'"new_name":"report.docx"' in body
 
 
 def test_bridge_rename_json():
@@ -433,7 +433,7 @@ def test_bridge_rename_json():
             )
             r = runner.invoke(
                 app,
-                ["bridge", "rename", "Deals/old.docx", "new.docx", "--json"],
+                ["bridge", "rename", "Projects/old.docx", "new.docx", "--json"],
             )
     finally:
         _exit_all(patches)
@@ -471,7 +471,7 @@ def test_bridge_rename_rejects_new_name_with_slash_client_side():
     try:
         r = runner.invoke(
             app,
-            ["bridge", "rename", "Deals/memo.docx", "sub/new.docx"],
+            ["bridge", "rename", "Projects/memo.docx", "sub/new.docx"],
         )
     finally:
         _exit_all(patches)
@@ -499,16 +499,16 @@ def test_bridge_search_lists_hits():
                                 "is_file": False,
                                 "size": 0,
                                 "web_url": "https://sp/Example",
-                                "parent_path": "Deals",
+                                "parent_path": "Projects",
                             },
                             {
-                                "name": "term-sheet.pdf",
+                                "name": "notes.pdf",
                                 "drive_item_id": "D1",
                                 "is_folder": False,
                                 "is_file": True,
                                 "size": 2048,
-                                "web_url": "https://sp/ts.pdf",
-                                "parent_path": "Deals/Example",
+                                "web_url": "https://sp/notes.pdf",
+                                "parent_path": "Projects/Example",
                             },
                         ],
                         "truncated": False,
@@ -520,9 +520,9 @@ def test_bridge_search_lists_hits():
         _exit_all(patches)
     assert r.exit_code == 0, r.output
     assert "Example" in r.output
-    assert "term-sheet.pdf" in r.output
-    # parent_path is surfaced — the keystone for locating a deal folder.
-    assert "Deals" in r.output
+    assert "notes.pdf" in r.output
+    # parent_path is surfaced — the keystone for locating a folder.
+    assert "Projects" in r.output
 
 
 def test_bridge_search_scoped_sends_folder_and_top():
@@ -539,13 +539,13 @@ def test_bridge_search_scoped_sends_folder_and_top():
             rx.post("https://bridge.test/sharepoint/search").mock(side_effect=handle)
             r = runner.invoke(
                 app,
-                ["bridge", "search", "memo", "--folder", "Deals/Example", "--top", "5"],
+                ["bridge", "search", "memo", "--folder", "Projects/Example", "--top", "5"],
             )
     finally:
         _exit_all(patches)
     assert r.exit_code == 0, r.output
     body = captured["body"]
-    assert b'"folder_path":"Deals/Example"' in body
+    assert b'"folder_path":"Projects/Example"' in body
     assert b'"top":5' in body
 
 
@@ -581,7 +581,7 @@ def test_bridge_search_warns_when_truncated():
                                 "is_file": True,
                                 "size": 1,
                                 "web_url": "https://sp/x",
-                                "parent_path": "Deals",
+                                "parent_path": "Projects",
                             }
                         ],
                         "truncated": True,
@@ -605,7 +605,7 @@ def test_bridge_delete_requires_yes_flag():
     _enter_all(patches)
     try:
         # No respx mock: if the command hits the network, the test fails loudly.
-        r = runner.invoke(app, ["bridge", "delete", "Deals/Example/old.docx"])
+        r = runner.invoke(app, ["bridge", "delete", "Projects/Example/old.docx"])
     finally:
         _exit_all(patches)
     assert r.exit_code != 0
@@ -617,20 +617,20 @@ def test_bridge_delete_with_yes_happy_path():
 
     def handle(request: httpx.Request) -> httpx.Response:
         captured["body"] = request.content
-        return httpx.Response(200, json={"deleted": True, "path": "Deals/Example/old.docx"})
+        return httpx.Response(200, json={"deleted": True, "path": "Projects/Example/old.docx"})
 
     patches = _patches()
     _enter_all(patches)
     try:
         with respx.mock(assert_all_called=False) as rx:
             rx.post("https://bridge.test/sharepoint/delete").mock(side_effect=handle)
-            r = runner.invoke(app, ["bridge", "delete", "Deals/Example/old.docx", "--yes"])
+            r = runner.invoke(app, ["bridge", "delete", "Projects/Example/old.docx", "--yes"])
     finally:
         _exit_all(patches)
     assert r.exit_code == 0, r.output
     assert "deleted" in r.output.lower()
     assert "recycle bin" in r.output.lower()
-    assert b'"path":"Deals/Example/old.docx"' in captured["body"]
+    assert b'"path":"Projects/Example/old.docx"' in captured["body"]
 
 
 def test_bridge_delete_blocked_path_surfaces_error():
@@ -665,7 +665,7 @@ def test_bridge_move_happy_path():
                 "drive_item_id": "src-id",
                 "web_url": "https://sp/moved",
                 "name": "memo.docx",
-                "parent_path": "Deals/Archive",
+                "parent_path": "Projects/Archive",
             },
         )
 
@@ -676,16 +676,16 @@ def test_bridge_move_happy_path():
             rx.post("https://bridge.test/sharepoint/move").mock(side_effect=handle)
             r = runner.invoke(
                 app,
-                ["bridge", "move", "Deals/Example/memo.docx", "Deals/Archive"],
+                ["bridge", "move", "Projects/Example/memo.docx", "Projects/Archive"],
             )
     finally:
         _exit_all(patches)
     assert r.exit_code == 0, r.output
     assert "moved" in r.output
-    assert "Deals/Archive" in r.output
+    assert "Projects/Archive" in r.output
     body = captured["body"]
-    assert b'"path":"Deals/Example/memo.docx"' in body
-    assert b'"dest_folder":"Deals/Archive"' in body
+    assert b'"path":"Projects/Example/memo.docx"' in body
+    assert b'"dest_folder":"Projects/Archive"' in body
     assert b'"new_name":null' in body
 
 
@@ -700,7 +700,7 @@ def test_bridge_move_with_name():
                 "drive_item_id": "src-id",
                 "web_url": "https://sp/moved",
                 "name": "final.docx",
-                "parent_path": "Deals/Archive",
+                "parent_path": "Projects/Archive",
             },
         )
 
@@ -711,7 +711,7 @@ def test_bridge_move_with_name():
             rx.post("https://bridge.test/sharepoint/move").mock(side_effect=handle)
             r = runner.invoke(
                 app,
-                ["bridge", "move", "Deals/memo.docx", "Deals/Archive", "--name", "final.docx"],
+                ["bridge", "move", "Projects/memo.docx", "Projects/Archive", "--name", "final.docx"],
             )
     finally:
         _exit_all(patches)
@@ -732,12 +732,12 @@ def test_bridge_move_json():
                         "drive_item_id": "src-id",
                         "web_url": "https://sp/moved",
                         "name": "memo.docx",
-                        "parent_path": "Deals/Archive",
+                        "parent_path": "Projects/Archive",
                     },
                 )
             )
             r = runner.invoke(
-                app, ["bridge", "move", "Deals/memo.docx", "Deals/Archive", "--json"]
+                app, ["bridge", "move", "Projects/memo.docx", "Projects/Archive", "--json"]
             )
     finally:
         _exit_all(patches)
@@ -753,7 +753,7 @@ def test_bridge_move_rejects_name_with_slash_client_side():
     try:
         r = runner.invoke(
             app,
-            ["bridge", "move", "Deals/memo.docx", "Deals/Archive", "--name", "sub/new.docx"],
+            ["bridge", "move", "Projects/memo.docx", "Projects/Archive", "--name", "sub/new.docx"],
         )
     finally:
         _exit_all(patches)
@@ -773,7 +773,7 @@ def test_bridge_move_blocked_dest_surfaces_error():
                 )
             )
             r = runner.invoke(
-                app, ["bridge", "move", "Deals/memo.docx", "Random/X"]
+                app, ["bridge", "move", "Projects/memo.docx", "Random/X"]
             )
     finally:
         _exit_all(patches)
@@ -789,7 +789,7 @@ def test_bridge_upload_bad_if_exists_value(tmp_path):
     try:
         r = runner.invoke(
             app,
-            ["bridge", "upload", str(f), "Deals/X", "--if-exists", "wrong"],
+            ["bridge", "upload", str(f), "Projects/X", "--if-exists", "wrong"],
         )
     finally:
         _exit_all(patches)
@@ -827,11 +827,11 @@ def test_bridge_upload_metadata_kv_parsing(tmp_path):
                     "bridge",
                     "upload",
                     str(f),
-                    "Deals/X",
+                    "Projects/X",
                     "-m",
                     "company=Example",
                     "-m",
-                    "stage=IC",
+                    "stage=draft",
                 ],
             )
     finally:
@@ -839,7 +839,7 @@ def test_bridge_upload_metadata_kv_parsing(tmp_path):
     assert r.exit_code == 0, r.output
     body = captured["body"]
     assert b'"company":"Example"' in body
-    assert b'"stage":"IC"' in body
+    assert b'"stage":"draft"' in body
 
 
 @pytest.mark.parametrize("there", [True, False])

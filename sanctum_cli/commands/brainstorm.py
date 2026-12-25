@@ -18,9 +18,9 @@ collapse toward homogeneity *impossible to miss*:
     served from another family (a fallback rung, a hosted model) is ``diverted``.
     Neither is counted as that seat's voice.
 
-WHO ANSWERED is proxyd's word, not the client's guess (2026-09-20 incident:
-council-heretic returned 503 and proxyd answered from council-local-think — HTTP 200
-and the SAME model name in the body, so the client recorded the seat it ASKED, not
+WHO ANSWERED is proxyd's word, not the client's guess (when council-heretic returns
+503, proxyd can answer from council-local-think with HTTP 200 and the SAME model name
+in the body, so a client that reads only the body records the seat it ASKED, not
 the model that ANSWERED):
 
   - Every seat request carries ``x-sanctum-no-fallback: 1`` (the client's own flagged
@@ -45,8 +45,9 @@ the model that ANSWERED):
     genuine and which were only believed to be.
 
 Roster (aligned with OpenClaw agents + proxyd):
-  Yoda=max-thinking (Fable), Windu=spacial (Gemini), Qui-Gon=code (Glimmer :3301),
-  Mundi=finance (Grok), Cilghal=heretic (27B :6669), Jocasta+Mothma=brain (Opus 5).
+  Yoda=max-thinking (Fable), Windu=secure (Gemini), Qui-Gon=code (Glimmer :3301),
+  Mundi=finance (Grok), Cilghal=heretic (27B :6669), Jocasta=crm (local :1337),
+  Mothma=brain (Opus 5).
 
 Seats route through the house smart-router *proxyd* (``:4040``), which owns auth
 and per-seat backend routing. A seat whose model fails or returns empty degrades
@@ -54,8 +55,8 @@ to the always-on local Qwen fallback — the CLIENT's own, explicit second reque
 never proxyd's silent ladder — but only as a flagged last resort, and a duplicate
 family is never counted as new diversity.
 
-Scheduling follows the backends, not the roster (2026-09-19 incident, where
-every Yoda attempt and most Cilghal attempts died to the CLIENT's own clock):
+Scheduling follows the backends, not the roster (else a seat dies to the CLIENT's
+own clock while its backend still works on the answer):
 
   - Each seat waits in a backend LANE. Its budget is sized to what proxyd will
     itself spend on that seat before giving up (council-finance 300 s; council-code,
@@ -74,7 +75,7 @@ every Yoda attempt and most Cilghal attempts died to the CLIENT's own clock):
     budget it lost, and never re-asks a seat proxyd /health reports unhealthy
     (it would only be substituted again).
   - A transport drop is retried ONCE, and only when ``/health`` shows the tunnel
-    actually went down and came back (a client tunnel watchdog restarting the ssh
+    actually went down and came back (a restart of the ssh
     tunnel). A drop while ``/health`` answers at once is proxyd closing the
     response itself — a server-side abort, not re-sent.
   - The heretic seat is STREAMED by default: proxyd's council-heretic entry has no
@@ -259,8 +260,8 @@ SEATS: dict[str, dict[str, str]] = {
         ),
     },
     "Cilghal": {
-        # council-heretic & cilghal-health resolve identically to :6669; kept as
-        # council-heretic default here to honor F1-F10 streaming contract tests.
+        # council-heretic & cilghal-health resolve identically to :6669. The default stays
+        # council-heretic, because tests/test_brainstorm_every_seat.py expects it.
         "model": os.environ.get("CILGHAL_MODEL", "council-heretic"),
         "lens": (
             "You are Cilghal, architect and healer. Focus on system invariants, correctness, and "
@@ -303,9 +304,9 @@ for _name, _seat in SEATS.items():
 
 
 # ─── Lanes: the backend QUEUE a seat's request actually waits in ───
-# bridge    = Claude Max bridge :3456 (claude CLI per request; kills a run at 300 s)
-# agy       = Gemini agy-proxy :6543
-# grok      = grok-oauth-proxy :4200 -> api.x.ai
+# bridge    = a program on :3456 for Claude (one process per request; ends a run at 300 s)
+# agy       = a program on :6543 for Gemini
+# grok      = a program on :4200 for Grok
 # cathedral = sanctum-mlx :1337 AND its ablation port :6669 (ONE process, ONE FIFO)
 # code      = sanctum-mlx :3301 (Glimmer), its own single generation lane
 _LANE_BY_MODEL: dict[str, str] = {
@@ -370,8 +371,8 @@ def _lock_key(lane: str) -> str | None:
 # client has a 120 s read (inactivity) timeout; a non-streamed cathedral request sends
 # no byte until it is done, so it dies there and proxyd serves the fallback rung
 # (council-heretic -> council-local-think: the NON-ablated model). A streamed one gets
-# the cathedral's role chunk at once and a keep-alive every 15 s, queue included
-# (sanctum-mlx server.rs PREFILL_KEEPALIVE_SECS), so that clock never fires.
+# the cathedral's role chunk at once and a keep-alive every 15 s, queue included,
+# so that clock never fires.
 STREAM_MODELS = frozenset(
     s.strip()
     for s in os.environ.get("COUNCIL_STREAM_MODELS", "council-heretic,cilghal-health").split(",")
@@ -380,13 +381,12 @@ STREAM_MODELS = frozenset(
 
 # Per-lane seat budget (seconds): sized to what PROXYD will itself spend on the
 # seat before giving up, plus a margin, so the client is never the first to quit
-# on a request that is still being worked (host proxyd config.yaml, read 2026-09-19):
+# on a request that is still being worked:
 #   bridge     620  council-max-thinking / council-brain ttfb 600, read 900. The
-#                   bridge's own 300 s kill (manager.js DEFAULT_TIMEOUT) starts only
-#                   AFTER a subprocess slot frees (FIFO, CLAUDE_MAX_SUBPROCESS_
-#                   CONCURRENCY default 12), so 300 s + slot wait, bounded by proxyd.
+#                   bridge's own 300 s kill starts only AFTER a subprocess slot
+#                   frees, so 300 s + slot wait, bounded by proxyd.
 #   grok       310  council-finance read/ttfb 300
-#   agy        150  council-spacial has no per-seat timeout -> shared 120 s read
+#   agy        310  council-secure / council-spacial
 #   cathedral  620  council-mlx / council-local-think read/ttfb 600. council-heretic
 #                   has NO read_timeout_secs -> shared 120 s: see STREAM_MODELS.
 #   code       620  council-code read/ttfb 600
@@ -423,9 +423,9 @@ SEAT_TIMEOUT_FLOOR = 30.0
 
 
 # ─── Voice-preservation tuning (env-overridable where noted) ───
-# Qui-Gon joined Windu on 2026-09-20: Glimmer reasons before it answers, does NOT report
-# reasoning tokens, and at the default 900 cap it spent the whole budget thinking — the
-# live seven-seat poll got `content: ""`, finish=length, twice, and then a stand-in.
+# Windu and Qui-Gon have models that reason before they answer. Glimmer does NOT report
+# reasoning tokens, and at the default 900 cap it can spend the whole budget thinking:
+# the answer is then `content: ""` with finish=length.
 THINKING_SEATS = frozenset(
     s.strip() for s in os.environ.get("COUNCIL_THINKING_SEATS", "Windu,Qui-Gon").split(",") if s.strip()
 )
@@ -446,8 +446,8 @@ WRITE_TIMEOUT_S = 30.0
 POOL_TIMEOUT_S = 10.0
 HEALTH_PROBE_TIMEOUT_S = 10.0
 HEALTH_POLL_S = 5.0
-# How long to wait for /health after a transport drop. The client tunnel watchdog
-# brings the ssh tunnel back in ~60-80 s (proxy-tunnel-watchdog.log).
+# How long to wait for /health after a transport drop. A new ssh tunnel can take
+# more than 1 minute.
 DROP_HEALTH_WAIT_S = float(os.environ.get("COUNCIL_DROP_HEALTH_WAIT_S", "120"))
 MIN_RETRY_S = 30.0          # never start a retry / fallback with less budget than this
 # --repoll re-asks a timed-out seat with double the budget it lost, up to this cap.
@@ -1099,8 +1099,8 @@ def _ask(
                         "(the tunnel was up): a server-side abort, not a tunnel drop; not re-sent"))
             kind = Outcome.UNREACHABLE if never_connected else Outcome.DROPPED
             return _Attempt(kind, error=(
-                f"{msg} — connection to proxyd severed, not a seat verdict (the client "
-                f"proxy-tunnel-watchdog restarting the ssh tunnel does this); "
+                f"{msg} — connection to proxyd severed, the seat gave no answer "
+                f"(a restart of the ssh tunnel does this); "
                 f"{drops} retry(ies) after /health"))
 
     def _result(a: _Attempt, candidate: str, *, fallback: bool,
@@ -1421,7 +1421,7 @@ def _failure_fix(results: list[SeatResult]) -> str:
                      "SANCTUM_COUNCIL_TIMEOUT_<LANE>), wait for a calmer host (--wait-load), "
                      "or re-ask just the absent seats (--repoll N)")
     if outcomes & {Outcome.DROPPED, Outcome.UNREACHABLE}:
-        hints.append("the connection to proxyd dropped (proxy-tunnel-watchdog restart?) — "
+        hints.append("the connection to proxyd dropped (did the ssh tunnel restart?) — "
                      "check `curl --cacert ~/.sanctum/certs/ca.crt https://127.0.0.1:4040/health`, then --repoll N")
     if Outcome.TRUNCATED in outcomes:
         hints.append("answers were cut at the token cap — raise --max-tokens")
@@ -1620,8 +1620,8 @@ def _wait_for_load(
 
 
 def _seat_json(r: SeatResult) -> dict[str, Any]:
-    """One seat row. ``response`` holds ONLY the seat's own, complete answer — the DF2
-    senders (and anything else) count a non-empty ``response`` as "this seat answered".
+    """One seat row. ``response`` holds ONLY the seat's own, complete answer: other
+    programs count a non-empty ``response`` as "this seat answered".
     A stand-in's text (client fallback / proxyd diversion) is in ``degraded_response``;
     a cut answer's text is in ``partial_response``. ``provenance_basis`` says whether
     ``provenance`` was PROVEN (``attested``: proxyd's x-sanctum-seated, echoed in
@@ -1667,8 +1667,8 @@ def brainstorm_command(
     ] = None,
     stream: Annotated[
         bool | None, typer.Option("--stream/--no-stream",
-                                  help="Stream every seat / no seat. Default: only the heretic seat, whose "
-                                       "proxyd route has the shared 120 s read ceiling.")
+                                  help="Stream every seat / no seat. Default: only the seat of Cilghal, because "
+                                       "the proxy would cut its answer after 2 minutes of silence.")
     ] = None,
     concurrency: Annotated[
         int, typer.Option("--concurrency", min=0,

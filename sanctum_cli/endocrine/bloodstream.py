@@ -51,8 +51,8 @@ DEFAULT_CHITTI = "http://127.0.0.1:2188"
 DEFAULT_FORCE_FLOW = "http://127.0.0.1:4077"
 
 # ── on-disk bloodstream (the listener-free query surface) ──
-# Daemon-side state lives under ~/.sanctum per the secret-rotator pattern (NOT
-# the synced repo). Overridable for tests via env.
+# Daemon-side state lives under ~/.sanctum, not in the repository.
+# Overridable for tests via env.
 STATE_DIR_ENV = "SANCTUM_ENDOCRINE_DIR"
 _DEFAULT_STATE_DIR = Path("~/.sanctum/state/endocrine").expanduser()
 PANEL_FILENAME = "panel.json"
@@ -233,9 +233,9 @@ def set_creative_mode(on: bool, *, ttl_seconds: int | None = None) -> dict[str, 
 def read_optout() -> bool:
     """Is the durable opt-out marker present? (`sanctum endocrine off` wrote it.)
 
-    A missing/garbage marker means NOT opted out (the default is subscribed,
-    per the 2026-06-15 ON-by-default directive). The per-invocation env
-    SANCTUM_ENDOCRINE=0 still wins over this; it is checked at the call site."""
+    A missing/garbage marker means NOT opted out (the default is subscribed).
+    The per-invocation env SANCTUM_ENDOCRINE=0 still wins over this; it is checked
+    at the call site."""
     try:
         doc = json.loads(optout_path().read_text())
     except (FileNotFoundError, OSError, ValueError, TypeError):

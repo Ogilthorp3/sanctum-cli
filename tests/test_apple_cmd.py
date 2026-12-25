@@ -543,7 +543,7 @@ def test_certs_status_and_frictionless_renew_flow(
 def test_the_certificate_request_names_the_user_of_this_mac(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, full_name: str, expected: str
 ) -> None:
-    """Each request carried the name of the author."""
+    """The request carries the name of the user of this Mac."""
     asked: list[str] = []
     me = apple_dev.pwd.struct_passwd(("zoe", "*", 501, 20, full_name, "/Users/zoe", "/bin/zsh"))
     monkeypatch.setattr(apple_dev.pwd, "getpwuid", lambda _uid: me)

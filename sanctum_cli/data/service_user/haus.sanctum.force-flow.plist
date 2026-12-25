@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>Comment</key>
-  <string>Force Flow — sanctum service principal (wave-1).</string>
+  <string>Force Flow — sanctum service principal.</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>HOME</key>

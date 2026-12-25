@@ -679,8 +679,17 @@ def _parse_aggregate_score(output: str) -> float:
         msg = "could not parse an aggregate score from the eval harness output"
         raise LocalError(
             msg,
-            fix="check the JSON summary emitted by mlx-finetune/scripts/evaluate.py",
+            fix="check the JSON summary that the eval program prints",
         ) from exc
+
+
+#: Names the eval program when it stands somewhere else.
+EVAL_PROGRAM_ENV = "SANCTUM_EVAL_PROGRAM"
+
+
+def eval_program() -> Path:
+    """The program that scores an adapter. It prints its scores as JSON."""
+    return Path(os.environ.get(EVAL_PROGRAM_ENV) or "~/.sanctum/mesh/evaluate.py").expanduser()
 
 
 def mlx_eval_runner(
@@ -691,7 +700,7 @@ def mlx_eval_runner(
 ) -> dict[str, float]:
     """Interim real eval runner: shell out to the autoresearch eval harness.
 
-    Builds the argv for ``~/Projects/mlx-finetune/scripts/evaluate.py`` (the
+    Builds the argv for the eval program of :func:`eval_program` (the
     tiered suite; ``cases`` restricts it to named cases for a fast smoke), runs
     it under the CLI's interpreter, and parses the aggregate into
     ``{"tiered": <float>}``.
@@ -710,7 +719,7 @@ def mlx_eval_runner(
             f"invalid adapter path {raw_adapter!r}",
             fix="adapter path must not start with '-' or contain control characters",
         )
-    harness = Path.home() / "Projects" / "mlx-finetune" / "scripts" / "evaluate.py"
+    harness = eval_program()
     argv = [
         sys.executable,
         str(harness),
@@ -729,8 +738,8 @@ def mlx_eval_runner(
         msg = f"eval harness exited non-zero ({proc.returncode}): {tail or '<no stderr>'}"
         raise LocalError(
             msg,
-            fix="run ~/Projects/mlx-finetune/scripts/evaluate.py directly on the "
-            "adapter to see the full error",
+            fix=f"this check needs an eval program at {harness} (or set {EVAL_PROGRAM_ENV}). "
+            "Run it on the adapter to see the full error.",
         )
     return {"tiered": _parse_aggregate_score(proc.stdout)}
 

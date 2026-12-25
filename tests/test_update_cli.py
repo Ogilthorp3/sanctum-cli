@@ -1,4 +1,4 @@
-"""Regression tests for ``sanctum update`` (M-CLI-5)."""
+"""Regression tests for ``sanctum update``."""
 
 from __future__ import annotations
 

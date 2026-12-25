@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `sanctum browser open my-bank https://forms.example.com` needs no `--allow-domain`. The built-in
   lanes are `apple-dev`, `cloudflare`, `github` and `google`. Any other lane belongs in your file.
 
+### Changed
+
+- **`sanctum linkedin export` writes English column names.** The sheet of the Excel file is `LinkedIn contacts`.
+- **The policy of your tailnet has a place.** Without `tailnet.acl_path` in `~/.sanctum/instance.yaml`,
+  `sanctum tailnet` reads `~/.sanctum/tailnet/acl.hujson`. `sanctum node ha-check`, `node apply-names` and
+  `node apply-names-local` run your scripts in `~/.sanctum/tailnet/tools`.
+- **`sanctum node export-council` needs `--from`, and `sanctum gtm welcome` needs `--city`.** `sanctum gtm audit`
+  without a folder reads the folder you are in, and `sanctum gtm lint` says in plain words what it found.
+- **You choose the program that scores an adapter.** It stands at `~/.sanctum/mesh/evaluate.py`, or where
+  `SANCTUM_EVAL_PROGRAM` says.
+
 ### Fixed
 
 - **After an error of the local proxy, a chat does not send your question a second time.** Before, it
@@ -256,7 +267,7 @@ Updates and services:
   setup.
 - **The uninstall tells you what did not work.** Before, it said "complete" each time. It now also
   stops the Wi-Fi job that versions before 0.15.5 made.
-- **A certificate request of `sanctum apple certs renew` names you.** Before, it named the author.
+- **A certificate request of `sanctum apple certs renew` names you.**
 
 ### Security
 
@@ -300,13 +311,11 @@ Updates and services:
 
 - **Zero-TCC Backup Receipt Scanning (`sanctum backup`)**:
   - Scans `sanctum-backup.log` backwards for Sunday GFS Zero-TCC receipts so `sanctum status` and `sanctum doctor` resolve the latest verified snapshot accurately.
-- **Beta Portability Cleanliness (`sanctum yoda setup`)**:
-  - Replaces example phone placeholder text with a generic E.164 pattern (`+1XXXXXXXXXX`) so DOD-2 portability scans pass cleanly (`beta-readiness-check` `BETA-READY`, `0` failures).
 
 ### Security
 
 - **Rust Engine Suite `rust-v1.0.12`: 165 Formal Proofs Live, Pavlov `:1904` Dual-Engine Reflex, MLX `v0.33.0`, VoxCPM2 48 kHz TTS & Cold-Boot Hardening (`sanctum haus install`, `sanctum haus update`)**:
-  - Advances `DEFAULT_RUST_TAG` to `rust-v1.0.12` (`sanctum-rs@15b0721` + `sanctum-vault@3e1c5aa`, `31` Developer ID signed `arm64` Mach-O binaries, `0` Homebrew dylibs, `0` forbidden `/Users/` strings, Apple notary submission `5ad36902-0068-4f14-a026-142ff8ae4b57`, `SHA-256: 77473652f74686281cf052b9110a226da72594f397a30140911fc3182bc9a299`).
+  - Advances `DEFAULT_RUST_TAG` to `rust-v1.0.12` (`31` Developer ID signed `arm64` Mach-O binaries, `0` Homebrew dylibs, `SHA-256: 77473652f74686281cf052b9110a226da72594f397a30140911fc3182bc9a299`).
   - **Dual formal verification live (`sanctum-verified`, `proxyd`, `sanctum-force-flow`, 8 P0 daemons):** Expands Kani bounded model checks to `37` proofs and Verus Z3 unbounded proofs to `128`, wired live into `BudgetLedger`, proxy A.3/PR-2 invariants, and Force Flow `StandingChain`.
   - **Pavlov `:1904` dual-engine reflex (`sanctum-reflex`, `sanctum-thalamus`, `proxyd`):** Moves Laya System 1 reflex daemon to port `:1904` with primary `421M` plus lazy `laya-multilingual` `322M` routing, `100%` EN/QC-FR dict-criteria accuracy, and Thalamus auto-salience stamping.
   - **MLX `v0.33.0` and Apple Silicon stability (`sanctum-mlx`, `castellan`):** Promotes vendored MLX to `v0.33.0`, eliminates PLE mmap `SIGBUS`, serializes `512`-token AGX prefill chunks, adds Lima `vz` guest RAM accounting in `castellan`, adds opt-in Glimmer 1.5 numeric effort plus direct `to=user` fast path, and retries non-loopback TLS binds during cold boot.
@@ -320,14 +329,14 @@ Updates and services:
 - **Real-IQ & Daily-Ops Benchmark Norm (`sanctum bench`)**:
   - Makes `sanctum-iq-bench` the canonical Sanctum LLM benchmark norm via first-class CLI subcommands (`seats`, `run`, `self-test`, `judge`, `rescore`, `history`, `status`), with `--seat` presets (`sovereign`, `sovereign-direct`, `cathedral`, `quigon`), `--quick` 6-task smoke mode, atomic `.sha256` sidecars, and automatic `iq-history.jsonl` / `iq-latest.json` logging.
 - **Thunderbolt 5 `ds4` Tandem Backend (`sanctum hive tb5`)**:
-  - Adds the `ds4` tandem backend for single-MBP `DeepSeek-V4.1-Flash-1214` serving over TB5 alongside local MLX seats, and prevents stranded peer `sanctum-mlx` workers across cable pull and reconnect.
+  - Adds the `ds4` tandem backend for `DeepSeek-V4.1-Flash-1214` serving over TB5 alongside local MLX seats, and prevents stranded peer `sanctum-mlx` workers across cable pull and reconnect.
 - **Multi-Mac Best-Screen Safari Co-Working (`sanctum safari`)**:
   - Ships hive-aware multi-Mac Safari co-working with `ControlPath=none` and base64-encoded driver invocation for zsh-safe remote SSH execution.
 - **Lean 4 Gated Ulysses Pacts (`sanctum pact`)**:
   - Ships Lean 4 gated Ulysses Pacts CLI and reversible adapters, including direct Firewalla Bridge MAC Slow Lane with self-MAC guard and Home Assistant `endpoints.json` discovery.
 - **Portal Browser & Door 2 Hands Hardening (`sanctum browser`, `sanctum hands`)**:
   - Adds persistent headless mode, a lane for web forms, and portal form actions in `sanctum browser`.
-  - Enforces the Lean 4 `VOICE.md` Turing Gate on WhatsApp, Mail, and Messages `set_value`, adds `--chat` lock plus `whatsapp-off` / `whatsapp-on` kill switch, and prefers the isolated `~/.sanctum/run/hands` socket with legacy fallback.
+  - Checks a text before it goes into WhatsApp, Mail, or Messages (`set_value`), adds `--chat` lock plus `whatsapp-off` / `whatsapp-on` kill switch, and prefers the isolated `~/.sanctum/run/hands` socket with legacy fallback.
 
 ### Fixed
 
@@ -337,9 +346,9 @@ Updates and services:
 ### Security
 
 - **Rust Engine Suite `rust-v1.0.11`: Explicit Inkling-2 Thinking Control, Proxy Thinking-Budget Hygiene & Force Flow Failover (`sanctum haus install`, `sanctum haus update`)**:
-  - Advances `DEFAULT_RUST_TAG` to `rust-v1.0.11` (`sanctum-rs@0525d52` + `sanctum-vault@3e1c5aa`, `31` signed `arm64` Mach-O binaries, `0` forbidden `/Users/` strings, Apple notary submission `1271be6c-6b86-4dbc-8476-b212c793e362`, `SHA-256: 6ca2e246f94a8ae87bff6e89afea216da54a0563c20e80bac91e990c8ff83e55`).
+  - Advances `DEFAULT_RUST_TAG` to `rust-v1.0.11` (`31` signed `arm64` Mach-O binaries, `SHA-256: 6ca2e246f94a8ae87bff6e89afea216da54a0563c20e80bac91e990c8ff83e55`).
   - `sanctum-mlx`: Honors explicit `enable_thinking: false` and `reasoning_effort: "none"` on Inkling-2 via empty thinking-channel plus direct text-channel prefill (`Inkling2ChannelBuffer::new_text()`), eliminating hidden reasoning token burn on direct turns (`+35.2` IQ points on `sanctum bench`, `1.64 s` Fast Ops p50, `0` Deep IQ truncations).
-  - `proxyd`: Skips `min_max_tokens` inflation when callers disable thinking, extends effort and destructive-tool guards to top-level `enable_thinking` and `think`, and records caller and peer class on each usage line (`#67`).
+  - `proxyd`: Skips `min_max_tokens` inflation when callers disable thinking, extends effort and destructive-tool guards to top-level `enable_thinking` and `think`, and records caller and peer class on each usage line.
   - `sanctum-force-flow`: Fails over legacy delivery errors to Signal and retries explicit `NETWORK_FAILURE` errors cleanly.
 
 ## [1.0.19] - 2026-12-14
@@ -349,7 +358,7 @@ Updates and services:
 - **Two-Door macOS TCC Isolation (`sanctum browser` + `sanctum hands` + `sanctum doctor`)**:
   - **Door 1 (`sanctum browser`)**: Ships isolated Portal Browser lanes (`apple-dev`, `github`, `cloudflare`, `google`) with `0` macOS TCC grants, per-lane `0700` profiles and download folders, `*.ts.net` and private-IP guards, `180` s idle auto-close, `0600` JSONL audit (`status`, `audit`, `clean`), and fail-closed `sanctum browser upload`.
   - **Door 2 (`sanctum hands`)**: Ships Unix-socket client for the root-owned Touch ID Accessibility broker (`arm`, `tree`, `act`, `disarm`, `kill`, `audit`), including `--host <exact-https-domain>` origin-locked Safari leases (`safari-off` / `safari-on` config switch) and Two-Door `sanctum doctor` probes.
-- **Apple Developer, APNs, and Zero-Picker Certificate Renewal (`sanctum apple`, `S-23`)**:
+- **Apple Developer, APNs, and Zero-Picker Certificate Renewal (`sanctum apple`)**:
   - Ships `sanctum apple doctor`, `developer`, `asc`, `apns` (auto-inferred Key ID + live Apple JWT verification + `--move`), `screen`, `certs status`, and `certs renew`.
   - `sanctum apple certs renew` mints `Apple Development` automatically via App Store Connect REST API v1 and renews `Developer ID Application` end to end inside the isolated Door 1 `apple-dev` lane after a single sign-in, verifying a strict `codesign` Mach-O canary, retiring replaced expiring copies locally, and zero-shredding temporary keys and CSRs.
 - **GTM X Publishing (`sanctum gtm x-auth`, `x-check`, `publish`)**:
@@ -362,10 +371,10 @@ Updates and services:
 
 ### Security
 
-- **Rust Engine Suite `rust-v1.0.10`: Zero Home-Path Mach-O Gate & Workspace TLS 1.3 Pin (`sanctum haus install`, `sanctum haus update`, `S-32`)**:
-  - Advances `DEFAULT_RUST_TAG` to `rust-v1.0.10` (`sanctum-rs@ab895e1` + `sanctum-vault@3e1c5aa`, `31` signed `arm64` Mach-O binaries, Apple notary submission `0ce7b4d6-908a-4d01-a502-b72accf06c4a`, `SHA-256: 1c88aefda6e499d394ae4524d7c6c153aa7457741ea6acfdd88262ba01a62d95`).
-  - Drops all remaining Rust `/Users/` path strings across every shipped binary (`0` forbidden hits enforced by `pack-rust-suite.sh` fail-closed gate) and pins `.use_rustls_tls()` in `sanctum-triage` against `hybrid-only` TLS 1.3 `X25519MLKEM768` listeners.
-- **Portal Browser Default Idle Window Tightening (`sanctum browser`, `S-20`)**:
+- **Rust Engine Suite `rust-v1.0.10`: Workspace TLS 1.3 Pin (`sanctum haus install`, `sanctum haus update`)**:
+  - Advances `DEFAULT_RUST_TAG` to `rust-v1.0.10` (`31` signed `arm64` Mach-O binaries, `SHA-256: 1c88aefda6e499d394ae4524d7c6c153aa7457741ea6acfdd88262ba01a62d95`).
+  - Pins `.use_rustls_tls()` in `sanctum-triage` against `hybrid-only` TLS 1.3 `X25519MLKEM768` listeners.
+- **Portal Browser Default Idle Window Tightening (`sanctum browser`)**:
   - Lowers `DEFAULT_IDLE_TIMEOUT_SECONDS` from `600` seconds to `180` seconds so idle portal sessions close promptly.
 
 ## [1.0.18] - 2026-12-11
@@ -374,8 +383,8 @@ Updates and services:
 
 - **Founding Circle Anti-Squatter Invite Token (`sanctum hive join --invite`, `SANCTUM_HIVE_INVITE`)**:
   - Passes paired founder invite tokens (`X-Sanctum-Invite` header and `invite_token` payload) to `hive.sanctum.run` so invited operators can mint `Seed #1` and `Founding Circle` (`#2` through `#10`) Sovereign Seals while automated bot squatters fail closed (`HTTP 403 invite_required`).
-- **Go-To-Market Atelier (`sanctum gtm`)**:
-  - Ships `sanctum gtm lint` (zero em/en dashes, zero AI filler vocabulary, `<280`-char X fold budget, and public vendor-ToS safety checks) alongside `pulse`, `audit`, `campaign`, `stunt`, `welcome`, and `brief`.
+- **Public posts (`sanctum gtm`)**:
+  - Ships `sanctum gtm lint` (zero em/en dashes, zero AI filler vocabulary, `<280`-char X fold budget, and a check for names of internal parts) alongside `pulse`, `audit`, `campaign`, `stunt`, `welcome`, and `brief`.
 
 ### Fixed
 
@@ -388,11 +397,11 @@ Updates and services:
 
 - **Rust Engine Suite `rust-v1.0.9`: Post-Quantum Zero-Fallback, Formal JSON-Schema Decoding & Surface Reduction (`sanctum haus install`, `sanctum haus update`)**:
   - `sanctum-triage`: Installs `aws-lc-rs` as the default `rustls` crypto provider so outbound `proxyd /stats` probes negotiate `TLS 1.3` + `X25519MLKEM768` under `SANCTUM_TLS_KX=hybrid-only`.
-  - `proxyd`, `sanctum-mlx`, `sanctum-pq-terminator`: Strict `TLS 1.3` + `SANCTUM_TLS_KX=hybrid-only` enforcement with bidirectional negotiated key-exchange telemetry on `/health` (`S-01`, `S-06`, `S-07`, `S-09`, `S-11`).
-  - `sanctum-firewalla`: Native `russh` `:2222` SSH transport negotiating `mlkem768x25519-sha256` with scoped screen-time rule ownership (`#53`, `#54`, `#55`, `#56`).
-  - Compiler `--remap-path-prefix` strips local Cargo registry and workspace source prefixes from release binaries (`S-32`), and `sanctum-dench` (`:80` plain-HTTP airlock) is retired in favor of TLS 1.3 `X25519MLKEM768` endpoints (`31` shipped binaries).
+  - `proxyd`, `sanctum-mlx`, `sanctum-pq-terminator`: Strict `TLS 1.3` + `SANCTUM_TLS_KX=hybrid-only` enforcement with bidirectional negotiated key-exchange telemetry on `/health`.
+  - `sanctum-firewalla`: Native `russh` `:2222` SSH transport negotiating `mlkem768x25519-sha256` with scoped screen-time rule ownership.
+  - `sanctum-dench` (`:80` plain-HTTP airlock) is retired in favor of TLS 1.3 `X25519MLKEM768` endpoints (`31` shipped binaries).
   - Signed with Developer ID (`GJ994MN2YF`, hardened runtime + timestamp) and accepted by Apple's notary service before publication (`SHA-256: 8745fbc5627f53845bd9d8aecb035291bfcdfaa57c3cb01d623ab681540fcac5`).
-- **Fleet Satellite & Manifest-Pinned Engine Guard (`sanctum update`, `sanctum haus update`, `S-31`)**:
+- **Fleet Satellite & Manifest-Pinned Engine Guard (`sanctum update`, `sanctum haus update`)**:
   - Extends the operator-hub guard to declared fleet satellites (`instance.role: satellite`) and manifest-pinned lane installs (`sanctum-mlx.manifest.json`), refusing unforced overwrites before any network download (`sanctum haus update --force` overrides deliberately).
 - **Constitutional Externality Gate (`Art. VIII s3`, `sanctum hive swarm`)**:
   - Enforces a parse-level externality gate rejecting work packets targeting external endpoints, unlicensed scraping, or unauthorized third-party traffic before dispatch.
@@ -401,8 +410,8 @@ Updates and services:
 
 ### Fixed
 
-- **Zero-TCC Ark Backup Receipt & Loopback `mlx_local` Probe (`sanctum doctor`, `sanctum status`)**:
-  - Reads signed `Sanctum Backup` Ark receipts without triggering Python TCC prompts, wires loopback `mlx_local` auth probes cleanly, and upgrades GitHub Actions workflows to Node 24.
+- **Zero-TCC Backup Receipt & Loopback `mlx_local` Probe (`sanctum doctor`, `sanctum status`)**:
+  - Reads signed `Sanctum Backup` receipts without triggering Python TCC prompts, wires loopback `mlx_local` auth probes cleanly, and upgrades GitHub Actions workflows to Node 24.
 
 ## [1.0.16] - 2026-12-08
 
@@ -410,8 +419,8 @@ Updates and services:
 
 - **Rust Engine Suite `rust-v1.0.8` (`sanctum haus install`, `sanctum haus update`)**:
   - `sanctum-mlx`: Native `Qwen4-35B-A3B` DFlash2 block-diffusion speculative decoding with zero-replay recurrent rollback (`Qwen4VerifyTrace`), `MADV_WILLNEED` PLE prefetch overlap, bit-exact Apple Metal `grouped_dynamic_convolve` kernel (`max_diff == 0.0` in F32/BF16, kill-switch `SANCTUM_MLX_DFLASH2_METAL_CONV=0`), fused `[x_ctx, x]` K/V projection (`SANCTUM_MLX_DFLASH2_FUSED_KV=0`), hoisted 5-layer `block_mask`, and streak-gated adaptive block depth (`SANCTUM_MLX_DFLASH2_ADAPTIVE=1`, `SANCTUM_MLX_DFLASH2_BLOCK=8`) with startup kill-switch attestation and per-request `bs_hist`/`acc_hist` histograms (`1.771x` geomean decode / `74.15 tok/s`, peak `3.002x`, 200k-trial rejection-sampling gate PASS).
-  - `proxyd`: Outbound cloud TLS clients offer post-quantum hybrid key exchange (`X25519MLKEM768`) first, and `/health` measures negotiated TLS groups in both directions (PQC S-01, S-06).
-  - `sanctum-server`: Stamps build provenance into `--version`, `/health.build`, and the startup listening log (PQC S-30).
+  - `proxyd`: Outbound cloud TLS clients offer post-quantum hybrid key exchange (`X25519MLKEM768`) first, and `/health` measures negotiated TLS groups in both directions.
+  - `sanctum-server`: Stamps build provenance into `--version`, `/health.build`, and the startup listening log.
   - Signed with Developer ID (`GJ994MN2YF`, hardened runtime + timestamp) and accepted by Apple's notary service before publication (`SHA-256: 1046999df98beda4d121234a1e27dd8e6d1af6ab972ff192b7386a2dbb6ea597`).
 
 ### Fixed
@@ -443,9 +452,9 @@ Updates and services:
 ### Fixed
 
 - **TB5 Auto-Dock no longer takes one missed carrier read for an unplugged cable (`sanctum hive tb5 auto`)**:
-  - The daemon reads the Thunderbolt bridge's carrier every 5 seconds with an `ifconfig` call limited to 3 seconds. A single slow or failed call counted as a pulled cable: it stopped a healthy cluster, and it released the pause that `sanctum hive tb5 down` sets, so a cluster stopped by hand came back by itself minutes later. The daemon's own log showed the pattern: four "unplugged" events in three days, each with the link up again 6 to 34 seconds later.
+  - The daemon reads the Thunderbolt bridge's carrier every 5 seconds with an `ifconfig` call limited to 3 seconds. A single slow or failed call counted as a pulled cable: it stopped a healthy cluster, and it released the pause that `sanctum hive tb5 down` sets, so a cluster stopped by hand came back by itself minutes later.
   - A cable now counts as unplugged after three consecutive missed reads (about 10 seconds). A miss that does not last is logged as `carrier_miss:N/3` and changes nothing: no stop, no released pause, no reset of the dock debounce. A cluster whose process died is still stopped on the first tick, for that reason.
-  - The log line of a miss names its kind: `ifconfig_timeout`, `ifconfig_rc=N` or `status_not_active`. The first two are a probe that failed; only the last is `ifconfig` reporting the link down. The events that led to this fix left no way to tell which it had been.
+  - The log line of a miss names its kind: `ifconfig_timeout`, `ifconfig_rc=N` or `status_not_active`. The first two are a probe that failed; only the last is `ifconfig` reporting the link down.
   - `sanctum hive tb5 down` reads the carrier once to decide whether there is a dock to pause. One missed read there left no pause at all; it now takes three in a row.
   - To hold the cluster down whatever the cable does, the switch remains `sanctum hive tb5 auto off`.
 
@@ -481,11 +490,11 @@ Updates and services:
   - Bundled calibrated thinking-OFF Heretic refusal-direction bank (`refusal_dirs_arete27b_v1.safetensors`) alongside legacy `refusal_dirs_38_v2.safetensors`; `sanctum haus install` and `sanctum haus update` stage both into `~/.sanctum/ablation/` and prefer Arete-27B when present.
   - Added `"arete"` cathedral model recognition in `sanctum brainstorm` provenance while preserving `"heretic"` classification for `Arete-27B-4bit-champion-ablated`.
 - **Developer-ID Signed & Apple-Notarized Rust Engine Suite (`rust-v1.0.5`, Apple Notary `Accepted`)**:
-  - Rebuilt all 32 static Apple Silicon `sanctum-rs` binaries + `mlx.metallib` + Arete-27B & Qwen3.8 ablation banks from `sanctum-rs@2fb9205`: Carbon `C-01` ANE prefill fix, `H-10..H-12` & `M-18` daemon hardening, `RUSTSEC-2026-0620` dependency fix, `sanctum-agy-proxy` tool bridge, and `castellan` Thunderbolt 5 park lease support.
+  - Rebuilt all 32 static Apple Silicon `sanctum-rs` binaries + `mlx.metallib` + Arete-27B & Qwen3.8 ablation banks: ANE prefill fix, daemon hardening, `RUSTSEC-2026-0620` dependency fix, `sanctum-agy-proxy` tool bridge, and `castellan` Thunderbolt 5 park lease support.
 
 ### Security
 
-- **Carbon Security Remediation (`C-02..C-04`, `H-07..H-08`, `H-13..H-15`)**:
+- **Fixes from a security review**:
   - Hardened champion mesh adoption, Merkle root verification, and mandatory post-quantum signing (`Ed25519 + FIPS 205 SLH-DSA-SHA2-128s`).
   - Strict 64-hex SHA-256 and HTTPS host allowlist enforcement on Dragon and Rust suite downloads (`hive.sanctum.run` / GitHub Releases) with fail-closed fallback to pinned release digests.
   - Hardened macOS Keychain secret writes (`security -i` stdin instead of argv), swarm coordinator auth, tracker/UI bounds, and `endocrine tick` LaunchAgent subcommand alignment.
@@ -520,14 +529,14 @@ Updates and services:
 
 ### Added
 
-- **Thunderbolt 5 Apple Silicon Cluster Mode (`sanctum hive tb5`)**: pool heterogeneous Thunderbolt 5 Macs (e.g. 64 GB M4 Pro + 128 GB M4 Max = 192 GB unified RAM · ~819 GB/s combined bandwidth) on demand:
+- **Thunderbolt 5 Apple Silicon Cluster Mode (`sanctum hive tb5`)**: pool heterogeneous Thunderbolt 5 Macs (e.g. 64 GB + 128 GB = 192 GB unified RAM) on demand:
   - `sanctum hive tb5 status [--probe-tcp]`: auto-discovers live `bridge0` link speed (80/120 Gb/s), Apple `/usr/bin/rdma_ctl` (`jaccl` `<10 µs` RDMA vs `ring`), pooled VRAM budget, verified giant-model recommendations (`Qwen3-235B-A22B-4bit`, `Mistral-Large-123B`, `Qwen3-Next-80B`), and bidirectional macOS Application Firewall TCP diagnostics with exact `socketfilterfw` remediation commands.
   - `sanctum hive tb5 bench`: runs a live 2-Mac GPU `all_sum` 16 KB hop latency and 64 MB bulk bandwidth benchmark across Thunderbolt 5.
   - `sanctum hive tb5 up` / `down`: plans asymmetric pipeline sharding (`32% / 68%`, ~145 GB usable VRAM) or symmetric 50/50 tensor sharding (`~819 GB/s`), persists atomic cluster state in `~/.sanctum/state/tb5-cluster.json`, safely parks local MLX LaunchAgents (`--park-local-mlx`), and unconditionally restores them on failure or `down`.
 
 ### Fixed
 
-- Sanitized operator-specific node names and client certificate filename lookup in `sanctum hive swarm` (`clients/*-cli.crt` glob) so `test_repo_has_no_personal_leaks` stays 100% green for every public beta user.
+- `sanctum hive swarm` finds your client certificate by its pattern (`clients/*-cli.crt`), whatever your Mac is called.
 
 ## [1.0.8] - 2026-11-27
 
@@ -537,7 +546,7 @@ Updates and services:
   - **Zero-RCE payload guard + Trust Zones (`open_hive` vs `trusted_circle`)**: strict per-task allowlists (`inference_map`, `eval_benchmark`, `diloco_step`, `pipeline_stage`), 64 KiB payload caps, recursive execution-key/traversal blocking, and mathematical exclusion of `pipeline_stage` from `open_hive`.
   - **Post-Quantum composite signatures**: domain-separated `Ed25519 + NIST FIPS 205 SLH-DSA-SHA2-128s` manifests & results with loopback-locked HTTP coordinator (`127.0.0.1:8788`, fail-closed non-loopback bearer auth, designed behind `sanctum-pq-terminator --psk-file`).
   - **Byzantine quorum & DiLoCo federated LoRA**: multi-node redundant verification (`--redundancy 1..5`) that slashes lying outliers into `probation`, plus low-communication DiLoCo outer-delta aggregation with local improvement gating and `3.0x` trimmed-median L2-norm outlier filtering.
-  - **BitTorrent-style reciprocal compute ledger**: tracks contributed vs. consumed `gpu_seconds`, priority tiers (`vanguard`, `contributor`, `seed`, `probation`), and self-proving `sanctum hive swarm drill --live-mlx` verified live against local `sanctum-mlx :1337`.
+  - **BitTorrent-style reciprocal compute ledger**: tracks contributed vs. consumed `gpu_seconds`, priority tiers (`vanguard`, `contributor`, `seed`, `probation`), and self-proving `sanctum hive swarm drill --live-mlx`.
 - **Notarized Rust Engine Suite fallback bumped to `rust-v1.0.4`**: includes `sanctum-pq-terminator --psk-file` and `sanctum-vault-armor` v2 GF(256) Shamir symmetric armor.
 
 ## [1.0.7] - 2026-11-27
@@ -616,7 +625,7 @@ Sanctum 1.0, in beta: we're looking for beta users.
 - `sanctum self-test` grades a satellite on its own profile: `tier` is `satellite` in `--json` and the headline, and the hub probes (cathedrals, proxyd, proxy key, Force Flow, service user, chitti, TCC, R2D2, audit log) report n/a instead of failing.
 - On a satellite, `self-test` probes the local brain: `GET /models` on the `router.default` backend, using the router's keys (`ca_cert_path`, `client_cert_path` and `client_key_path` for mutual TLS on an `https` url; `api_key_env` names the variable whose value is sent as a bearer token). A 401/403 counts as answering, with a note on the key. Each of these failures says what to fix in one line: a missing or malformed `router:` block (with the expected shape), a `router.default` that is not a string, the pre-release `ca`, `client_cert` or `client_key` keys without their new names (`ca_cert_path`, `client_cert_path`, `client_key_path`; they are never read, so the probe fails with the rename to make instead of running without them), TLS paths on an `http` url, a missing or passphrase-protected key (never an OpenSSL prompt), a handshake that needs a CA or a client certificate, a 404 (base-path hint) and any redirect. The probe ignores proxy settings, follows no redirect and never sends the token anywhere else; the token is trimmed of surrounding whitespace, a value with a control character fails before any request, and the token never appears in the output.
 - `self-test` reports a locked Vault Armor volume wherever `~/.sanctum/vault-armor/manifest.json` exists. It runs `/usr/sbin/diskutil` by absolute path.
-- The other commands follow the role. On a satellite, `doctor` no longer expects Force Flow or the wave-1 service principal, `service-user check` and `status` report n/a without suggesting an install, `service-user install` refuses with a configuration error (exit 5) because the service principal is hub-only (so do `python -m sanctum_cli.service_user install` and the root step it runs under `sudo`, which reads the role from the operator's own `instance.yaml`), `setup` shows only the basic panes, and the service-principal step of `onboard --recipe operator` prints n/a and writes or asks nothing. Each install path loads an existing `instance.yaml` before it reads the role, so a file that does not load (such as one with `since: 2026-02-30`) stops the install with a configuration error (exit 5) naming the problem, whatever its role, and nothing is installed or written.
+- The other commands follow the role. On a satellite, `doctor` no longer expects Force Flow or the service principal, `service-user check` and `status` report n/a without suggesting an install, `service-user install` refuses with a configuration error (exit 5) because the service principal is hub-only (so do `python -m sanctum_cli.service_user install` and the root step it runs under `sudo`, which reads the role from the operator's own `instance.yaml`), `setup` shows only the basic panes, and the service-principal step of `onboard --recipe operator` prints n/a and writes or asks nothing. Each install path loads an existing `instance.yaml` before it reads the role, so a file that does not load (such as one with `since: 2026-02-30`) stops the install with a configuration error (exit 5) naming the problem, whatever its role, and nothing is installed or written.
 - On a satellite, the hub's services are not here, so `council`, `chat`, `code`, `brainstorm`, `endocrine` and `bridge` print the "needs a full Sanctum haus" banner (exit 0) instead of running, and a bare `sanctum` in a terminal prints its status line and no longer opens the council chamber (it prints no banner). The satellite's own mTLS CA (for its local brain), the council and bridge environment variables (`SANCTUM_PROXYD_*`, `SANCTUM_COUNCIL_URL`, `SANCTUM_BRIDGE_URL`) and a bridge Keychain entry no longer pass for the hub there. `SANCTUM_HAUS_ON_SATELLITE=1` (or `true`, `yes`, `on`) restores the usual detection for a satellite that can reach the hub's council and bridge; the banner names it. `screen-time`, `devices`, `schedule`, `agent` and `proxy` keep their own checks (a satellite's `devices.yaml` and `haus.sanctum.*` agents are its own).
 - `sanctum init --role satellite|hub` writes the role, and `init` now edits an existing `instance.yaml` in place where it used to report "already exists". A file without an `instance:` block gets one (the name is chosen as for a new file: `--name`, the hostname default under `--yes`, else a prompt). An existing block gets just the requested `name` / `role` changes, printed as old -> new. Comments, key order, a UTF-8 BOM and line endings are kept, the result is re-parsed before it is written (comparing each value shared through an alias once, so aliases that double level after level, `b: [*a, *a]`, `c: [*b, *b]`, ..., stay fast), the write is atomic and keeps the file's mode, and the original is saved to `instance.yaml.bak`. An existing slug never changes (it names the haus's buckets and URLs); a block without one gets a slug derived from its name. A file the editor will not change safely (a flow-style, tagged, anchored or aliased `instance:`, a single-value or list `instance:`, a second `instance:` key, or a key the edit changes that appears twice inside the block) is left untouched and the lines to add by hand are printed; anchors and duplicate keys elsewhere in the file do not stop an edit, since the re-parse must still match; a single-value or list `instance:` is refused before `init` asks for a name. A file that parses but fails the schema exits 5 with the schema error, also when there is nothing to change. Names, paths and values are printed exactly as written, never as Rich markup.
 - `sanctum vault-armor status`, `self-test`, `unlock` and `lock` run the same subcommand of the `sanctum-vault-armor` binary (`~/.sanctum/bin/sanctum-vault-armor`, or the path in `SANCTUM_VAULT_ARMOR_BIN`) and print what it reports. `status` is a table of the vault ID, mode, threshold, cipher suite, state (`UNLOCKED & MOUNTED` when the volume is mounted and not locked, else `LOCKED`), volume UUID, mount point and 1Password escrow item, with a row per witness probe the binary returns (`DLEQ OK` or `UNREACHABLE/DENIED`); `--probe-witnesses` is passed on to it. `self-test` prints `PASS` when the binary's self-test exits 0. `unlock` passes on `--wait <seconds>` (default 0) and an optional `--extra-share <file>`, and prints the volume name, mount point and last action. `lock` prints the volume name and UUID. With `--json`, each prints the JSON object the binary printed instead: its output from the first `{` to the end when that is one JSON object, else `{"raw": ...}` holding the output. The binary gets 45 seconds for `status`, 20 for `self-test` and `lock`, and `--wait` plus 20 (at least 30) for `unlock`. A missing binary, one that is there but cannot be run (no execute permission, or not a program this Mac runs), a timeout or a failed run is an `error:` (exit 4); the `fix:` says to build the binary when it is missing, to make it executable (`chmod +x`) or rebuild it when it cannot be run, and points at the break-glass `diskutil apfs unlockVolume SanctumVault` when a run fails.
@@ -630,12 +639,12 @@ Sanctum 1.0, in beta: we're looking for beta users.
 ### Changed
 
 - `sanctum init --force` saves the file it replaces to `instance.yaml.bak` and writes the new one atomically, keeping the file's mode.
-- The service-principal step of `onboard --recipe operator` no longer writes the wave-1 plists or offers the install on a machine with neither a declared hub role nor hub artifacts, where the wave-1 check does not apply. It prints n/a with the reason and points a new hub at `sanctum init --role hub`.
+- The service-principal step of `onboard --recipe operator` no longer writes the plists or offers the install on a machine with neither a declared hub role nor hub artifacts, where the check does not apply. It prints n/a with the reason and points a new hub at `sanctum init --role hub`.
 
 ### Fixed
 
 - `sanctum self-test` (`probe_r2d2_heartbeat`) now attaches the local `control-plane-ipc.token` Bearer credential when querying `chitti` (`:2188`), fixing false 401s on hardened Sanctum 1.0 hosts.
-- `sanctum service-user` binds the `memory-vault` plist template to `127.0.0.1`; declared `websocket-client` dependency explicitly for `ha-green-bridge`; fixed endocrine gland beat timing (`GLAND_DOWN` deferrals) and cloud restic status timeout.
+- `sanctum service-user` binds the `memory-vault` plist template to `127.0.0.1`; declared the `websocket-client` dependency explicitly; fixed endocrine gland beat timing (`GLAND_DOWN` deferrals) and cloud restic status timeout.
 - `instance.yaml` problems are configuration errors, not tracebacks, wherever the file is read through `config.load()` or `config.load_raw()`: `config validate` and the other commands that load the config, `init`, `service-user install`, the `sanctum node` commands that need the roster, and the reads and writes of `instance.yaml` in `onboard`, the `setup` Setup Assistant, `mesh` and the last step of the `cloud setup` wizards (R2, B2, Google Drive), which saves the new backup target. An unreadable file, one that is not UTF-8 and one nested too deeply for PyYAML are reported by name, and a value PyYAML cannot build (an impossible date such as `2026-02-30`, `!!int ""`, `!!bool maybe`) by file, line and value, each with a fix. With several bad values, the first date, number or true/false value in the file that PyYAML cannot build is named with its own reason, and a `<<` merge key is never blamed for a bad value after it. `config.instance_value()` returns its default for all of these instead of raising, so they no longer crash every command while the CLI imports. The Setup Assistant's family pane reads screen-time's `devices.yaml` the same way: a file it cannot read, one that is not UTF-8, one nested too deeply and a value PyYAML cannot build get an error reply naming the file (and the line), where they used to crash the pane's request.
 - An empty `cli:` block in `instance.yaml` (no value, or `~`, as a template whose `cli:` keys are all commented out leaves it) is read as no `cli` settings, each at its default. In 0.15.5 `config.load()` refused it as a schema violation: `config validate`, the `cloud setup` wizards and the other commands that need the config stopped (exit 5), `self-test` failed its config probe, and `brainstorm` and `council` ran without telemetry.
 - A `SANCTUM_INSTANCE_FILE` that starts with an unknown `~user` (such as `~nosuchuser/instance.yaml`) is taken as the literal path. In 0.15.5 every command, even `sanctum --version`, stopped with a traceback as the CLI started.
@@ -648,11 +657,11 @@ Sanctum 1.0, in beta: we're looking for beta users.
 - Renaming the box in `sanctum setup` uses the same in-place editor as `init`: the slug no longer changes with the name, and comments and the other blocks are kept.
 - `sanctum service-user install` reports a failure as one `error:` / `fix:` pair with its exit code instead of a traceback.
 - `self-test --json` includes `tier` and `not_applicable` when `--only` matches no probe.
-- The test suite is hermetic: the suite no longer reads the developer's `instance.yaml`, `devices.yaml` or certificates, and no longer writes the wave-1 plists into the real `~/.sanctum/launchdaemons`. `tests/conftest.py` points `SANCTUM_INSTANCE_FILE` at each test's fake home (and at an absent file during collection), points the TLS CA variables (`SANCTUM_PROXYD_CA`, `SANCTUM_COUNCIL_CACERT`, `SANCTUM_COUNCIL_CA`) at a throwaway CA it mints before collection on every machine, whatever the shell exports, and pins `service_user.operator_home()`. The `devices.yaml` paths are resolved when used rather than at import, and the wave-1 plist test checks that pin before it writes anything, so it fails rather than write into a real home.
+- The test suite is hermetic: the suite no longer reads the developer's `instance.yaml`, `devices.yaml` or certificates, and no longer writes the plists of the service user into the real `~/.sanctum/launchdaemons`. `tests/conftest.py` points `SANCTUM_INSTANCE_FILE` at each test's fake home (and at an absent file during collection), points the TLS CA variables (`SANCTUM_PROXYD_CA`, `SANCTUM_COUNCIL_CACERT`, `SANCTUM_COUNCIL_CA`) at a throwaway CA it mints before collection on every machine, whatever the shell exports, and pins `service_user.operator_home()`. The `devices.yaml` paths are resolved when used rather than at import, and the plist test checks that pin before it writes anything, so it fails rather than write into a real home.
 
 ### Security
 
-- **CRIT-01 / CRIT-02 / CRIT-04 / H-CLI-2..9 / M-CLI-1..6**: `sanctum` refuses to start from a world-writable path; hardened CSRF/origin checks on `sanctum setup`, fail-closed TLS on `brainstorm`, R2/restic env isolation, `sanctum heal` dir trust, pubkey probe validation, `FSL-1.1-Apache-2.0` license unification, SHA-pinned military-grade CI, and full personal-infrastructure leak scrub.
+- **Fixes from a security review**: `sanctum` refuses to start from a world-writable path; hardened CSRF/origin checks on `sanctum setup`, fail-closed TLS on `brainstorm`, R2/restic env isolation, `sanctum heal` dir trust, pubkey probe validation, `FSL-1.1-Apache-2.0` license unification, and CI actions pinned by SHA.
 - `sanctum node resolve`, `node vault-host`, `node route` and `node export-council` find a tailnet machine by its MagicDNS name only. In 0.15.5 they also matched the host name each machine reports for itself, and a machine listed later replaced one listed earlier under the same name unless it was offline, this machine included: any machine on the tailnet, such as a compromised satellite, could set its host name to the hub's (`home`) and take the hub's place, so `node resolve home` and `vault-host` printed the satellite's address as the hop, `route` sent work to it and `export-council` wrote it into the council-router overlay. Now a machine without a MagicDNS name in this tailnet (one shared in from another tailnet included) is not found by a short name, this machine's own MagicDNS name always resolves to itself, and two machines listed under one name are never told apart by which one is online, since a satellite can always be online: resolving that name fails with `ambiguous tailnet name '<name>': 2 tailnet machines claim it (...)`, naming each machine's MagicDNS name and Tailscale ID (exit 3; `vault-host` exits 1), and no other name, `tailscale ip` lookup or configured `host` is tried. A machine tagged `tag:satellite` no longer answers for a roster node that is not a satellite: one whose `type` is anything else (`hub`, `mobile`), or one without a `type` that another node names as its `sync.hub` or that offers `vault_authority`. Resolving such a node fails the same way, with `node '<name>' is not a satellite (...), but tailnet name '<name>' belongs to a machine tagged tag:satellite (...)`; `route` prints that line in place of the address, `export-council` leaves the node's host as written and says why on stderr, and `route` no longer counts that machine, or an ambiguous name, as the node being online. A satellite still resolves to its own machine. A roster `host` that is an IP address is used as written, no longer looked up as a machine named after its first number (in 0.15.5 a machine named `192` answered for `host: 192.0.2.50`). A replacement machine that the control plane named `home-1`, because the old `home` is still listed, no longer answers for `home`: remove the old machine and rename the new one in the Tailscale admin console, or add `home-1` to the node's `aliases:`.
 
 ## [0.15.5] - 2026-10-01
@@ -670,26 +679,26 @@ Sanctum 1.0, in beta: we're looking for beta users.
 
 ### Added
 - **`sanctum service-user`** — greenfield hive service principal install (user `sanctum`,
-  wave-1 LaunchDaemons for proxyd / force-flow / memory-vault). Packaged plists;
-  no pre-synced sanctum-config required. Operator onboard gate + self-test + doctor.
+  LaunchDaemons for proxyd / force-flow / memory-vault). Packaged plists;
+  the 3 programs themselves must be on the Mac already. Operator onboard gate + self-test + doctor.
 
 ## [0.15.3] - 2026-07-24
 
 ### Added
 
-- `sanctum upgrade` registry now tracks the primary host's `mlx-finetune/.venv` and `yoda-voice-agent/.tts-venv` (mlx-lm as the drift canary), so the daily sentinel catches MLX drift in the training and voice stacks instead of only the satellite brain venv.
+- `sanctum upgrade` also looks at the Python folders of the training and voice programs.
 
 ## [0.15.2] - 2026-07-24
 
 ### Removed
 
-- `gemini-cli` dropped from the `sanctum upgrade` registry — retired from the haus (2026-07-24); the binary was uninstalled from all machines.
+- `gemini-cli` is no longer in the list of `sanctum upgrade`.
 
 ## [0.15.1] - 2026-07-20
 
 ### Fixed
 
-- `sanctum upgrade` now invokes a venv's pip as `<venv>/bin/python -m pip` instead of the `bin/pip` console script, whose shebang bakes in the venv's original path — a relocated/renamed venv (e.g. a satellite mlx venv) has a working python but a broken pip binary, which made upgrade report the tool absent. Live-fire-verified on a satellite node.
+- `sanctum upgrade` now invokes a venv's pip as `<venv>/bin/python -m pip` instead of the `bin/pip` console script, whose shebang bakes in the venv's original path — a relocated/renamed venv (e.g. a satellite mlx venv) has a working python but a broken pip binary, which made upgrade report the tool absent.
 
 ## [0.15.0] - 2026-07-19
 
@@ -710,8 +719,7 @@ Sanctum 1.0, in beta: we're looking for beta users.
 
 ## [0.14.1] - 2026-07-03
 
-Pre-beta clean-install pass — removes operator-specific state that shipped as
-defaults (or into a fresh operator's config) and stops onboarding crashing
+A better first install: `sanctum onboard` no longer stops
 without `restic`.
 
 ### Fixed
@@ -722,44 +730,32 @@ without `restic`.
 
 ### Changed
 
-- HA Green defaults are generic, not one operator's LAN (host -> `homeassistant.local`,
-  override `HA_GREEN_URL`); the Tailscale suffix resolves from local `tailscale status`
-  (never hardcoded); the HA device MAC comes from `HA_GREEN_MAC` (default empty, no
-  longer written into another operator's `instance.yaml`); OOB bridge subnet via
-  `SANCTUM_OOB_PREFIX`.
+- Home Assistant is looked for at `homeassistant.local`; set `HA_GREEN_URL` for another address.
+  The Tailscale suffix comes from your own `tailscale status`. Set the hardware address with
+  `HA_GREEN_MAC` (empty at first) and the second network with `SANCTUM_OOB_PREFIX`.
 
 
 ## [0.10.2] - 2026-06-19
 
-A follow-up personal-infra sweep that caught functional defaults and
-user-facing strings the v0.10.1 pass missed.
+A small release with 1 more setting.
 
 ### Changed
 
-- Routed the Firewalla SSH key path through instance.yaml
-  (`firewalla.ssh_key`); genericized remaining personal host names in
-  user-facing recipe/ship strings.
+- The path of the Firewalla SSH key is a setting in `instance.yaml` (`firewalla.ssh_key`).
 
 ## [0.10.1] - 2026-06-19
 
-A beta-portability and honesty pass: no shipped code points at the author's
-personal infrastructure anymore, and the SPEC's security model now describes
-what the CLI actually does rather than what it aspires to.
+3 more settings, and the SPEC's security model now says
+what the CLI does today.
 
 ### Changed
 
-- **Removed hardcoded personal defaults.** The GitHub owner, deadman heartbeat
-  repo, and bridge URL no longer carry a baked-in personal account/host. They
-  now resolve from `~/.sanctum/instance.yaml` (`vcs.github_owner`,
-  `vcs.deadman_repo`, `secrets.cloudflare_bridge_domain`) or — for GitHub — the
-  authenticated `gh` user (`gh api user`); when nothing resolves they raise a
-  clear `UserError` pointing at the right config key instead of silently
-  addressing someone else's infrastructure. The generated host-backup README
-  now shows the *resolved* owner in its clone command.
-- **Genericized the council Yoda persona** — the operator name and host
-  nickname are read from `instance.yaml` (`notifications.owner_name`,
-  `instance.name`) and fall back to generic phrasing ("the operator", "your Mac
-  Mini") instead of baked-in literals.
+- **The GitHub owner, the deadman heartbeat repo, and the bridge URL are settings.** They come from
+  `~/.sanctum/instance.yaml` (`vcs.github_owner`, `vcs.deadman_repo`, `secrets.cloudflare_bridge_domain`)
+  or, for GitHub, from the signed-in `gh` user. When nothing is set, a clear error names the setting.
+  The generated host-backup README shows the *resolved* owner in its clone command.
+- **The council knows your name.** Your name and the name of your Mac come from
+  `instance.yaml` (`notifications.owner_name`, `instance.name`).
 - **Corrected SPEC security-model overclaims.** `sanctum update` is documented
   as a Homebrew-tap upgrade gated by a post-upgrade self-test (Sigstore/cosign
   signing is a v1.0 roadmap item, not implemented); the install-path /
@@ -776,13 +772,13 @@ what the CLI actually does rather than what it aspires to.
 
 First public beta. The headline is honest packaging: one license, one version, a
 real end-user install path, and a clean line between the beta-safe command set and
-the commands that need the author's full Sanctum haus.
+the commands that need a full Sanctum haus.
 
 ### Added
 
 - **`sanctum net optimize`** — single-NAT / DMZ topology wizard that detects
   double-NAT behind an ISP gateway and walks the operator through fixing it
-  (Bell field learnings: the `/1` route trap, 1492 PPPoE MTU, PPPoE alternative).
+  (for Bell: the `/1` route trap, 1492 PPPoE MTU, PPPoE alternative).
 - **`sanctum net speedtest`** — an honest throughput doctor with fail-soft truth
   reporting rather than optimistic numbers.
 - **`sanctum init`** — scaffolds a minimal, valid `~/.sanctum/instance.yaml` so a

@@ -1,4 +1,4 @@
-"""``sanctum schedule`` — show the haushold's curfew schedule.
+"""``sanctum schedule`` — show the household's curfew schedule.
 
 Read-only view. Mutations are still through the screen-time API endpoints
 (``POST /screen/override`` for one-off extensions) — that path has its
@@ -35,7 +35,7 @@ def _load_devices() -> dict[str, Any] | None:
 
 
 def schedule_command() -> None:
-    """Show the haushold's curfew schedule."""
+    """Show the household's curfew schedule."""
     haus_required("screen-time")
     data = _load_devices()
     if data is None:

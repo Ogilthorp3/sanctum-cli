@@ -1,13 +1,13 @@
-"""Bridge/SSH-boundary encoding contract + registry listing (Task 5).
+"""Bridge/SSH-boundary encoding contract + registry listing.
 
 Two concerns live here, both about the *boundary* between the Firewalla provider
 and the real bridge HTTP transport — the seam where a caller-supplied target /
 policy id crosses into the ``httpx`` request URL.
 
-1. **Hostile-input boundary.** CLAUDE.md "Own the escaping at the boundary; test
-   the hostile input, not the happy path": a policy/target id carrying a literal
+1. **Hostile-input boundary.** Own the escaping at the boundary; test
+   the hostile input, not the happy path: a policy/target id carrying a literal
    ``%``, a space, AND a non-ASCII char must be percent-encoded *exactly once*
-   before it reaches ``httpx``. The footgun is specific and named in CLAUDE.md:
+   before it reaches ``httpx``. The footgun is specific:
    ``httpx`` *preserves* an existing ``%``-sequence, so a path whose id literally
    contains ``%41`` would ride to the wire as ``%41`` (decoding server-side to the
    letter ``A``) and silently address the WRONG policy — every normal id passes
@@ -43,8 +43,8 @@ import pytest
 from sanctum_cli.devices import firewalla as fw
 
 # A deliberately hostile policy id: a literal '%41' (NOT a percent-escape we want
-# preserved — it is data), a space, and a non-ASCII char (CLAUDE.md: never test
-# the boundary with "Deals/Example"). The id is embedded in a bridge path so the
+# preserved — it is data), a space, and a non-ASCII char (never test
+# the boundary with a harmless value). The id is embedded in a bridge path so the
 # slashes around it must stay literal while the id's bytes are encoded.
 HOSTILE_PATH = "/policy/abc%41 café/pause"
 
@@ -165,7 +165,7 @@ def test_pause_path_plus_provider_seam_encode_hostile_target_exactly_once(
     """END-TO-END: ``_fw_pause_path`` + the provider POST seam encode a hostile
     target exactly once — no double-encoding to ``%2525``.
 
-    The bug class (CLAUDE.md "a test cannot catch a bug it shares"): both
+    The bug class (a test cannot catch a bug it shares): both
     ``net._fw_pause_path`` and the provider seam used to percent-encode, both unit
     tests passed in isolation, but a literal-``%`` policy id misfired end-to-end as
     ``%2525``. This test drives the TWO layers TOGETHER — the CLI builds the path,

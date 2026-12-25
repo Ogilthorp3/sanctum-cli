@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 
 def test_parse_headline_and_slug() -> None:
-    assert extract_linkedin_slug("https://www.linkedin.com/in/Guillaume-VC/") == "guillaume-vc"
+    assert extract_linkedin_slug("https://www.linkedin.com/in/Example-Person/") == "example-person"
     assert parse_headline("Associé chez Boreal Capital | Seed") == ("Associé", "Boreal Capital")
     assert parse_headline("CEO @ Boreal AI") == ("CEO", "Boreal AI")
 
@@ -37,7 +37,7 @@ def test_csv_zip_and_cli_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         '"Export note"\n'
         "\n"
         "First Name,Last Name,URL,Email Address,Company,Position,Connected On\n"
-        "Sophie,Roy,https://www.linkedin.com/in/sophie-roy,sophie@roy.ai,Roy AI,Founder,28 Nov 2026\n"
+        "Sam,Example,https://www.linkedin.com/in/sam-example,sam@example.com,Example AI,Founder,28 Nov 2026\n"
     )
     zip_path = tmp_path / "Export.zip"
     with zipfile.ZipFile(zip_path, "w") as zf:
@@ -45,7 +45,7 @@ def test_csv_zip_and_cli_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
     parsed = parse_connections_csv(zip_path)
     assert len(parsed) == 1
-    assert parsed[0].email == "sophie@roy.ai"
+    assert parsed[0].email == "sam@example.com"
 
     sym = tmp_path / "sym.zip"
     sym.symlink_to(zip_path)

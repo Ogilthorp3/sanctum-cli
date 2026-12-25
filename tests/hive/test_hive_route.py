@@ -26,10 +26,10 @@ ROSTER = {
         "capabilities": ["local_inference", "satellite"],
         "sync": {"hub": "home"},
     },
-    "montreal": {
+    "office": {
         "type": "hub",
         "tier": "peer",
-        "tailscale_name": "montreal",
+        "tailscale_name": "office",
         "capabilities": ["inference", "inference_heavy", "train"],
     },
     "mbp": {
@@ -54,7 +54,7 @@ def test_capabilities_defaults_for_mobile() -> None:
 
 def test_primary_and_peers() -> None:
     assert primary_node_name(ROSTER) == "home"
-    assert peers_of(ROSTER) == ["montreal"]
+    assert peers_of(ROSTER) == ["office"]
     assert validate_roster(ROSTER) == []
 
 
@@ -87,21 +87,21 @@ def test_pick_heavy_forced_peer() -> None:
     r = pick_node(
         "inference_heavy",
         ROSTER,
-        prefer="hub:montreal",
+        prefer="hub:office",
         peer_ips={
             "home": {"online": True, "ips": ["100.64.0.1"]},
-            "montreal": {"online": True, "ips": ["100.64.0.2"]},
+            "office": {"online": True, "ips": ["100.64.0.2"]},
         },
     )
-    assert r["ok"] and r["node"] == "montreal"
+    assert r["ok"] and r["node"] == "office"
 
 
 def test_pick_offline_forced_fails() -> None:
     r = pick_node(
         "inference",
         ROSTER,
-        prefer="hub:montreal",
-        peer_ips={"montreal": {"online": False, "ips": ["100.64.0.2"]}},
+        prefer="hub:office",
+        peer_ips={"office": {"online": False, "ips": ["100.64.0.2"]}},
     )
     assert r["ok"] is False
 

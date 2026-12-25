@@ -109,7 +109,7 @@ def test_crypto_audit_cli_json_and_strict_exit(monkeypatch, tmp_path: Path) -> N
 def test_check_mesh_signature_posture_flags_legacy_ed25519_identity(
     monkeypatch, tmp_path: Path
 ) -> None:
-    """H-07 regression: legacy unprefixed Ed25519 mesh identity.json reports WARN, composite PASS."""
+    """Regression: legacy unprefixed Ed25519 mesh identity.json reports WARN, composite PASS."""
     monkeypatch.setattr("sanctum_cli.mesh.adapters.slh_dsa_available", lambda: True)
     sdir = tmp_path / ".sanctum"
     id_path = sdir / "mesh" / "identity" / "identity.json"

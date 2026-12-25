@@ -1,6 +1,6 @@
 """Sanctum hive plane — node capabilities, routing, multi-hub SoT.
 
-The LAN body (identity-rebind design map) is per-site. This package is the
+The LAN body is per-site. This package is the
 nervous system: who can do what, where work should run, who is primary.
 """
 

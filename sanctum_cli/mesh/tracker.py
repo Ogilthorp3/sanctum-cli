@@ -713,9 +713,8 @@ def _aiohttp_web() -> ModuleType:
     """Import aiohttp only when serving — the HTTP *client* must not need it.
 
     ``sanctum endocrine tick`` (and every other CLI command) imports
-    ``commands.mesh`` → this module. A missing aiohttp in the uv-tool env
-    used to brick the gland tick and page Force Flow GLAND_DOWN forever
-    (2026-08-16). TrackerRegistry + HttpTrackerTransport stay importable
+    ``commands.mesh`` → this module. A missing aiohttp must not break the gland
+    tick, so TrackerRegistry + HttpTrackerTransport stay importable
     without the server extra.
     """
     try:

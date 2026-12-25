@@ -187,7 +187,7 @@ def test_probe_backup_uses_zero_tcc_receipt_on_operation_not_permitted() -> None
             args=cmd,
             returncode=1,
             stdout="",
-            stderr="Fatal: open /Volumes/Ark/sanctum-restic/config: operation not permitted",
+            stderr="Fatal: open /Volumes/Backup/sanctum-restic/config: operation not permitted",
         )
 
     fake_receipt = RemovableVolumeBackupReceipt(
@@ -205,7 +205,7 @@ def test_probe_backup_uses_zero_tcc_receipt_on_operation_not_permitted() -> None
             return_value=fake_receipt,
         ),
     ):
-        info = status.probe_backup("/Volumes/Ark/sanctum-restic", {"RESTIC_PASSWORD": "pw"})
+        info = status.probe_backup("/Volumes/Backup/sanctum-restic", {"RESTIC_PASSWORD": "pw"})
 
     assert info.status == "OPERATIONAL"
     assert info.snapshot_count == 88

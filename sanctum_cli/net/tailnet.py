@@ -8,7 +8,7 @@ statuses plus a single OVERALL verdict. All impure probing (ifconfig, the
 ``tailscale`` CLI, TCP connects, the Tailscale API, the keychain) lives in the
 thin handler in ``commands.tailnet``, each behind a seam the tests patch.
 
-The reachability classifier encodes the exact failure this toolkit was born from:
+The reachability classifier names one failure that is easy to misread:
 a disco ``tailscale ping`` succeeds but every TCP port is *filtered* — which is an
 **ACL gap** (no ``sanctum-host → sanctum-admin`` rule), NOT a dead sshd. Naming
 that distinction in a pure, unit-tested function is the whole point.
@@ -328,17 +328,17 @@ def _drift_row(drift: AclDrift | None) -> StatusRow:
 
 def _trifecta_row(trifecta: TrifectaState | None) -> StatusRow:
     if trifecta is None:
-        return StatusRow("Trifecta", RowStatus.UNKNOWN, "probe unavailable")
+        return StatusRow("Key storage", RowStatus.UNKNOWN, "probe unavailable")
     legs = ["keychain ✓" if trifecta.keychain else "keychain ✗"]
     if trifecta.onepassword is not None:
         legs.append("1P ✓" if trifecta.onepassword else "1P ✗")
     legs.append("providers.yaml ✓" if trifecta.providers_row else "providers.yaml ✗")
     detail = " · ".join(legs)
     # The keychain leg is the guaranteed tier apply/doctor read; its absence is the
-    # actionable one (the 1P/SOPS mirror is best-effort and self-heals via sync.py).
+    # actionable one (the 1Password and SOPS copies are optional).
     if not trifecta.keychain:
-        return StatusRow("Trifecta", RowStatus.ATTENTION, f"{detail} — run: sanctum tailnet creds")
-    return StatusRow("Trifecta", RowStatus.OK, detail)
+        return StatusRow("Key storage", RowStatus.ATTENTION, f"{detail}. Run: sanctum tailnet creds")
+    return StatusRow("Key storage", RowStatus.OK, detail)
 
 
 def build_tailnet_report(

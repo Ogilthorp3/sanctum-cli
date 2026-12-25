@@ -1,4 +1,4 @@
-"""Uninstall Keychain-revoke correctness (deep-audit M9)."""
+"""Uninstall Keychain-revoke correctness."""
 from __future__ import annotations
 
 from sanctum_cli.backends import b2

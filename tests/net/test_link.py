@@ -81,16 +81,16 @@ def test_scan_when_degraded_but_uncorrelated_with_load() -> None:
     assert classify(s).verdict == "SCAN"
 
 
-def test_parse_real_sentinel_line() -> None:
+def test_parse_sentinel_line() -> None:
     line = (
-        "2026-06-29T21:25:35 ssid=<redacted> "
-        "rtt=4.748/107.547/520.332/138.349 loss=0.0% "
-        "load=[6.48 4.39 3.89] DEGRADED"
+        "2026-01-01T00:00:00 ssid=<redacted> "
+        "rtt=4.000/100.500/500.000/125.000 loss=0.0% "
+        "load=[6.50 4.50 4.00] DEGRADED"
     )
     got = parse_log(line)
     assert len(got) == 1
-    assert got[0].avg == 107.547
-    assert got[0].load == 6.48
+    assert got[0].avg == 100.5
+    assert got[0].load == 6.5
     assert got[0].loss == 0.0
     assert got[0].degraded is True
 
@@ -99,28 +99,26 @@ def test_parse_skips_garbage_lines() -> None:
     assert parse_log("hello\n\n# comment") == []
 
 
-def test_reference_mini_dataset_is_load_bound() -> None:
-    # The actual 8-sample window from the Mini (2026-06-29) must classify LOAD.
+def test_latency_that_follows_the_load_is_load_bound() -> None:
+    # Made-up samples: the latency goes up and down with the load.
     raw = """\
-2026-06-29T21:07:03 ssid=x rtt=2.479/34.863/106.761/36.142 loss=0.0% load=[3.19 3.28 3.17] DEGRADED
-2026-06-29T21:07:57 ssid=x rtt=2.837/53.026/144.474/56.332 loss=0.0% load=[3.17 3.27 3.17] DEGRADED
-2026-06-29T21:10:09 ssid=x rtt=2.531/5.408/13.028/2.637 loss=0.0% load=[2.84 3.19 3.15] ok
-2026-06-29T21:13:14 ssid=x rtt=3.425/35.831/164.101/53.661 loss=0.0% load=[3.58 3.86 3.51] DEGRADED
-2026-06-29T21:16:19 ssid=x rtt=3.217/42.700/122.192/45.775 loss=0.0% load=[4.49 4.10 3.66] DEGRADED
-2026-06-29T21:19:24 ssid=x rtt=2.589/30.183/175.012/48.336 loss=0.0% load=[3.87 4.10 3.75] DEGRADED
-2026-06-29T21:22:29 ssid=x rtt=3.240/22.226/78.362/23.976 loss=0.0% load=[3.42 3.66 3.62] DEGRADED
-2026-06-29T21:25:35 ssid=x rtt=4.748/107.547/520.332/138.349 loss=0.0% load=[6.48 4.39 3.89] DEGRADED
+2026-01-01T00:00:00 ssid=x rtt=2.000/40.000/110.000/35.000 loss=0.0% load=[4.00 3.50 3.00] DEGRADED
+2026-01-01T00:03:00 ssid=x rtt=2.000/50.000/140.000/45.000 loss=0.0% load=[4.50 3.70 3.10] DEGRADED
+2026-01-01T00:06:00 ssid=x rtt=2.000/5.000/12.000/2.000 loss=0.0% load=[2.00 3.00 3.00] ok
+2026-01-01T00:09:00 ssid=x rtt=2.000/35.000/100.000/30.000 loss=0.0% load=[3.50 3.10 3.00] DEGRADED
+2026-01-01T00:12:00 ssid=x rtt=2.000/60.000/180.000/50.000 loss=0.0% load=[5.00 3.80 3.20] DEGRADED
+2026-01-01T00:15:00 ssid=x rtt=2.000/100.000/500.000/125.000 loss=0.0% load=[7.00 4.50 3.50] DEGRADED
 """
     assert classify(parse_log(raw)).verdict == "LOAD"
 
 
 def test_total_loss_window_classifies_radio_not_dropped() -> None:
-    # BOUNDARY (Contracts-at-the-Boundary): on 100% loss macOS ping prints no
+    # On 100% loss macOS ping prints no
     # round-trip line, so the sampler emits `rtt=NA loss=100.0%`. The parser MUST
     # keep that loss signal (not silently drop the line) -> RADIO, never NO_DATA.
     # Fixture is the sampler's literal printf output, not a hand-built Sample.
     line = (
-        "2026-06-29T22:30:00 ssid=Net rtt=NA loss=100.0% "
+        "2026-01-01T00:30:00 ssid=Net rtt=NA loss=100.0% "
         "load=[5.00 5.00 5.00] DEGRADED"
     )
     got = parse_log(line)
@@ -134,10 +132,10 @@ def test_mixed_good_and_dead_windows_not_false_healthy() -> None:
     # A flapping link (good samples + total-loss samples) must NOT read HEALTHY.
     raw = "\n".join(
         [
-            "2026-06-29T22:00:00 ssid=x rtt=4.0/6.0/9.0/2.0 loss=0.0% load=[2.0 2.0 2.0] ok",
-            "2026-06-29T22:03:00 ssid=x rtt=NA loss=100.0% load=[2.1 2.0 2.0] DEGRADED",
-            "2026-06-29T22:06:00 ssid=x rtt=4.0/6.0/9.0/2.0 loss=0.0% load=[2.0 2.0 2.0] ok",
-            "2026-06-29T22:09:00 ssid=x rtt=NA loss=100.0% load=[2.1 2.0 2.0] DEGRADED",
+            "2026-01-01T00:00:00 ssid=x rtt=4.0/6.0/9.0/2.0 loss=0.0% load=[2.0 2.0 2.0] ok",
+            "2026-01-01T00:03:00 ssid=x rtt=NA loss=100.0% load=[2.1 2.0 2.0] DEGRADED",
+            "2026-01-01T00:06:00 ssid=x rtt=4.0/6.0/9.0/2.0 loss=0.0% load=[2.0 2.0 2.0] ok",
+            "2026-01-01T00:09:00 ssid=x rtt=NA loss=100.0% load=[2.1 2.0 2.0] DEGRADED",
         ]
     )
     assert classify(parse_log(raw)).verdict != "HEALTHY"
@@ -148,14 +146,14 @@ def test_no_gateway_line_is_excluded_not_false_radio() -> None:
     # failure, not a dead radio — it must be EXCLUDED so it never masquerades as
     # RADIO/loss. (A real total-loss line to a gateway, rtt=NA loss=100.0
     # DEGRADED, IS kept — see test_total_loss_window_classifies_radio.)
-    line = "2026-06-29T22:30:00 ssid=Net rtt=NA loss=NA% load=[2.0 2.0 2.0] NO_GATEWAY"
+    line = "2026-01-01T00:30:00 ssid=Net rtt=NA loss=NA% load=[2.0 2.0 2.0] NO_GATEWAY"
     assert parse_log(line) == []
 
 
-# ─── MAC stability (P2 — Optimize client) ────────────────────────────
+# ─── MAC stability ────────────────────────────
 
-# The reference incident's two MACs: the live randomized address the AP saw
-# (rotation churn) and the burned-in hardware MAC that fixed the link.
+# Two MACs of one Mac: the randomized address that the AP sees, and the
+# burned-in hardware MAC.
 RANDOMIZED_MAC = "02:00:00:00:00:02"
 HARDWARE_MAC = "00:00:5e:00:53:01"
 
@@ -191,9 +189,9 @@ def test_is_locally_administered_bit() -> None:
 
 
 def test_render_profile_round_trips_via_plistlib() -> None:
-    ssid = "Sanctum-Closet-5G"
+    ssid = "HomeNet-5G"
     xml = render_mac_stability_profile(ssid, HARDWARE_MAC)
-    # Real artifact through the real consumer (Contracts at the Boundary): the
+    # Real artifact through the real consumer: the
     # rendered bytes MUST parse as a plist, not just "look like" one.
     parsed = plistlib.loads(xml.encode("utf-8"))
     assert parsed["PayloadType"] == "Configuration"
@@ -205,7 +203,7 @@ def test_render_profile_round_trips_via_plistlib() -> None:
 
 
 def test_render_profile_contains_ssid_and_randomization_key() -> None:
-    ssid = "Sanctum-Closet-5G"
+    ssid = "HomeNet-5G"
     xml = render_mac_stability_profile(ssid, HARDWARE_MAC)
     assert ssid in xml
     assert "MACAddressRandomization" in xml
@@ -235,7 +233,7 @@ def test_probe_wifi_with_fake_runner() -> None:
         ("networksetup", "-getmacaddress", "en0"): (
             f"Ethernet Address: {HARDWARE_MAC} (Device: en0)\n"
         ),
-        ("ipconfig", "getsummary", "en0"): "  BSSID : aa:bb:cc:dd:ee:ff\n  SSID : ClosetNet\n",
+        ("ipconfig", "getsummary", "en0"): "  BSSID : aa:bb:cc:dd:ee:ff\n  SSID : HomeNet\n",
     }
 
     def fake_run(argv: list[str]) -> str:
@@ -245,7 +243,7 @@ def test_probe_wifi_with_fake_runner() -> None:
     assert probe.iface == "en0"
     assert probe.current_mac == RANDOMIZED_MAC
     assert probe.hardware_mac == HARDWARE_MAC
-    assert probe.ssid == "ClosetNet"
+    assert probe.ssid == "HomeNet"
     # And the pure analysis over the probe is the rotation verdict.
     assert analyze_mac(probe.current_mac, probe.hardware_mac).randomized is True
 
@@ -276,15 +274,15 @@ def test_render_profile_carries_encryption_type() -> None:
     assert parsed2["PayloadContent"][0]["EncryptionType"] == "WPA2"
 
 
-# ─── Link Identity Guard — Task 1: IdentityProbe + probe_identity ─────────────
-# The LITERAL ipconfig getsummary shape captured on the Mini during the incident.
-_MINI_GETSUMMARY = """  SSID : Sanctum-6G
+# ─── Link Identity Guard: IdentityProbe + probe_identity ─────────────
+# The shape that `ipconfig getsummary` prints for a quarantined link.
+_QUARANTINED_GETSUMMARY = """  SSID : HomeNet-6G
   Security : WPA2_PSK
   LinkStatusActive : TRUE
   RouterARPVerified : FALSE
   RouterARPTimedOut : TRUE
 """
-_HEALTHY_GETSUMMARY = """  SSID : Sanctum-6G
+_HEALTHY_GETSUMMARY = """  SSID : HomeNet-6G
   Security : WPA3_SAE
   LinkStatusActive : TRUE
   RouterARPVerified : TRUE
@@ -306,7 +304,7 @@ def test_probe_identity_reads_quarantine_signature():
         "listallhardwareports": "Hardware Port: Wi-Fi\nDevice: en1\nEthernet Address: 00:00:5e:00:53:01",
         "ifconfig en1": "\tether 02:00:00:00:00:02",
         "getmacaddress en1": "Ethernet Address: 00:00:5e:00:53:01",
-        "getsummary en1": _MINI_GETSUMMARY,
+        "getsummary en1": _QUARANTINED_GETSUMMARY,
         "route -n get default": "gateway: 10.0.0.1\ninterface: en1",
         "ping": "0 packets received, 100.0% packet loss",
     })
@@ -314,7 +312,7 @@ def test_probe_identity_reads_quarantine_signature():
     assert p.iface == "en1"
     assert p.current_mac == "02:00:00:00:00:02"
     assert p.hardware_mac == "00:00:5e:00:53:01"
-    assert p.ssid == "Sanctum-6G"
+    assert p.ssid == "HomeNet-6G"
     assert p.security == "WPA2_PSK"
     assert p.associated is True
     assert p.router_arp_verified is False
@@ -335,11 +333,11 @@ def test_enc_from_security_maps_wpa3_and_defaults_wpa2():
     assert _enc_from_security("weird") == "WPA2"
 
 
-# ─── Link Identity Guard — Task 2: diagnose_identity truth table ──────────────
+# ─── Link Identity Guard: diagnose_identity truth table ──────────────
 
 
 def _probe(**kw):
-    base = dict(iface="en1", ssid="Sanctum-6G", current_mac="00:00:5e:00:53:01",
+    base = dict(iface="en1", ssid="HomeNet-6G", current_mac="00:00:5e:00:53:01",
                 hardware_mac="00:00:5e:00:53:01", security="WPA2_PSK",
                 associated=True, router_arp_verified=True, gateway_reachable=True)
     base.update(kw)
@@ -366,7 +364,7 @@ def test_diagnose_unverified_when_not_associated_or_unread():
     assert diagnose_identity(_probe(iface="", current_mac="", hardware_mac="")).verdict == "IDENTITY_UNVERIFIED"
 
 
-# ─── Link Identity Guard — Task 3: classify_node (server vs roamer) ───────────
+# ─── Link Identity Guard: classify_node (server vs roamer) ───────────
 
 
 def _sig(**kw):
@@ -394,7 +392,7 @@ def test_classify_unknown_is_conservative():
                               ip_is_reserved_or_static=False, distinct_ssids_seen=3)).klass == "UNKNOWN"
 
 
-# ─── Link Identity Guard — Task 4: firewalla_quarantine_check (enrichment) ────
+# ─── Link Identity Guard: firewalla_quarantine_check (enrichment) ────
 
 
 def test_fw_check_none_when_no_transport():
@@ -439,9 +437,9 @@ def test_existing_parse_log_still_reads_degraded_with_id_token():
     assert len(s) == 1 and s[0].degraded is True and s[0].load == 1.5
 
 
-# ─── sentinel PRODUCER wiring: drift marker (Task 7 completion) ───────────
+# ─── sentinel PRODUCER wiring: drift marker ───────────
 #
-# Task 7 shipped the pure detectors (parse_identity / identity_is_drift). These
+# The pure detectors are parse_identity / identity_is_drift. These
 # tests close the loop by running the REAL producer — the exact drift-marker
 # conditional + printf lines extracted verbatim from SENTINEL_SCRIPT — with the
 # radio/router reads (CURMAC/HWMAC/ARP/LOAD/RTT/LOSS/SSID) injected as plain
@@ -470,7 +468,7 @@ def _run_sentinel_emit(*, curmac: str, hwmac: str, arp: str, rtt: str, loss: str
     bash = shutil.which("bash") or "/bin/bash"
     script = (
         f'CURMAC={curmac!r}; HWMAC={hwmac!r}; ARP={arp!r}\n'
-        f'RTT={rtt!r}; LOSS={loss!r}; LOAD="1.5 1.4 1.3"; SSID="Sanctum-6G"; FLAG={flag!r}\n'
+        f'RTT={rtt!r}; LOSS={loss!r}; LOAD="1.5 1.4 1.3"; SSID="HomeNet-6G"; FLAG={flag!r}\n'
         f"{producer}\n"
     )
     out = subprocess.run(

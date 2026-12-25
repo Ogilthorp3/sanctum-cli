@@ -56,7 +56,7 @@ _KC_OAUTH_SECRET = "tailscale-oauth-secret"
 _TS_APP = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
 
 _OAUTH_URL = "https://login.tailscale.com/admin/settings/oauth"
-# The single literal Settings deep-link anchor in the codebase (sanctum-grant-tcc.sh).
+# The pages of System Settings that the setup can open.
 _FDA_ANCHOR = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
 _AUTOMATION_ANCHOR = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
 _ALLOWED_OPEN_URLS = frozenset({_OAUTH_URL, _FDA_ANCHOR, _AUTOMATION_ANCHOR})

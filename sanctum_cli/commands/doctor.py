@@ -41,8 +41,8 @@ HTTP_PROBE_TIMEOUT_S = 2
 
 # One-shot agents whose non-zero exit is a *designed signal* (drift detected,
 # drill WARN, self-test findings) — not a failure of the agent itself. Rendered
-# REPORTING (benign), never counted as degraded/failed. Triaged 2026-07-21:
-# these fire non-zero by design and were drowning real failures in false red.
+# REPORTING (benign), never counted as degraded/failed: a red row for them would
+# hide the real failures.
 REPORTING_LABELS: frozenset[str] = frozenset(
     {
         "haus.sanctum.council-drift",
@@ -503,7 +503,7 @@ def collect(cfg: config.Config) -> Report:
 
 
 def _print_service_user_wave1() -> None:
-    """Haus-tier: show whether wave-1 control plane runs as UserName=sanctum.
+    """Haus-tier: show whether the background services run as UserName=sanctum.
 
     The self-test decides. A normal install runs in the account of the user, and the separate
     user is an extra there: no fault when it is missing.
@@ -521,7 +521,7 @@ def _print_service_user_wave1() -> None:
         if result.passed
         else service_user.way_back() or "run: sanctum service-user install"
     )
-    line = f"[bold]Service principal (wave-1)[/]  {_color(status)}  {detail}"
+    line = f"[bold]Service principal[/]  {_color(status)}  {detail}"
     console.print(line, soft_wrap=True)  # the way back is a command for copy and paste
     console.print()
 
@@ -560,7 +560,6 @@ def doctor_command(
                     candidates = [
                         Path.home() / f"Library/LaunchAgents/{label}.plist",
                         Path.home() / f"Projects/sanctum-runtime/launchagents/{label}.plist",
-                        Path.home() / f"Projects/Claude_Code/sanctum/launchagents/{label}.plist",
                     ]
                     for src in candidates:
                         if src.exists():

@@ -29,10 +29,10 @@ def test_backup_snapshots_lists_from_both_repos(
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
 
     snaps_primary = json.dumps(
-        [{"short_id": "abc12345", "time": "2026-04-26T17:40:19+00:00", "tags": ["daily"]}]
+        [{"short_id": "abc12345", "time": "2026-01-01T02:00:00+00:00", "tags": ["daily"]}]
     )
     snaps_secondary = json.dumps(
-        [{"short_id": "def67890", "time": "2026-04-26T21:37:39+00:00", "tags": ["daily", "gdrive"]}]
+        [{"short_id": "def67890", "time": "2026-01-01T03:00:00+00:00", "tags": ["daily", "gdrive"]}]
     )
     calls: list[list[str]] = []
 
@@ -136,7 +136,7 @@ def test_backup_invalid_repo_filter_user_error(
     assert "primary" in combined.lower()
 
 
-# ── _restic_env injects cloud creds by repo scheme (M8 fix) ──────────────
+# ── _restic_env injects cloud creds by repo scheme ──────────────
 def test_restic_env_injects_b2_creds(monkeypatch):
     from sanctum_cli.commands import backup
     monkeypatch.setattr(backup, "_load_password", lambda cfg: "pw")

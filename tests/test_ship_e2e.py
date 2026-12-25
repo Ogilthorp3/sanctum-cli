@@ -1,6 +1,6 @@
 """End-to-end smoke tests for doctor --ship.
 
-Contracts at the Boundary: a real soak artifact crosses the real evaluate()
+A real soak artifact crosses the real evaluate()
 boundary, and the CLI runner invokes the real doctor --ship rendering path.
 
 What's injected (not real):

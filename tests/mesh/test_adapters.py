@@ -1,4 +1,4 @@
-"""Unit tests for the real mesh adapters (Task 8).
+"""Unit tests for the real mesh adapters.
 
 These adapters sit behind the mesh's injected Protocol seams. Two kinds of test
 live here:
@@ -726,7 +726,7 @@ def test_vm_airgap_runner_timeout_raises_localerror(
 def test_real_runner_smoke(tmp_path: Path) -> None:  # pragma: no cover
     # Executable documentation of the live path. DESELECTED from `make check` by
     # the `-m 'not integration'` in addopts (not an unconditional skip) — it
-    # needs the mlx-finetune eval harness + air-gapped VM. Run it explicitly
-    # with `pytest -m integration` in the 2-box e2e drill.
+    # needs the eval program. Run it explicitly
+    # with `pytest -m integration`.
     scores = adapters.mlx_eval_runner(tmp_path / "champion", "qwen3.6-35b-a3b-4bit")
     assert scores["tiered"] >= 0.0

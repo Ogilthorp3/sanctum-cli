@@ -1,4 +1,4 @@
-"""CLI tests for ``sanctum mesh`` — join / status / pull / seed (Task 7).
+"""CLI tests for ``sanctum mesh`` — join / status / pull / seed.
 
 Every external boundary is an injected seam behind a module-level builder in
 ``sanctum_cli.commands.mesh``; these tests monkeypatch those builders with
@@ -688,7 +688,7 @@ def test_fingerprint_is_stable_and_masks_key() -> None:
     assert mesh_cmd.fingerprint("fakepub:abc") == fp  # deterministic
 
 
-# ─── unit: the Task-8 adapter builders (real wiring, no live boundary) ────
+# ─── unit: the adapter builders (real wiring, no live boundary) ────
 #
 # The command-level tests above monkeypatch the four builders with fakes. These
 # lock the OTHER side: the builders now assemble the REAL adapters (Ed25519 signer,
