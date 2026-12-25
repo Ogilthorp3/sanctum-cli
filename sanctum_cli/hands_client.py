@@ -177,7 +177,7 @@ def _fix_hint_for_error(code: str) -> str:
         "web_origin_mismatch": "Active Safari tab origin drifted; lease was revoked. Re-arm with Touch ID on the target page.",
         "safari_chrome_escape": "Safari actions are confined strictly inside AXWebArea (toolbar/tabs/address bar blocked).",
         "safari_disabled_by_flag": "Safari access is disabled by config flag. Run: sanctum hands safari-on",
-        "chat_target_required": "Pass --chat <exact-chat-name> when arming WhatsApp (e.g. --chat \"ShapesXR Board\").",
+        "chat_target_required": "Pass --chat <exact-chat-name> when arming WhatsApp (e.g. --chat \"Book Club\").",
         "chat_target_mismatch": "Active WhatsApp chat did not match armed --chat; lease was revoked. Open that chat and re-arm with Touch ID.",
         "whatsapp_disabled_by_flag": "WhatsApp access is disabled by config flag. Run: sanctum hands whatsapp-on",
         "action_budget_exceeded": "Lease action cap exhausted and revoked. Re-arm with Touch ID if needed.",
