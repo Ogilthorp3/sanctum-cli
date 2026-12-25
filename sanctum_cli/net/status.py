@@ -12,6 +12,7 @@ failure degrades that row to UNKNOWN, never crashes the pane).
 Verdict doctrine:
 
 * **GREEN** — nothing is down and nothing needs attention.
+* **UNKNOWN** — no row could be read, so nobody knows.
 * **ATTENTION** — a non-urgent issue that works now but is at-risk (a drifted
   posture that would strand on a foreign LAN, a rotating MAC that is reachable for
   now). The node is fine *right now*.
@@ -133,9 +134,16 @@ def _posture_row(posture: PostureDiagnosis | None) -> StatusRow:
     if posture is None:
         return StatusRow("Posture", RowStatus.UNKNOWN, "probe unavailable")
     verdict = posture.verdict
+    p = posture.posture
+    # No router, and no address or one that macOS made up. No other row notices an offline Mac.
+    if p.iface and not p.gateway and (not p.ip or p.ip.startswith("169.254.")):
+        return StatusRow(
+            "Posture",
+            RowStatus.ATTENTION,
+            "no router found, so this Mac is probably offline. Check the Wi-Fi or the cable",
+        )
     if verdict in _POSTURE_UNVERIFIED:
         return StatusRow("Posture", RowStatus.UNKNOWN, f"{verdict} — {posture.detail}")
-    p = posture.posture
     reach = (
         "reachable"
         if p.gateway_reachable
@@ -288,7 +296,8 @@ def build_status_report(
     * **DEGRADED** if any *continuous-protection* row is ``DOWN`` (spine down, heal
       daemon not loaded, identity quarantined, guardian heartbeat stale),
     * else **ATTENTION** if any row is ``ATTENTION`` (at-risk but working now),
-    * else **GREEN**.
+    * else **GREEN** if any row is ``OK``,
+    * else **UNKNOWN**: nothing was read, so nothing is healthy.
 
     UNKNOWN rows never move the needle for the overall verdict — an unread subsystem
     is not proof of an outage, so a single flaky probe can't false-alarm the pane.
@@ -306,6 +315,8 @@ def build_status_report(
         overall = "DEGRADED"
     elif RowStatus.ATTENTION in statuses:
         overall = "ATTENTION"
-    else:
+    elif RowStatus.OK in statuses:
         overall = "GREEN"
+    else:  # no row could look, for example in a cron job, whose PATH lacks the network programs
+        overall = "UNKNOWN"
     return StatusReport(rows=rows, overall=overall)

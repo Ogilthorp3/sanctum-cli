@@ -438,3 +438,25 @@ def test_not_set_up_never_covers_a_real_fault() -> None:
     inp["daemon"] = DaemonInfo(loaded=False, last_result=None, set_up=False)
     inp["identity"] = _quarantined_identity()
     assert build_status_report(**inp).overall == "DEGRADED"
+
+
+def test_a_mac_without_a_network_is_not_green() -> None:
+    """With both parts not set up, no other row noticed that the Mac was offline."""
+    from dataclasses import replace
+
+    inp = _all_green_inputs()
+    healthy = inp["posture"]
+    inp["spine"] = SpineInfo(on_tailnet=False, tb5_up=False, set_up=False)
+    inp["daemon"] = DaemonInfo(loaded=False, last_result=None, set_up=False)
+    inp["identity"] = inp["topology"] = inp["guardian"] = None
+    for address, router, overall in (
+        ("", "", "ATTENTION"),
+        ("169.254.10.4", "", "ATTENTION"),  # macOS made this address up
+        ("", "192.168.2.1", "GREEN"),  # a cable, and the Wi-Fi is off
+        ("192.168.2.20", "", "GREEN"),  # a VPN takes all traffic
+    ):
+        seen = replace(healthy.posture, ip=address, gateway=router)
+        inp["posture"] = replace(healthy, posture=seen)
+        assert build_status_report(**inp).overall == overall
+    inp["posture"] = None  # a cron job finds no network program, so nobody looked
+    assert build_status_report(**inp).overall == "UNKNOWN"

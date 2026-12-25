@@ -2281,6 +2281,10 @@ def _run_network_resilience(*, yes: bool) -> bool:
             "— no static address to fix."
         )
 
+    # Without a second way into this Mac, the daemon never touches the network (``plan_heal``).
+    if not (posture.on_tailnet or posture.tb5_up):
+        return True
+
     # Install the self-healing daemon so the node keeps healing after onboarding.
     # The installer is root-gated (prints the sudo hint on a non-root run); either
     # way the node is now DHCP-not-static, which is the durable resilience win.

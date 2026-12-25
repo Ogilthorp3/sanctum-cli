@@ -459,7 +459,8 @@ def ask(command: str, question: str = "hello") -> tuple[bool, str]:
 @pytest.mark.parametrize(
     ("fault", "step"),
     [
-        ("it loads", "the model may still be loading. Ask again in some minutes."),
+        ("it loads", "the model may still be loading or busy. Ask again in some minutes."),
+        ("timeout", "the model may still be loading or busy. Ask again in some minutes."),
         ("too long", "too long for the model on this Mac"),
         ("no model", "no model on this Mac yet, and `sanctum haus install` downloads it"),
         ("crashed", "start the local brain with `sanctum haus start`"),
@@ -475,9 +476,11 @@ def test_the_other_chats_name_the_step_that_helps(
         raise brain.BrainError("the proxy answered with HTTP 503: loading")
 
     monkeypatch.setattr(haus_cmd, "proxyd_health", lambda **_: True)
-    monkeypatch.setattr(brain, "_is_on", lambda: fault == "it loads")
+    monkeypatch.setattr(brain, "_is_on", lambda: fault in ("it loads", "timeout"))
     monkeypatch.setattr(brain, "wait_for_answer", still_loading)
     proxy.status = 200 if fault == "too long" else 503
+    if fault in ("it loads", "timeout"):
+        proxy.refuses(STILL_LOADS if fault == "it loads" else "upstream timeout (TTFB budget)")
     if fault == "too long":
         proxy.takes = 3
         proxy.refusal = {"error": {"message": "41,000 tokens are too many"}}
@@ -719,6 +722,8 @@ def test_a_question_waits_for_a_brain_that_is_starting(
         ("upstream timeout (TTFB budget)", 1),
         ("rate limited (429)", 1),
         ("OpenAI connection error: error sending request for url (https://api.example.com/v1)", 1),
+        # The program of a user in front of a company. It can break off after it took the question.
+        ("error sending request for url (http://127.0.0.1:4200/v1/chat/completions)", 1),
     ],
 )
 def test_only_a_question_that_nobody_has_begun_goes_out_again(

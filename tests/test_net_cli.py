@@ -937,3 +937,41 @@ def test_net_status_cannot_say_not_set_up_when_it_cannot_look(
 ) -> None:
     (tmp_path / "preferences.plist").mkdir()  # unreadable as a file
     assert "Spine UNKNOWN" in _net_status_of_a_mac(monkeypatch, tmp_path)
+
+
+def test_a_thunderbolt_link_also_counts_in_a_binary_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`defaults write` turns the network settings of macOS into one."""
+    import plistlib
+
+    link = plistlib.dumps({"Addresses": ["10.0.5.1"]}, fmt=plistlib.FMT_BINARY)
+    (tmp_path / "preferences.plist").write_bytes(link)
+    assert "Spine DOWN" in _net_status_of_a_mac(monkeypatch, tmp_path)
+
+
+@pytest.mark.parametrize("address", ["100.64.0.7", "10.0.5.1"])
+def test_a_spine_that_is_up_was_set_up(monkeypatch: pytest.MonkeyPatch, address: str) -> None:
+    """Its program can lie in another folder, and an address by hand is not in the settings."""
+    from sanctum_cli.commands.net import _status_probe_spine
+
+    monkeypatch.setattr("sanctum_cli.net.link._real_run", lambda _argv: f"\tinet {address} netmask")
+    monkeypatch.setattr("sanctum_cli.commands.net._spine_was_set_up", lambda: False)
+    assert _status_probe_spine().set_up
+
+
+def test_a_heal_daemon_that_is_loaded_was_set_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """launchd keeps it until the next start of the Mac, also without its files."""
+    from sanctum_cli.commands.net import _status_probe_daemon
+
+    monkeypatch.setattr(
+        "sanctum_cli.commands.net._heal_launchctl", lambda _args, *, check: (True, "")
+    )
+    monkeypatch.setattr("sanctum_cli.net.heal._HEAL_HEARTBEAT_FILE", tmp_path / "heartbeat")
+    monkeypatch.setattr("sanctum_cli.net.heal.heal_wrapper_path", lambda: tmp_path / "wrapper")
+    monkeypatch.setattr("sanctum_cli.net.heal.heal_plist_path", lambda: tmp_path / "plist")
+    assert _status_probe_daemon().set_up
+    (tmp_path / "heartbeat").write_text("2026-01-01T00:00:00 healed\n", encoding="utf-8")
+    assert _status_probe_daemon().fresh is False  # it is loaded, but it does not work any more

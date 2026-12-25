@@ -9,12 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A question that gets no answer does not go out a second time.** Before, the chats sent it again at
-  once when the local proxy said "HTTP 503", also after a timeout. So a model could work on it 2 times.
-  Now they ask again only when the model was still loading, and they wait for it first.
-- **`sanctum net status` does not call a healthy new Mac "degraded".** Before, it counted 2 parts that
-  nobody had set up: a second way into the Mac, such as Tailscale, and the job that repairs the network.
-  Now both say "not set up". A part that you set up and that is down still says "down".
+- **After an error of the local proxy, a chat does not send your question a second time.** Before, it
+  went out again at once when the proxy said "HTTP 503", also after a timeout. So a model could work on
+  it 2 times. Now a chat asks again only when the model was still loading, and it waits for it first.
+- **`sanctum net status` does not count parts that nobody set up.** Before, 2 of them made a healthy new
+  Mac "degraded": a second way into the Mac, such as Tailscale, and the job that repairs the network.
+  Now both say "not set up". A part that you set up and that is down still says "down". A Mac without a
+  network says "attention".
+- **The setup offers the network job only when it can help.** The job never touches the network of a Mac
+  without a second way in, such as Tailscale. So the setup no longer asks for your password for it there.
 - **`sanctum chat` in a loop names the way out also when the list begins with an empty line.** After
   `cat list.txt | while read ...`, the first question takes the whole list along. The way out is
   `sanctum chat "..." < /dev/null`. Before, nothing said so when the first line was empty.

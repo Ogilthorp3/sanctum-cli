@@ -279,6 +279,13 @@ def test_an_empty_question_that_takes_the_list_along_says_so(
     assert capsys.readouterr().err == f"{GOES_ALONG}\n"
 
 
+def test_a_program_without_stdin_asks_for_a_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`sanctum chat <&-` ended in "internal error: AttributeError"."""
+    monkeypatch.setattr(sys, "stdin", None)
+    with pytest.raises(UserError, match="no prompt provided"):
+        chat._resolve_prompt(None, None)
+
+
 def test_a_slow_command_in_front_of_the_pipe_gets_time(
     pipe: BinaryIO, monkeypatch: pytest.MonkeyPatch
 ) -> None:
