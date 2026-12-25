@@ -10,7 +10,7 @@
 <h1 align="center">sanctum-cli</h1>
 
 <p align="center">
-  <strong>Ask 7 AI advisers a question. All 7 run on your own Mac.</strong>
+  <strong>Ask 7 AI advisors a question. All 7 run on your own Mac.</strong>
 </p>
 
 <p align="center">
