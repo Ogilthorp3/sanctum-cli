@@ -14,8 +14,7 @@ The 30-second-to-working-backup demo. Composes existing primitives:
      Firewalla compatibility check.
   7. Done — print next-step status.
 
-For the lambda-family audience: this is the only command they should
-need to run. Existing operators can use the underlying primitives
+A family needs only this command. Experienced users can use the underlying primitives
 (``cloud setup``, ``backup run --recipe``, etc.) directly.
 """
 
@@ -260,10 +259,10 @@ def _run_gate(gate: str, *, yes: bool) -> bool:
 
 
 def _run_service_user_install(*, yes: bool) -> bool:
-    """Ensure wave-1 control plane runs as the dedicated sanctum service user.
+    """Ensure that the background services run as the user sanctum.
 
     Greenfield-safe: packaged plists live in the CLI wheel. Hub only: on a
-    satellite or a CLI-only install the wave-1 report is not applicable, so the
+    satellite or a CLI-only install the report is not applicable, so the
     gate prints ``n/a`` with the reason and returns before it writes or asks
     anything (False: nothing was configured, so the recap reads "skipped").
     Under --yes, materialize assets and print the one-liner for a later sudo
@@ -283,7 +282,7 @@ def _run_service_user_install(*, yes: bool) -> bool:
             )
         return False
     if report.ok:
-        console.print("  [green]ok[/] wave-1 already running as sanctum")
+        console.print("  [green]ok[/] the background services already run as the user sanctum")
         return True
     if su.missing_programs():
         reason = "a normal install does not need it"
@@ -297,9 +296,9 @@ def _run_service_user_install(*, yes: bool) -> bool:
         )
         return False
     console.print(
-        "  Wave-1 control plane (proxyd / force-flow / memory-vault) should run as\n"
+        "  The background services (proxyd, force-flow, memory-vault) should run as\n"
         "  the dedicated [bold]sanctum[/] user, not your login session.\n"
-        "  Self-contained install (packaged plists; no extra repo sync)."
+        "  Their settings come with this program; their 3 programs are on this Mac already."
     )
     if not typer.confirm("  Install hive service principal now?", default=True):
         console.print("  [dim]skipped by operator[/]")
@@ -1178,7 +1177,7 @@ def _run_family_setup(*, yes: bool) -> bool:
 
 
 # ── AI-provider chapter ("Your AI") ──────────────────────────────────
-# The first chapter that connects the user's models. It reuses the P4 cred-capture
+# The first chapter that connects the user's models. It reuses the cred-capture
 # pattern (masked prompt → health-probe → Keychain → best-effort trifecta mirror),
 # generalized from device admin secrets to AI-provider API keys. Claude takes an Anthropic
 # API key. The setup offers no Claude proxy: Anthropic does not let a product for other people
@@ -1678,8 +1677,7 @@ def _run_identity_setup(*, yes: bool) -> bool:
     nothing, so the recap reads "skipped" rather than a false "set up" (design spec
     §2/§11). Interactive (``--yes`` skips). Skips silently when already configured so
     re-runs don't re-prompt. Without it a fresh haus has no one to address in
-    briefings and nowhere to send alerts (they'd otherwise have to fall back to
-    a baked-in number — exactly the per-setup leak we're closing).
+    briefings and nowhere to send alerts.
     """
     if yes:
         console.print(
@@ -1872,7 +1870,7 @@ def _run_firewalla_compat() -> bool:
 # touched in the suite.
 
 #: The Green's LAN MAC, recorded in the persisted services block for the audit trail.
-#: Per-operator — NEVER ship one operator's MAC into another's instance.yaml. From env
+#: Each home has its own, so there is no default. From env
 #: HA_GREEN_MAC, else "" (the services block simply omits an unknown MAC).
 _HA_GREEN_MAC = os.environ.get("HA_GREEN_MAC", "")
 
@@ -2681,28 +2679,28 @@ def _keychain_write(account: str, service: str, value: str) -> None:
 
 
 # ── Trifecta cred-capture seam (1P / SOPS / Keychain) ────────────────
-# CLAUDE.md secrets-trifecta: 1Password (human SoT) → VM SOPS (agents) →
-# Mini Keychain (Mini tools), drift-synced daily by tools/secret-rotator/sync.py.
+# Optional second copies of a device secret, for a home that uses them: a 1Password
+# item and a SOPS file. A daily sync job of the home keeps the copies equal.
 # When the network-gear pairing gate captures a device admin secret it ALWAYS
 # writes the Keychain (the GUARANTEED tier — see store_device_secret). On a FULL
 # haus (op service-account token + SOPS present) it ALSO best-effort mirrors the
 # secret into the trifecta: write/update the 1P item AND emit a providers.yaml
 # `sync_mirrors` mapping so the DAILY DRIFT-SYNC owns real cross-tier propagation
 # thereafter. The heavyweight SOPS/VM push is deferred to that sync by design —
-# onboarding only hands it the mapping. On a stock friend-install (no op/SOPS) the
+# onboarding only hands it the mapping. On a stock install (no op/SOPS) the
 # whole mirror is a clean no-op; it must NEVER block onboarding. Every external
 # call (haus-detect, op write) is a module-level seam the tests monkeypatch, so no
 # real `op`/`sops` binary or 1Password account is touched in the gate.
 
 #: Default providers.yaml the daily drift-sync reads. The canonical daemon copy
-#: lives outside the synced repo (CLAUDE.md secrets §); env override lets
+#: lives outside the repository; env override lets
 #: a haus point this at its real file. Onboarding only APPENDS the mapping — never
 #: the secret value — so even a world-readable providers.yaml leaks nothing.
 ENV_PROVIDERS_FILE = "SANCTUM_PROVIDERS_FILE"
 _DEFAULT_PROVIDERS_FILE = Path("~/.sanctum/secret-rotator/providers.yaml").expanduser()
 
 #: The op service-account token env the headless drift-sync authenticates with
-#: (CLAUDE.md secrets §: service=op-service-account-token). Its presence is the
+#: (the token of a 1Password service account). Its presence is the
 #: cheapest "this is a haus with 1P wired" signal that never shells out.
 _OP_SERVICE_ACCOUNT_ENV = "OP_SERVICE_ACCOUNT_TOKEN"
 
@@ -2746,8 +2744,8 @@ def _haus_trifecta_present() -> bool:
 
     The cheapest, non-blocking haus-fingerprint for the secrets trifecta: a
     1Password service-account token in the environment (how the headless daily
-    drift-sync authenticates — CLAUDE.md secrets §) AND a ``sops`` binary on PATH
-    (the VM-tier encryptor). A stock friend-install has neither, so the mirror
+    drift-sync authenticates) AND a ``sops`` binary on PATH
+    (the VM-tier encryptor). A stock install has neither, so the mirror
     no-ops there. Reads the env + a PATH lookup only — never runs ``op``/``sops``,
     so it can never hang and never prompts for 1P unlock.
     """
@@ -2773,9 +2771,8 @@ def _op_write_item(*, title: str, value: str) -> None:
     the trailing ``-`` sentinel, and ``op item edit`` auto-consumes a piped
     template — so the secret travels only through the child's stdin pipe, never
     the command line. (The ``op read`` existence probe carries only the item REF,
-    not the value.) Best-effort/off-argv is the actionable half of the onboard
-    argv audit; the guaranteed-tier ``security -w`` argv is a separate, documented
-    same-uid trade-off left untouched.
+    not the value.) The Keychain write takes its secret from stdin too (see
+    :func:`_keychain_write`).
     """
     import json
     import subprocess
@@ -2854,7 +2851,7 @@ def _append_sync_mirror(
     Mirrors :func:`set_device_reference`'s atomic YAML write: every sibling section
     is preserved, a ``<file>.bak`` is written first when the file exists, and the
     parent dir is created for a fresh file. The mapping is the exact shape the
-    daily drift-sync (`tools/secret-rotator/sync.py`) consumes —
+    daily drift-sync consumes:
     ``<logical_key>: {op, sops, kc}`` — so once it lands the key is under managed
     cross-tier custody. Re-pairing the same kind UPDATES the existing entry in
     place (keyed by ``logical_key``), never appending a duplicate. NO secret value
@@ -2880,10 +2877,10 @@ def _append_sync_mirror(
 def _mirror_to_trifecta(*, service: str, account: str, secret: str) -> None:  # noqa: ARG001
     """BEST-EFFORT mirror of a captured device secret into the 1P/SOPS trifecta.
 
-    The trifecta (1Password human-SoT → VM SOPS → Mini Keychain) is the haus's
-    cross-tier secret architecture; the Keychain write in
+    A home can keep more copies of a secret (a 1Password item, a SOPS file).
+    The Keychain write in
     :func:`store_device_secret` is the GUARANTEED tier, so this whole mirror is
-    purely additive. On a stock friend-install (no op service-account token / no
+    purely additive. On a stock install (no op service-account token / no
     SOPS — :func:`_haus_trifecta_present` is False) it is a clean NO-OP: keychain
     only, no error, no block. On a full haus it:
 
@@ -2926,7 +2923,7 @@ def store_device_secret(*, service: str, account: str, secret: str) -> None:
       failure here propagates: a paired device whose password did not land is a
       silent footgun (every later ``connect`` would miss), so it fails loudly.
     * **Trifecta mirror** (:func:`_mirror_to_trifecta`) — BEST-EFFORT. The 1P/SOPS
-      tooling is absent on a stock friend-install, so any error here (a missing
+      tooling is absent on a stock install, so any error here (a missing
       ``op`` binary, an unreachable VM) is SWALLOWED — onboarding must never block
       on the haus tooling being absent. The Keychain copy is enough to drive the
       device.

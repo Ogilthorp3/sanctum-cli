@@ -1,4 +1,4 @@
-"""Military-grade unit, security, Byzantine, DiLoCo, HTTP, and CLI tests for Hive Compute Grid."""
+"""Unit, security, Byzantine, DiLoCo, HTTP, and CLI tests for Hive Compute Grid."""
 
 from __future__ import annotations
 

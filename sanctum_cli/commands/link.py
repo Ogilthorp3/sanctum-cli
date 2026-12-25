@@ -293,7 +293,7 @@ def _write_profile(probe: link.WifiProbe, profile_out: Path, *, enc: str = "WPA3
 
     ``enc`` is the EncryptionType the managed payload must declare so macOS does not
     create a credential-less duplicate network that disrupts the association. It
-    defaults to the renderer's ``WPA3`` (unchanged for the legacy P2 audit path);
+    defaults to the renderer's ``WPA3`` (for the older audit path);
     the identity flow passes the DETECTED value (``link._enc_from_security``).
     """
     if not probe.ssid:
@@ -338,7 +338,7 @@ def _write_profile(probe: link.WifiProbe, profile_out: Path, *, enc: str = "WPA3
     console.print(
         "\n[bold]Recommended (zero-risk):[/] System Settings ▸ Wi-Fi ▸ "
         f"[bold]{escape(probe.ssid)}[/] ▸ Details… ▸ [bold]Private Wi-Fi Address ▸ "
-        "Off[/]. This is what fixed the reference node and it can't drop your link."
+        "Off[/]. This is the simplest repair. Wi-Fi connects again, which takes some seconds."
     )
     console.print(
         "\n[bold]Durable enforce (advanced):[/] install the profile so macOS can't "
@@ -530,7 +530,7 @@ def link_optimize(
     )
 
     # Legacy MAC-stability audit is preserved as the headline hardening check
-    # (the P2 behavior the existing audit tests assert on), rendered beneath the
+    # (the audit tests assert on it), rendered beneath the
     # identity verdict from the same real probe.
     wifi = link.probe_wifi()
     _render_mac_audit(wifi, link.analyze_mac(wifi.current_mac, wifi.hardware_mac))

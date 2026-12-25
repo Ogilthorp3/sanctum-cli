@@ -1,4 +1,4 @@
-"""`sanctum gtm` - Saatchi x Sid Lee x Surprise & Delight Go-To-Market Atelier."""
+"""`sanctum gtm` - check and prepare public posts."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from rich.console import Console
 from sanctum_cli.errors import LocalError, UserError
 
 gtm_app = typer.Typer(
-    help="Saatchi x Sid Lee x Surprise & Delight GTM Atelier (lint, pulse, campaign, stunt, welcome, brief, audit, publish)."
+    help="Check and prepare public posts (only `lint` works without the separate sanctum-gtm program)."
 )
 console = Console()
 
@@ -61,11 +61,9 @@ SLOP_PHRASES: tuple[str, ...] = (
     "1/",
 )
 
-TOS_LEAK_PATTERNS: tuple[tuple[str, str], ...] = (
-    (r"\bproxyd\b", "internal proxyd daemon name"),
-    (r":(?:3456|6543|4200)\b", "internal subscription-bridge port"),
-    (r"\bclaude\s+max\s+(?:proxy|bridge|oauth)\b", "consumer subscription proxy pitch"),
-    (r"\boauth\s+(?:bridge|scraper|proxy)\b", "OAuth proxy automation pitch"),
+INTERNAL_NAME_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"\bproxyd\b", "name of a background service"),
+    (r"\b(?:localhost|127\.0\.0\.1)\b|(?<!\S):\d{4,5}\b", "local address"),
 )
 
 SUBSYSTEM_TOKENS: tuple[tuple[str, str], ...] = (
@@ -110,7 +108,7 @@ def lint_gtm_copy(
     max_subsystems: int = 4,
     max_post1_urls: int = 1,
 ) -> dict[str, Any]:
-    """Run deterministic Saatchi + Sid Lee + Windu quality checks on GTM copy."""
+    """Run the fixed checks on the text of a post."""
     errors: list[str] = []
     warnings: list[str] = []
     char_count = len(text)
@@ -140,9 +138,9 @@ def lint_gtm_copy(
         errors.append(f"Contains banned AI-slop phrasing: {', '.join(sorted(set(found_slop)))}")
 
     if channel in ("x", "landing", "field-note"):
-        for pat, desc in TOS_LEAK_PATTERNS:
+        for pat, desc in INTERNAL_NAME_PATTERNS:
             if re.search(pat, text, re.IGNORECASE):
-                errors.append(f"Public ToS/opsec exposure ({desc}).")
+                errors.append(f"Names an internal part of the program ({desc}).")
 
     subsystems_hit = [name for name, pat in SUBSYSTEM_TOKENS if re.search(pat, text, re.IGNORECASE)]
 
@@ -170,7 +168,7 @@ def lint_gtm_copy(
             errors.append("Post #1 contains emoji(s).")
         if len(subsystems_hit) > max_subsystems:
             errors.append(
-                f"Saatchi Noun-Stack breach: {len(subsystems_hit)} subsystems "
+                f"Too many technical names: {len(subsystems_hit)} subsystems "
                 f"({', '.join(subsystems_hit)}; max {max_subsystems})."
             )
         if len(first_line) > 120:
@@ -217,7 +215,7 @@ def _delegate_or_fail(argv: list[str]) -> int:
 
 
 @gtm_app.command(
-    "lint", help="Enforce zero em-dashes, zero slop, <280-char X fold, and ToS safety."
+    "lint", help="Check a text: dashes, worn phrases, length for X, names of internal parts."
 )
 def gtm_lint(
     file: Annotated[
@@ -228,7 +226,8 @@ def gtm_lint(
     ] = None,
     text: Annotated[str | None, typer.Option("--text", help="Inline text to lint.")] = None,
     post1: Annotated[
-        str | None, typer.Option("--post1", help="Founder Post #1 (<280 chars, zero URLs).")
+        str | None,
+        typer.Option("--post1", help="Text of the first post (at most 280 characters and 1 URL)."),
     ] = None,
     reply1: Annotated[
         str | None, typer.Option("--reply1", help="Reply #1 (holds proof URLs).")
@@ -290,7 +289,7 @@ def gtm_lint(
 
 
 @gtm_app.command(
-    "pulse", help="Verify live Hive counter, Seed #1 invite gate, and Lean 4 ground truth."
+    "pulse", help="Check the live Hive counter, the invitations and the number of proofs."
 )
 def gtm_pulse(
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
@@ -301,7 +300,7 @@ def gtm_pulse(
         raise typer.Exit(code=rc)
 
 
-@gtm_app.command("campaign", help="Render the 3 verified Saatchi x Sid Lee X concepts (EN & QC).")
+@gtm_app.command("campaign", help="Show the 3 prepared posts for X (English and French).")
 def gtm_campaign(
     concept: Annotated[str, typer.Option("--concept", help="1, 2, 3, slug, or all.")] = "all",
     lang: Annotated[str, typer.Option("--lang", help="en or qc.")] = "en",
@@ -321,7 +320,7 @@ def gtm_campaign(
 
 
 @gtm_app.command(
-    "stunt", help="Run a camera-ready 22s live terminal stunt (zero live config mutation)."
+    "stunt", help="Show a demo in the terminal. It changes no settings."
 )
 def gtm_stunt(
     name: Annotated[str, typer.Argument(help="Stunt name: law-sabotage | tcc-doors | pq-wall.")],
@@ -340,20 +339,20 @@ def gtm_stunt(
 
 
 @gtm_app.command(
-    "welcome", help="Mint a bespoke Sovereign Boarding Pass (HTML + DM) for Seed #1..#10."
+    "welcome", help="Make a welcome page (HTML) and a message for one of the first 10 users."
 )
 def gtm_welcome(
     builder: Annotated[str, typer.Option("--builder", help="Builder X handle or name.")],
+    city: Annotated[str, typer.Option("--city", help="City of the builder. It stands on the page.")],
     seat: Annotated[int, typer.Option("--seat", help="Seat number 1..10.")] = 1,
     chip: Annotated[
         str, typer.Option("--chip", help="Builder Apple Silicon chip.")
     ] = "Apple M4 Max",
     ram: Annotated[int, typer.Option("--ram", help="Builder unified RAM in GB.")] = 64,
-    city: Annotated[str, typer.Option("--city", help="Builder city.")] = "Montreal",
     lang: Annotated[str, typer.Option("--lang", help="en or qc.")] = "en",
     out: Annotated[Path | None, typer.Option("--out", help="Output HTML path (0600).")] = None,
     with_secret: Annotated[
-        bool, typer.Option("--with-secret", help="Embed local founder invite token into 0600 file.")
+        bool, typer.Option("--with-secret", help="Put your invite token into the file (mode 0600).")
     ] = False,
     open_browser: Annotated[bool, typer.Option("--open", help="Open pass in Safari.")] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
@@ -387,14 +386,18 @@ def gtm_welcome(
 
 
 @gtm_app.command(
-    "brief", help="Compile a live-fact Saatchi x Sid Lee brief (or draft via --studio)."
+    "brief", help="Write a brief from current facts (or a draft with --studio)."
 )
 def gtm_brief(
     topic: Annotated[str, typer.Argument(help="Campaign angle or feature to pitch.")],
     channel: Annotated[str, typer.Option("--channel", help="x | landing | field-note | dm.")] = "x",
     lang: Annotated[str, typer.Option("--lang", help="en or qc.")] = "en",
     studio: Annotated[
-        bool, typer.Option("--studio", help="Draft and auto-lint via local $0 proxyd.")
+        bool,
+        typer.Option(
+            "--studio",
+            help="Draft with a model behind the local proxy (the text can leave this Mac), then check it.",
+        ),
     ] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
@@ -410,17 +413,17 @@ def gtm_brief(
 
 @gtm_app.command(
     "audit",
-    help="Audit sanctum-docs across Saatchi funnel, Sid Lee craft, ToS safety, and fact drift.",
+    help="Check a folder of documents for style and for facts that are out of date.",
 )
 def gtm_audit(
     docs_dir: Annotated[
         Path | None,
-        typer.Argument(help="Path to sanctum-docs repo (defaults to ~/Projects/sanctum-docs)."),
+        typer.Argument(help="Folder with the documents (default: this folder)."),
     ] = None,
     scope: Annotated[str, typer.Option("--scope", help="funnel or all.")] = "all",
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
-    target = docs_dir if docs_dir is not None else (Path.home() / "Projects" / "sanctum-docs")
+    target = docs_dir if docs_dir is not None else Path.cwd()
     argv = ["audit", str(target), "--scope", scope]
     if json_output:
         argv.append("--json")

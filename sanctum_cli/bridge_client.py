@@ -264,12 +264,12 @@ def encode_file(path: Path | str) -> tuple[str, str]:
 
 
 def base_url_from_env() -> str:
-    """Bridge URL — no baked-in personal host.
+    """Bridge URL.
 
     Resolution order (discovery-first):
       1. ``$SANCTUM_BRIDGE_URL`` (per-invocation override);
       2. instance.yaml ``secrets.cloudflare_bridge_domain`` (operator config);
-      3. raise :class:`UserError` — there is no personal fallback to ship.
+      3. raise :class:`UserError`.
     """
     env = os.environ.get("SANCTUM_BRIDGE_URL")
     if env:

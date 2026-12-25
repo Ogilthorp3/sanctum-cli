@@ -78,7 +78,7 @@ _KC_OAUTH_SECRET = "tailscale-oauth-secret"
 _KC_API_KEY = "tailscale-api-key"
 
 _TS_APP = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-_DEFAULT_ACL_PATH = Path("~/Projects/Claude_Code/tailnet/acl.hujson").expanduser()
+_DEFAULT_ACL_PATH = Path("~/.sanctum/tailnet/acl.hujson").expanduser()
 
 _HTTP_TIMEOUT_S = 20
 _OAUTH_TIMEOUT_S = 15
@@ -255,7 +255,7 @@ def _ifconfig_text() -> str:
 
 
 def _acl_path() -> Path:
-    """The ACL policy path — instance.yaml ``tailnet.acl_path`` else the repo default."""
+    """The ACL policy path — ``tailnet.acl_path``, else ``~/.sanctum/tailnet/acl.hujson``."""
     configured = config.instance_value("tailnet.acl_path", None)
     return Path(str(configured)).expanduser() if configured else _DEFAULT_ACL_PATH
 
@@ -270,7 +270,7 @@ def _read_local_acl() -> str | None:
 def _providers_row_present() -> bool:
     """Is there a live ``sync_mirrors`` row for the tailscale OAuth cred? (reads
     providers.yaml only — never a secret). A row hands cross-tier custody to the
-    daily drift-sync (``secret-rotator/sync.py``)."""
+    daily drift-sync."""
     override = os.environ.get("SANCTUM_PROVIDERS_FILE")
     path = (
         Path(override).expanduser()
@@ -397,7 +397,7 @@ def _report_json(report: StatusReport) -> None:
 
 
 def _resolve_peer() -> str | None:
-    """Resolve an optional tailnet peer hostname without hardcoding a personal host."""
+    """Resolve an optional tailnet peer hostname."""
     env_peer = os.environ.get("SANCTUM_TAILNET_PEER", "").strip()
     if env_peer:
         return env_peer
@@ -571,7 +571,8 @@ def tailnet_apply(
 
 @tailnet_app.command(
     "creds",
-    help="One-time: create/verify a Tailscale OAuth client, store it across the trifecta.",
+    help="One-time: create or check a Tailscale OAuth client. Stores it in the Keychain, and in "
+    "1Password when this Mac has a service token and sops.",
 )
 def tailnet_creds() -> None:
     """Guided OAuth bootstrap — the one irreducible human step (Tailscale needs SSO).
@@ -623,7 +624,10 @@ def tailnet_creds() -> None:
     console.print("[green]✓[/] both scopes confirmed (ACL ✓ Devices ✓) — this credential will work.")
 
     _store_creds(client_id, client_secret)
-    console.print("[green]✓[/] stored in keychain (account: sanctum) + best-effort trifecta mirror.")
+    console.print(
+        "[green]✓[/] stored in the Keychain (account: sanctum), and in 1Password when this Mac "
+        "has a service token and sops."
+    )
     console.print(
         "[dim]Every `sanctum tailnet apply` now mints its own 1-hour token — zero rotation.[/]\n"
     )
@@ -677,8 +681,8 @@ def _store_creds(client_id: str, client_secret: str) -> None:
 
     Reuses ``onboard.store_device_secret`` (keychain guaranteed tier + best-effort
     1P create/edit + a providers.yaml ``sync_mirrors`` row) so the daily drift-sync
-    propagates to SOPS afterward — un-retiring the tailscale rows that were never
-    provisioned. The keychain services are exactly what ``apply``/``doctor`` read."""
+    propagates to SOPS afterward. The keychain services are exactly what
+    ``apply``/``doctor`` read."""
     from sanctum_cli.commands import onboard
 
     onboard.store_device_secret(service=_KC_OAUTH_ID, account=_KC_ACCOUNT, secret=client_id)

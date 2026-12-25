@@ -353,10 +353,9 @@ def test_suite_update_leaves_an_operator_hub_alone_unless_forced(
 ) -> None:
     """The plain update must not replace lane-deployed engines on an operator hub.
 
-    Found 2026-12-08: the hub still recorded an old ``release_tag``, so
-    ``sanctum update --dry-run`` answered ``would upgrade rust-v1.0.5 -> rust-v1.0.6``.
-    The real run would have replaced ``proxyd`` and ``sanctum-mlx`` under their manifests
-    with an older build and restarted the brain on it.
+    The hub can still record an old ``release_tag``. Then ``sanctum update`` would replace
+    ``proxyd`` and ``sanctum-mlx`` under their manifests with an older build and restart
+    the brain on it.
     """
     monkeypatch.setenv("SANCTUM_RUST_STATE", str(tmp_path / "rust-suite.json"))
     monkeypatch.setenv("SANCTUM_DRAGON_DIR", str(tmp_path / "dragon"))
@@ -438,7 +437,7 @@ def test_suite_update_leaves_an_operator_hub_alone_unless_forced(
 def test_suite_update_leaves_a_fleet_satellite_alone_unless_forced(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, marker: str
 ) -> None:
-    """S-31: declared satellites and manifest-pinned installs also skip unforced suite overwrites."""
+    """Declared satellites and manifest-pinned installs also skip unforced suite overwrites."""
     monkeypatch.setenv("SANCTUM_RUST_STATE", str(tmp_path / "rust-suite.json"))
     monkeypatch.setenv("SANCTUM_DRAGON_DIR", str(tmp_path / "dragon"))
     monkeypatch.setenv("SANCTUM_YODA_STATE", str(tmp_path / "yoda.json"))
@@ -648,7 +647,7 @@ def test_c03_ensure_local_tokens_uses_security_stdin_not_argv_secret(
     assert stdin_text is not None and f"-X {api_token.encode().hex()}" in stdin_text
 
 
-def test_h15_endocrine_tick_subcommand_matches_launchagent_spec() -> None:
+def test_endocrine_tick_subcommand_matches_launchagent_spec() -> None:
     res = runner.invoke(app, ["endocrine", "tick", "--help"])
     assert res.exit_code == 0, res.output
     res_bad = runner.invoke(app, ["endocrine", "beat"])

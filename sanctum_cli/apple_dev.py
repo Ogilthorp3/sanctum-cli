@@ -1052,7 +1052,7 @@ def collect_doctor_report(*, base_url: str = DEFAULT_FORCE_FLOW_URL) -> dict[str
     }
 
 
-# ── Frictionless Apple Signing Certificate Status & Renewal (S-23) ────
+# ── Apple signing certificate: status and renewal ────
 
 CERT_PEM_BLOCK_RE = re.compile(
     r"(SHA-1 hash:\s*([0-9A-F]{40}).*?-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)",

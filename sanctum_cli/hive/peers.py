@@ -40,7 +40,7 @@ from typing import Any
 
 from sanctum_cli.hive.capabilities import NodeCapability, capabilities_of
 
-#: The ACL tag a satellite carries (tailnet-toolkit acl.hujson ``tagOwners``).
+#: The ACL tag a satellite carries (``tagOwners`` in your Tailscale policy file).
 SATELLITE_TAG = "tag:satellite"
 
 

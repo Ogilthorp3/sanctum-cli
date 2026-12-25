@@ -50,8 +50,8 @@ from .tick_deadline import EXIT_TEMPFAIL, TickDeadlineExceeded, bounded_tick
 def read_memory_headroom_mb(*, timeout: float = 2.5) -> int | None:
     """Memory headroom from chitti /fluid → cortisol. None if blind.
 
-    Reads ``kosha.annamaya.memory_available_gb`` (the live fluid shape verified
-    2026-06-15) and converts to MB. A None return is HONEST BLINDNESS: the gland
+    Reads ``kosha.annamaya.memory_available_gb`` from the answer
+    and converts to MB. A None return is HONEST BLINDNESS: the gland
     holds cortisol toward setpoint rather than fabricating "all calm" (the
     no-fabrication doctrine — a blind read is not a healthy read)."""
     try:

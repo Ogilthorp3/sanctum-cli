@@ -7,7 +7,7 @@ alert-storm source — the truthful-alerts lesson: 0 false criticals).
 
 The test expectations here are derived from CONTROL THEORY, deliberately a
 DIFFERENT source than the production update rule, so the test cannot share a
-wrong assumption with the implementation (Contracts-at-the-Boundary §2):
+wrong assumption with the implementation:
 
     A first-order discrete regulator   h[t+1] = h[t] + α·(setpoint − h[t]) + drive
     with leak gain 0 < α < 1 and bounded clamped drive is BIBO-stable:
@@ -420,7 +420,7 @@ class TestBloodstream:
 
 
 class TestBloodstreamPermissions:
-    """CLI-4/CLI-5: the lever + panel are operator state the gland TRUSTS as an
+    """The lever + panel are operator state the gland TRUSTS as an
     unauthenticated input — they must be written 0600 in a 0700 dir, not the
     world-readable 0644 a plain write_text leaves under the usual umask."""
 
@@ -447,7 +447,7 @@ class TestBloodstreamPermissions:
 
 
 class TestDurableOptOut:
-    """CLI-9: the durable in-product off switch. `off` writes a marker that
+    """The durable in-product off switch. `off` writes a marker that
     `_endocrine_subscribed()` reads; the per-shell env still wins over it."""
 
     def test_optout_marker_round_trips(self, tmp_path, monkeypatch) -> None:
@@ -489,7 +489,7 @@ class TestDurableOptOut:
 
 
 class TestCreativeCommandHonesty:
-    """CLI-2/CLI-4: the `creative` command surfaces an honest caveat when no
+    """The `creative` command surfaces an honest caveat when no
     gland is publishing, and the dose defaults to a bounded TTL."""
 
     def test_creative_default_ttl_is_bounded(self, tmp_path, monkeypatch) -> None:
@@ -545,7 +545,7 @@ class TestGlandDaemon:
 
         monkeypatch.setenv(bloodstream.STATE_DIR_ENV, str(tmp_path))
 
-        # live /fluid shape (2026-06-15): memory_available_gb under pressure.
+        # the shape of /fluid: memory_available_gb under pressure.
         monkeypatch.setattr(gland_daemon, "read_memory_headroom_mb", lambda **k: 1000)
         monkeypatch.setattr(gland_daemon, "read_alert_rate_1h", lambda **k: 0)
         bloodstream.set_creative_mode(False)
@@ -659,8 +659,8 @@ class TestTickDeadline:
     ) -> None:
         """A beat killed during signal I/O must not leave the last real panel stale.
 
-        Four of those on 2026-10-27 aged panel.json past 600s while launchd
-        was still spawning beats.
+        A few of those can age panel.json past 600s while launchd
+        is still spawning beats.
         """
         import json
         import time
@@ -790,8 +790,8 @@ class TestTickDeadline:
         assert (tmp_path / "beat-seen").read_text().strip().isdigit()
 
     def test_wrapper_kills_a_stall_before_sanctum_starts(self, tmp_path) -> None:
-        """The 2026-10-01 beats blocked before the sleeper was armed and
-        never logged a deadline. A pre-start stall must still die at the wall."""
+        """A beat can block before the sleeper is armed, and then it
+        never logs a deadline. A pre-start stall must still die at the wall."""
         import os
         import stat
         import subprocess
@@ -989,7 +989,7 @@ class TestEndocrineSentinelBeatStamp:
         state, _ = mod.diagnose(storm, 9000, True, 0, beat_age=30)
         assert state == "HORMONE_STORM"
 
-    def test_h15_sentinel_dynamic_now_and_safe_confirm_down(
+    def test_sentinel_dynamic_now_and_safe_confirm_down(
         self, monkeypatch, tmp_path
     ) -> None:
         import json as _json
@@ -1055,12 +1055,12 @@ class TestEndocrineSentinelBeatStamp:
 
 
 class TestAlertRateReadsRealForceFlowHistory:
-    """Contracts-at-the-Boundary §2/§3: drive read_alert_rate_1h against a REAL
+    """Drive read_alert_rate_1h against a REAL
     /history response shape (a bare JSON array of notification rows with
     `severity` + ISO `timestamp`), served by a stub http.server — NOT by
     monkeypatching read_alert_rate_1h (that seam is exactly what hid the dead
-    /recent fetch). The fixture rows are captured from the LIVE box, a different
-    source than the daemon code."""
+    /recent fetch). The rows below are invented; only their shape is the shape of
+    a real answer."""
 
     def _serve(self, rows_by_severity: dict):
         import http.server
@@ -1129,7 +1129,7 @@ class TestAlertRateReadsRealForceFlowHistory:
 
 
 # ───────── council seat path: the receptor REALLY changes a seat's knobs ───
-# Contracts-at-the-Boundary: test the produced REQUEST BODY (the artifact that
+# Test the produced REQUEST BODY (the artifact that
 # crosses to proxyd), via the REAL build_completion_payload — not a mock, not a
 # field assertion. Expectation derived from the council Seat's public shape, not
 # from receptor internals.
@@ -1167,7 +1167,7 @@ class TestCouncilSeatReceptorContract:
         assert body["system"] == seat.persona  # no framing clause appended
 
     def test_default_on_reads_panel_and_modulates(self, tmp_path, monkeypatch) -> None:
-        # ON by default (2026-06-15): with NO SANCTUM_ENDOCRINE env at all, a published
+        # ON by default: with NO SANCTUM_ENDOCRINE env at all, a published
         # hot panel is read and modulates the REAL payload — no opt-in flag needed.
         from sanctum_cli.commands import council
         from sanctum_cli.endocrine import bloodstream
@@ -1350,7 +1350,7 @@ class TestCouncilSeatReceptorContract:
 
 
 class TestLaunchdDeferralAndImportBudget:
-    """Regression suite for 2026-11-06 GLAND_DOWN (ts=1794015464, panel stale 1179s):
+    """The gland must not go down while its beats still run:
     1. LaunchAgent plists must run ProcessType=Standard with haus.sanctum.* labels so
        macOS launchd never coalesces/defers StartInterval=120 past STALE_SEC=600s or
        throttles cold imports under IOPOL_THROTTLE.

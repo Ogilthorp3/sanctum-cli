@@ -111,8 +111,7 @@ def _preflight(cfg: config.Config) -> str:
         raise UserError(
             msg,
             fix=(
-                "free a slot by editing ~/.sanctum/instance.yaml directly, then re-run; "
-                "atomic-replace flow lands in v0.7"
+                "free a slot by editing ~/.sanctum/instance.yaml directly, then re-run"
             ),
         )
     if not shutil.which("restic"):

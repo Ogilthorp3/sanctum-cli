@@ -10,8 +10,8 @@ stage unwinds the flip (disable DMZ → re-lease DHCP) and reports ``ok=False``.
 
 These tests author their expectations from the *consumer's* contract (the stage
 order the runbook performs, the armor's ``classify_wan_ip`` WAN vocabulary, the
-``guarded_apply`` rails) — never from the production module's own assumptions
-(Contracts at the Boundary). Every boundary that the bug could live in is the
+``guarded_apply`` rails) — never from the production module's own assumptions.
+Every boundary that the bug could live in is the
 *real* thing: the pure flip machine, the real ``guarded_apply`` rails, and the
 real ``IntentResult`` shape. Only the genuinely expensive / dangerous edges (a
 live hub, a live SSH lease, a live armor install) are mocked — and the mocks
@@ -53,8 +53,8 @@ class FakeHub:
     the happy path; a test may flip ``reboot_fails`` to exercise the failure fork.
 
     Snapshot/rollback mirror the REAL :class:`SagemcomHubProvider`, not a
-    convenient shortcut that shares the producer's assumption (Contracts at the
-    Boundary). Two fidelity choices matter:
+    convenient shortcut that shares the producer's assumption. Two fidelity
+    choices matter:
 
     * The firmware does NOT surface the Advanced-DMZ leaf at snapshot time until a
       ``set`` writes it — the real Bell firmware shape (a getValue of an un-set
@@ -155,7 +155,7 @@ class FakeRunner:
         self.calls.append(tag)
         if tag and tag[0] in ("fw_wan_ip", "lease_observe"):
             return self.wan_ip
-        # FIX (c): a fake that serves a 'public' lease must model the WHOLE contract
+        # A fake that serves a 'public' lease must model the WHOLE contract
         # the real box serves — the /32 armor + a clean route table — or the poison
         # gate (correctly) refuses to commit. Healthy armored state by default.
         if tag == ("wan_addr_cidr",):
@@ -194,7 +194,7 @@ class ScriptedLeaseRunner:
             if lease:
                 self._last_lease = lease
             return lease
-        # FIX (c): model the WHOLE contract a 'public' lease carries — the /32 armor
+        # Model the WHOLE contract a 'public' lease carries — the /32 armor
         # holding + a clean route table — so a committing cutover is proven armored,
         # not just public. (A poisoned readback is modelled by a dedicated runner.)
         if tag == ("wan_addr_cidr",):
@@ -218,7 +218,7 @@ class ScriptedLeaseRunner:
 class FakeArmor:
     """Mock single-NAT armor installer: records stage + install, never touches disk.
 
-    Two phases (FIX-2): ``stage()`` is the PRE-DMZ deploy + structural armed verify
+    Two phases: ``stage()`` is the PRE-DMZ deploy + structural armed verify
     (the /32 hook lands on the box while the LAN is healthy); ``install()`` is the
     post-cutover HEALTHY confirm. Both are recorded so a test can prove staging
     happened before DMZ engaged, and that a dry-run fires neither.
@@ -250,7 +250,7 @@ def _all_pass_verifiers() -> dict[str, object]:
 
 @pytest.fixture(autouse=True)
 def _fast_settle_poll(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Drive the observe_lease settle poll (FIX a) with a TINY real timeout + a short
+    """Drive the observe_lease settle poll with a TINY real timeout + a short
     real interval so the e2e cutover tests exercise the REAL bounded poll loop + the
     REAL ``time.monotonic`` clock instantly — no time-mocking. A transient lease that
     never clears hard-fails in ~50 ms (a handful of real ``time.sleep(0.005)`` ticks);
@@ -261,7 +261,7 @@ def _fast_settle_poll(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(intents, "_SETTLE_TIMEOUT_S", 0.05)
     monkeypatch.setattr(intents, "_SETTLE_POLL_INTERVAL_S", 0.005)
-    # FIX (a-2): shrink the ACTIVE box-op dark-window ride too (wan_dhcp re-lease +
+    # Shrink the ACTIVE box-op dark-window ride too (wan_dhcp re-lease +
     # the rollback's dhcp_release) so the e2e tests that exercise a flaky/never-
     # returning box run instantly against the REAL bounded ride loop + the REAL
     # ``time.monotonic`` clock — no time-mocking. A box that never returns fails
@@ -283,7 +283,7 @@ def test_dmz_dry_run_makes_zero_device_writes() -> None:
     res = single_nat_dmz(hub, runner, armor, apply=False)
     assert res.applied is False
     assert res.result is None
-    # Zero mutations anywhere — the overnight-build guardrail.
+    # Zero mutations anywhere.
     assert hub.set_calls == []
     assert hub.reboot_calls == 0
     assert hub.rollback_calls == 0
@@ -374,13 +374,13 @@ def test_dmz_apply_walks_stages_and_commits(tmp_path: Path) -> None:
 
 
 def test_dmz_stages_armor_before_engaging_dmz(tmp_path: Path) -> None:
-    """FIX-2 (the ORDERING contract at the orchestrator): the flip records the armor
+    """The ordering contract at the orchestrator: the flip records the armor
     stage BEFORE it engages Advanced DMZ.
 
     A recording hub + recording armor write into ONE shared event log, so the
     relative order of ``armor_stage`` and the DMZ-engage ``set`` is observable. The
     armor MUST be staged first (the /32 hook on the box while the LAN is healthy) so
-    the un-armored poison-/1 window the 06-26 strand fell into is structurally
+    the un-armored poison-/1 window is structurally
     impossible. Tests the CONTRACT (a real ``set`` argv vs a real ``stage`` call),
     not the FLIP_STAGES field alone — driving the real ``_run_stage`` walk.
     """
@@ -447,7 +447,7 @@ def test_dmz_stage_armor_failure_rolls_back_before_dmz_engaged(tmp_path: Path) -
     assert (DMZ_PATH, "true") not in hub.set_calls
 
 
-# ── FIX-3: the prevent-interlock at the enable_dmz seam (fail-closed) ─────────
+# ── The prevent-interlock at the enable_dmz seam (fail-closed) ─────────
 #
 # The authoritative gate fires AT THE MOMENT DMZ is engaged, not just once at the
 # top of flight: a channel can die between preflight and enable_dmz. ``oob_probe``
@@ -459,11 +459,11 @@ def test_dmz_stage_armor_failure_rolls_back_before_dmz_engaged(tmp_path: Path) -
 def test_dmz_interlock_refuses_engage_when_moment_of_op_oob_probe_down(
     tmp_path: Path,
 ) -> None:
-    """FIX-3: a live OOB probe that is DOWN at the moment of engage refuses the DMZ
+    """A live OOB probe that is DOWN at the moment of engage refuses the DMZ
     set — even though the top-of-flight ``out_of_band_reachable`` gate passed.
 
-    This is the 06-26 lesson encoded: the LAN was up at gate-check time, then
-    collapsed. The moment-of-op interlock re-probes the LAN-INDEPENDENT channel and
+    The LAN can be up at gate-check time and collapse later.
+    The moment-of-op interlock re-probes the LAN-INDEPENDENT channel and
     refuses to engage DMZ if it is not live RIGHT NOW — so ``set(DMZ, engaged)`` is
     never called and the household is never stranded behind an un-recoverable WAN.
     """
@@ -655,7 +655,7 @@ def test_dmz_reboot_failure_rolls_back(tmp_path: Path) -> None:
     """A stage whose I/O RAISES (the hub rejects the reboot) trips rollback too —
     a raised change is the worst case the rails exist to catch.
 
-    With ``reboot_fails`` permanent, the rollback's OWN latch-reboot (FIX-5 b)
+    With ``reboot_fails`` permanent, the rollback's OWN latch-reboot
     also fails, so the recovery is honestly reported INCOMPLETE — but the inner
     DMZ-disable still ran first, so the dangerous leaf is off."""
     from sanctum_cli.devices.intents import single_nat_dmz
@@ -711,7 +711,7 @@ def test_dmz_armor_install_failure_rolls_back(tmp_path: Path) -> None:
 
 # ── observe_lease: classify the REAL lease, retry APIPA exactly once ─────────
 #
-# These prove the FIX-4 wiring: the observe_lease stage captures the runner's
+# These prove the wiring: the observe_lease stage captures the runner's
 # lease, classifies it with flip.classify_wan_ip, and on a retryable
 # (apipa/none) lease fires EXACTLY ONE re-lease + re-observe (flip.should_retry_apipa);
 # a persistent retryable lease raises and the rails roll back. Every verifier
@@ -755,7 +755,7 @@ def test_observe_lease_apipa_then_public_fires_exactly_one_release_and_proceeds(
 
 
 def test_observe_lease_persistent_apipa_rolls_back_past_the_settle_window(tmp_path: Path) -> None:
-    """A 169.254.x APIPA that NEVER clears through the whole settle window (FIX a) is
+    """A 169.254.x APIPA that NEVER clears through the whole settle window is
     a GENUINE failure: the bounded poll waits through the window, nudging a re-lease
     each tick, then hard-fails at the bound so the rails unwind — DMZ rolled back to
     off, ok=False — without looping forever. (The fast-settle fixture shrinks the
@@ -844,7 +844,7 @@ def test_observe_lease_public_first_read_fires_no_release(tmp_path: Path) -> Non
 def test_observe_lease_double_nat_first_read_hard_fails_in_the_stage_itself(
     tmp_path: Path,
 ) -> None:
-    """A double_nat (RFC1918) lease is a DEFINITE failure (FIX a): re-leasing a
+    """A double_nat (RFC1918) lease is a DEFINITE failure: re-leasing a
     hub-handed private address cannot help and waiting on it cannot help, so the
     settle poll hard-fails AT ONCE inside the stage — fired no re-lease of its own,
     never waited on it. Every verifier PASSES here, so the rollback can ONLY come
@@ -873,12 +873,12 @@ def test_observe_lease_double_nat_first_read_hard_fails_in_the_stage_itself(
     assert hub.get(DMZ_PATH) == "false"
 
 
-# ── FIX (a): the bounded settle/poll driver (real runner + injected fake clock) ─
+# ── The bounded settle/poll driver (real runner + injected fake clock) ─
 #
 # These drive intents._observe_lease DIRECTLY with an injected monotonic clock + a
 # no-op sleep against the REAL ScriptedLeaseRunner boundary (no time-mocking, no
 # subprocess) so every branch is deterministic and instant. The hostile input is
-# the 06-26 hub-dark window: a cutover that takes ~90s to settle must NOT false-fail
+# the hub-dark window: a cutover that takes ~90s to settle must NOT false-fail
 # at t+5s, and a transient that NEVER clears must hard-fail at the bound (not loop
 # forever, not commit).
 
@@ -1008,19 +1008,19 @@ def test_observe_lease_transient_lan_blip_reads_as_settling_not_instant_fail() -
     assert len(sleeps) == 1
 
 
-# ── FIX (c): netmask/route poison gate — a poisoned-but-public lease never commits ─
+# ── Netmask/route poison gate — a poisoned-but-public lease never commits ─
 #
 # Bell's Advanced DMZ hands a PUBLIC IP carrying a /1 netmask + a 0.0.0.0/1 on-link
 # route that collapses LAN forwarding. classify_wan_ip reads only the bare IPv4 (it
 # strips the prefix), so a "public" lease that is actually poisoned — the /32 armor
-# NOT holding — would commit GREEN on a dead LAN (the exact 2026-06-26 condition).
+# NOT holding — would commit GREEN on a dead LAN.
 # These drive the FULL single_nat_dmz orchestrator with a runner that serves a public
 # lease but a POISONED route-state, and assert the cutover ROLLS BACK (never green);
 # the armored counterpart proves the genuine single-NAT win still commits.
 
 
 class PoisonedPublicRunner:
-    """Serves a PUBLIC lease but a POISONED netmask/route-state (the 06-26 trap).
+    """Serves a PUBLIC lease but a POISONED netmask/route-state.
 
     ``lease_observe``/``fw_wan_ip`` return a public IP (so ``classify_wan_ip`` →
     ``"public"`` → the old path would COMMIT), but the raw readbacks the poison gate
@@ -1066,7 +1066,7 @@ class ArmoredPublicRunner:
 def test_observe_lease_public_but_poisoned_netmask_rolls_back_never_commits_green(
     tmp_path: Path,
 ) -> None:
-    """THE 06-26 CONDITION: a 'public' lease that is actually carrying Bell's /1
+    """A 'public' lease that is actually carrying Bell's /1
     poison (the /32 armor did NOT hold) must NEVER commit green — the poison gate
     inspects the netmask + route and the cutover ROLLS BACK instead of committing on
     a dead LAN."""
@@ -1145,11 +1145,11 @@ def test_dmz_unsupported_provider_raises_legibly() -> None:
 # DISABLE needs one too; and a swallowed re-lease that left the WAN still-APIPA
 # (or never came back) must NOT be reported green — it has stranded the household
 # dark and the operator needs the manual-recovery signal. These tests pin three
-# contracts the council blocked the build on (FIX-5 a + b):
+# contracts of the rollback:
 #
 #   (a) rollback with a still-APIPA re-lease  -> ok=False (manual recovery)
 #   (b) rollback reboots the hub BEFORE the re-lease, then verifies recovery
-#   ()  rollback that recovers a working double-NAT lease -> ok=True
+#   (c) rollback that recovers a working double-NAT lease -> ok=True
 #
 # The recovery verification is the REAL ``sanctum_cli.net.verify.verify`` over the
 # rollback runner (a recovered network is double-NAT -> Verdict.NOT_YET; APIPA is
@@ -1289,13 +1289,13 @@ def test_rollback_when_inner_disable_fails_does_not_reboot_or_release() -> None:
     assert not any(t and t[0] == "dhcp_release" for t in runner.calls)
 
 
-# ── FIX (a-2): the ACTIVE box ops RIDE the post-reboot hub-dark window ─────────
+# ── The ACTIVE box ops RIDE the post-reboot hub-dark window ─────────
 #
-# observe_lease already rides the dark window (FIX a). But the ACTIVE box ops — the
+# observe_lease already rides the dark window. But the ACTIVE box ops — the
 # wan_dhcp re-lease (a flip stage) and the rollback's dhcp_release — were single SSH
 # shots: the instant the box's WAN→Tailscale was down during the 2-5 min hub-reboot
 # window, the op's transport (RuntimeError out of the fail-closed runner) false-failed
-# the stage / the rollback. On 2026-06-27 that left a "ROLLBACK FAILED, half-applied".
+# the stage / the rollback.
 # These tests pin the dark-window ride (intents._ride_dark_window) driven by the pure
 # flip.box_op_retry_decision: a box-op transport that fails N times THEN succeeds must
 # be RIDDEN (retry, ultimately succeed, never false-fail); a box that NEVER returns by
@@ -1450,7 +1450,7 @@ class FlakyReleaseRecoveryRunner(RecoveryRunner):
 
 
 def test_rollback_rides_dark_window_for_release_then_recovers_double_nat() -> None:
-    """THE 06-27 INCIDENT, FIXED: the rollback's dhcp_release times out 2x (the box is
+    """The rollback's dhcp_release times out 2x (the box is
     mid-reboot after the latch-reboot) then succeeds — the rollback RIDES the window,
     the WAN recovers to a working double-NAT lease, and the rollback completes CLEANLY
     (ok=True) instead of the old "ROLLBACK FAILED, half-applied"."""
@@ -1494,7 +1494,7 @@ def test_rollback_release_box_never_returns_reports_not_ok_with_manual_recovery(
     assert "recover" in low or "manual" in low or "did not return" in low
 
 
-# ── FIX-e: requires_slash32_armor=False — skip the armor stages + accept any prefix ─
+# ── requires_slash32_armor=False — skip the armor stages + accept any prefix ─
 #
 # For a non-Bell ISP whose passthrough yields a NORMAL public lease (no /1 poison),
 # the cutover must NOT deploy the self-healing /32 armor and the poison gate must
@@ -1554,7 +1554,7 @@ def test_dmz_non_bell_skips_armor_and_commits_normal_public_lease(tmp_path: Path
 
 
 def test_dmz_non_bell_interlock_engages_without_armor_staged(tmp_path: Path) -> None:
-    """The enable_dmz interlock must NOT block when armor is skipped (FIX-e): with the
+    """The enable_dmz interlock must NOT block when armor is skipped: with the
     flag off the armor-staged precondition is satisfied by construction, so DMZ engages
     even though stage_armor never ran."""
     from sanctum_cli.devices.intents import single_nat_dmz

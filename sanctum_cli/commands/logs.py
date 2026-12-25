@@ -25,7 +25,6 @@ LOG_DIRS = (Path.home() / ".sanctum/logs", Path.home() / ".openclaw/logs")
 
 LOG_MAP: dict[str, list[str | Path]] = {
     "r2d2":             ["r2d2-audit.jsonl", "r2d2-heartbeat.log"],
-    "kitchen-loop":     ["kitchen-loop.log"],
     "proxyd":           ["proxyd.log"],
     "yoda":             ["sanctum-mlx.log"],
     "coder":            ["sanctum-mlx-coder.log"],

@@ -1,16 +1,16 @@
 """``single_nat_dmz`` armor wiring — the default installer seam.
 
-T4 wires the concrete :class:`sanctum_cli.devices.armor.SinglenatArmorInstaller`
-into the orchestrator's ``apply_armor`` stage. A test/CLI may still INJECT a
+``single_nat_dmz`` builds the concrete :class:`sanctum_cli.devices.armor.SinglenatArmorInstaller`
+for the orchestrator's ``apply_armor`` stage. A test/CLI may still INJECT a
 ``armor=`` installer (the existing ``test_single_nat_dmz`` suite does), but a real
 caller that omits it must get the real installer constructed for it — so the
 cutover actually deploys the kit instead of requiring every call site to hand-
 build the seam.
 
 These tests assert the wiring at the *boundary*: that the orchestrator constructs
-the real installer (with the supplied Firewalla/Mini coordinates) on the apply
+the real installer (with the supplied coordinates of the Firewalla and the jump host) on the apply
 path, and — critically — that the dry-run path constructs NOTHING (it must make
-ZERO host contact, the overnight-build guardrail), via a recording double swapped
+ZERO host contact), via a recording double swapped
 in for the installer class.
 """
 
@@ -84,12 +84,11 @@ class FakeHub:
 class FakeRunner:
     """Records tags; serves a PUBLIC downstream lease for the observe-lease read.
 
-    The ``observe_lease`` stage now classifies the lease it reads (the FIX-4
-    wiring): an empty/APIPA lease fails-closed before the later ``apply_armor``
-    stage is reached. These wiring tests exercise the armor seam on the HAPPY
-    path, so the runner must serve a public single-NAT lease (``203.0.113.7``)
-    for ``lease_observe`` — otherwise the flip would (correctly) roll back at
-    observe_lease and never reach the armor stage under test.
+    The ``observe_lease`` stage classifies the lease it reads: an empty/APIPA lease
+    fails closed before the later ``apply_armor`` stage is reached. These wiring tests
+    exercise the armor seam on the HAPPY path, so the runner must serve a public
+    single-NAT lease (``203.0.113.7``) for ``lease_observe`` — otherwise the flip would
+    (correctly) roll back at observe_lease and never reach the armor stage under test.
     """
 
     def __init__(self) -> None:
@@ -99,7 +98,7 @@ class FakeRunner:
         self.calls.append(tag)
         if tag and tag[0] in ("fw_wan_ip", "lease_observe"):
             return "203.0.113.7"
-        # FIX (c): a public lease must also carry the armored contract (the /32 +
+        # A public lease must also carry the armored contract (the /32 +
         # a clean route table) or the poison gate refuses to commit. Healthy default.
         if tag == ("wan_addr_cidr",):
             return "2: eth0    inet 203.0.113.7/32 brd 203.0.113.7 scope global eth0"
@@ -117,7 +116,7 @@ def _all_pass_verifiers() -> dict[str, object]:
 def test_dry_run_constructs_no_armor_installer(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     """apply=False (no injected armor) constructs NO installer + contacts no host.
 
-    The dry-run is the overnight-build guardrail: it must resolve the plan and
+    The dry-run must resolve the plan and
     make zero host contact. If it constructed the real installer it would still
     touch nothing (install() isn't called), but constructing it at all is needless
     on the describe-only path — so the wiring constructs lazily, only on apply.
@@ -147,7 +146,7 @@ def test_apply_without_injected_armor_uses_default_installer(
 ) -> None:
     """apply=True with no injected armor builds the real installer + runs install().
 
-    The default installer is constructed from the Firewalla/Mini coordinates and
+    The default installer is constructed from the coordinates of the Firewalla and the jump host and
     its ``install()`` is the ``apply_armor`` stage. We swap in a recording double
     for the class so no real scp/ssh runs, and assert it was both constructed and
     installed (so the cutover genuinely deploys the kit through the default seam).
@@ -159,7 +158,7 @@ def test_apply_without_injected_armor_uses_default_installer(
             self.kwargs = kwargs
 
         def stage(self) -> OpResult:
-            # The PRE-DMZ armor-staging stage (FIX-2): deploy the /32 hook while the
+            # The PRE-DMZ armor-staging stage: deploy the /32 hook while the
             # LAN is healthy. Recorded separately from install().
             return OpResult(ok=True, detail="armor staged")
 

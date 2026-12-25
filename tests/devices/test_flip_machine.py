@@ -19,7 +19,7 @@ decision logic so a hostile fixture can drive every branch deterministically.
 These tests are authored from the *consumer's* contract (the stage order the
 cutover runbook actually performs, the WAN-class vocabulary the armor's
 ``classify_wan_ip`` already emits) rather than from the production module's
-assumptions (Contracts at the Boundary: a test must not share the bug it is
+assumptions (a test must not share the bug it is
 meant to catch).
 """
 
@@ -30,13 +30,13 @@ import pytest
 from sanctum_cli.devices import flip
 
 # The canonical, ordered cutover stages the runbook performs. Derived from the
-# corrected (post-06-26) attended single-NAT runbook + the armor README: preflight
+# attended single-NAT runbook + the armor README: preflight
 # gate → WAN→DHCP → **STAGE the /32 armor while the LAN is still healthy** →
 # Advanced DMZ → hub reboot → observe the downstream lease → confirm/install armor →
 # verify reachability → arm the watchdog. The armor MUST be staged BEFORE DMZ
-# engages + the hub reboots (FIX-2) so the box pulls Bell's poison /1 with the /32
-# supersede already in place — never the un-armored window that collapsed the LAN on
-# 06-26. Authored from the runbook order, NOT copied from the production tuple.
+# engages + the hub reboots so the box pulls Bell's poison /1 with the /32
+# supersede already in place — never the un-armored window that collapses the LAN.
+# Authored from the runbook order, NOT copied from the production tuple.
 EXPECTED_ORDER = (
     "preflight",
     "wan_dhcp",
@@ -62,11 +62,11 @@ def test_flip_stages_is_the_canonical_ordered_tuple() -> None:
 
 
 def test_flip_stages_armor_before_dmz_engage_and_reboot() -> None:
-    """FIX-2 (the ordering CONTRACT): the /32 armor is STAGED strictly BEFORE the
+    """The ordering contract: the /32 armor is STAGED strictly BEFORE the
     DMZ engages AND before the hub reboots.
 
-    On 2026-06-26 the armor was installed AFTER enable_dmz + hub_reboot, so the box
-    pulled Bell's poison /1 lease un-armored and the LAN collapsed. The corrected
+    Armor that is installed AFTER enable_dmz + hub_reboot is too late: the box
+    pulls Bell's poison /1 lease un-armored and the LAN collapses. The
     machine stages the armor while the LAN is still healthy, so the /32 supersede is
     already in place the instant the post-reboot DMZ lease arrives. This pins the
     relative order — not just the field — so a future re-shuffle that re-opens the
@@ -170,7 +170,7 @@ def test_should_retry_apipa_false_on_higher_attempts() -> None:
 # (sanctum-singlenat-armor/lib/singlenat-eval.sh) case arms — the consumer of
 # this vocabulary — NOT from the Python producer's body. The Python classifier
 # MUST agree token-for-token with the shell so the CLI cutover and the on-box
-# self-heal speak the same WAN classes (Contracts at the Boundary). The shell:
+# self-heal speak the same WAN classes. The shell:
 #   ""|0.0.0.0                                   -> none
 #   169.254.*                                    -> apipa
 #   192.168.*|10.*|172.16-31.*                   -> double_nat
@@ -189,7 +189,7 @@ def test_classify_wan_ip_none_for_actual_none() -> None:
     assert flip.classify_wan_ip(None) == "none"
 
 
-@pytest.mark.parametrize("wan_ip", ["169.254.0.1", "169.254.213.108", "169.254.255.255"])
+@pytest.mark.parametrize("wan_ip", ["169.254.0.1", "169.254.10.20", "169.254.255.255"])
 def test_classify_wan_ip_apipa_for_link_local(wan_ip: str) -> None:
     """A 169.254.x self-assigned address is ``apipa`` — DHCP failed (retryable)."""
     assert flip.classify_wan_ip(wan_ip) == "apipa"
@@ -205,7 +205,7 @@ def test_classify_wan_ip_double_nat_for_rfc1918(wan_ip: str) -> None:
     assert flip.classify_wan_ip(wan_ip) == "double_nat"
 
 
-@pytest.mark.parametrize("wan_ip", ["203.0.113.7", "74.14.213.108", "172.15.0.1", "172.32.0.1"])
+@pytest.mark.parametrize("wan_ip", ["203.0.113.7", "198.51.100.23", "172.15.0.1", "172.32.0.1"])
 def test_classify_wan_ip_public_for_routable(wan_ip: str) -> None:
     """A routable public IP is ``public`` — the single-NAT win. Note 172.15 and
     172.32 are NOT in the 172.16-31 private block, so they are public (the exact
@@ -228,10 +228,10 @@ def test_gate_ok_refuses_without_out_of_band_path() -> None:
     assert flip.gate_ok(out_of_band_reachable=False) is False
 
 
-# ── evaluate_interlock: the fail-closed 3-precondition gate (FIX-3) ───────────
+# ── evaluate_interlock: the fail-closed 3-precondition gate ───────────
 #
-# The 06-26 strand engaged DMZ with NO armor staged and only a LAN-bound recovery
-# channel that died with the LAN. The prevent-interlock refuses to engage DMZ
+# A cutover with NO armor staged and only a LAN-bound recovery channel cannot be
+# undone when the LAN dies. The prevent-interlock refuses to engage DMZ
 # unless, AT THE MOMENT of the op, ALL THREE hold: (a) the out-of-band channel is
 # proven-live, (b) the /32 armor is staged, (c) a rollback baseline is staged. The
 # brain is a pure AND-gate (no I/O); these author the truth table directly.
@@ -268,8 +268,8 @@ def test_evaluate_interlock_refuses_when_any_precondition_absent(
 ) -> None:
     """Fail-closed: if ANY of the three preconditions is absent, refuse to engage.
 
-    This is the gate that, had it existed on 06-26, would have refused the cutover
-    (no armor staged + only a LAN-bound OOB) instead of engaging DMZ un-armored.
+    This gate refuses a cutover with no armor staged or with only a LAN-bound OOB,
+    instead of engaging DMZ un-armored.
     """
     d = flip.evaluate_interlock(
         oob_channel_live=oob, armor_staged=armor, rollback_staged=rb
@@ -290,7 +290,7 @@ def test_evaluate_interlock_reason_names_each_missing_precondition() -> None:
     assert "rollback" in low
 
 
-# ── settle_poll_decision: distinguish "still settling" from "hard fail" (FIX a) ─
+# ── settle_poll_decision: distinguish "still settling" from "hard fail" ─
 #
 # After the hub reboot the downstream WAN is normally DARK for 2-5 min (apipa/none)
 # before the public lease arrives. The old single-shot observe_lease raced that
@@ -300,9 +300,8 @@ def test_evaluate_interlock_reason_names_each_missing_precondition() -> None:
 #   - "double_nat"                -> hard_fail at once (DMZ did not take; waiting cannot fix)
 #   - apipa/none AND elapsed<bound -> keep_polling (the normal hub-dark window)
 #   - apipa/none AND elapsed>=bound -> hard_fail (the WAN genuinely never came up)
-# These author the truth table directly from that contract (Contracts at the
-# Boundary: a /1-poisoned lease, a hub still dark mid-window, a transient past the
-# bound are the hostile inputs).
+# These author the truth table directly from that contract (a /1-poisoned lease, a
+# hub still dark mid-window, a transient past the bound are the hostile inputs).
 
 
 def test_settle_poll_public_is_settled_ok_no_relelease() -> None:
@@ -323,7 +322,7 @@ def test_settle_poll_double_nat_is_immediate_hard_fail_never_waited_on() -> None
 
 @pytest.mark.parametrize("observed", ["apipa", "none"])
 def test_settle_poll_transient_within_window_keeps_polling(observed: str) -> None:
-    """The 06-26 hostile input: the hub is dark (apipa/none) MID-window. This must
+    """The hostile input: the hub is dark (apipa/none) MID-window. This must
     NOT fail — it keeps polling and nudges a re-lease (the normal settling window)."""
     d = flip.settle_poll_decision(observed, elapsed_s=30.0, timeout_s=360.0)
     assert d.action == "keep_polling"
@@ -342,13 +341,13 @@ def test_settle_poll_transient_at_or_past_bound_hard_fails(observed: str) -> Non
     assert past_bound.action == "hard_fail"
 
 
-# ── box_op_retry_decision: ride the post-reboot box-op dark window (FIX a-2) ──────
+# ── box_op_retry_decision: ride the post-reboot box-op dark window ──────
 #
 # observe_lease already rides the dark window (settle_poll_decision). But the ACTIVE
 # box ops — the wan_dhcp re-lease and the rollback's dhcp_release — were single SSH
 # shots: the instant the box's WAN→Tailscale was down (the 2-5 min hub-reboot window)
-# the op's transport timed out and the stage/rollback false-failed (the 06-27
-# "rollback half-applied" incident). box_op_retry_decision is the PURE brain (no clock
+# the op's transport timed out and the stage/rollback false-failed
+# ("rollback half-applied"). box_op_retry_decision is the PURE brain (no clock
 # — elapsed is passed in) the bounded ride consults AFTER a transport failure: retry
 # while inside the window, give up (fail closed) past the bound. Same >=-fail-closed
 # boundary as settle_poll_decision; the hostile inputs are a box still dark mid-window
@@ -374,13 +373,13 @@ def test_box_op_retry_at_or_past_bound_gives_up_fail_closed() -> None:
     assert past_bound.action == "give_up"
 
 
-# ── evaluate_wan_poison: refuse a "public" lease still carrying Bell's /1 (FIX c) ─
+# ── evaluate_wan_poison: refuse a "public" lease still carrying Bell's /1 ─
 #
 # Bell's Advanced DMZ hands the WAN a PUBLIC IP with a /1 netmask whose 0.0.0.0/1
 # on-link route overlaps the 1-127.x LAN and collapses forwarding. The /32 armor's
 # supersede pins the WAN to /32 + an on-link gateway. observe_lease only reads the
 # bare IPv4 (it strips the prefix), so a "public" lease that is actually poisoned
-# would commit green on a dead LAN — the exact 2026-06-26 condition. evaluate_wan_poison
+# would commit green on a dead LAN. evaluate_wan_poison
 # is the PURE gate: committable IFF the WAN is pinned to /32 AND no 0.0.0.0/1 route
 # is present. Authored from the consumer's real artifact (`ip -4 -o addr show` /
 # `ip -4 route show`), the hostile inputs being the poisoned readbacks.
@@ -394,8 +393,8 @@ def test_evaluate_wan_poison_healthy_armored_is_committable() -> None:
     assert v.committable is True
 
 
-def test_evaluate_wan_poison_06_26_condition_refuses() -> None:
-    """HOSTILE 06-26: a public IP with a /1 netmask AND a 0.0.0.0/1 poison route ->
+def test_evaluate_wan_poison_public_ip_with_slash_1_refuses() -> None:
+    """HOSTILE: a public IP with a /1 netmask AND a 0.0.0.0/1 poison route ->
     NOT committable; the reason names both the route and the /1."""
     addr = "2: eth0    inet 203.0.113.7/1 brd 127.255.255.255 scope global eth0"
     routes = "default via 10.111.0.1 dev eth0\n0.0.0.0/1 via 10.111.0.1 dev eth0"
@@ -441,7 +440,7 @@ def test_evaluate_wan_poison_unparseable_readback_refuses(addr: str | None) -> N
     assert v.committable is False
 
 
-# ── FIX-e: requires_slash32_armor=False accepts a normal public lease (non-Bell) ─
+# ── requires_slash32_armor=False accepts a normal public lease (non-Bell) ─
 #
 # Bell's Advanced DMZ is the only method whose public lease can hide the /1 poison, so
 # the /32 requirement is gated per-playbook. For every other ISP a healthy public lease
@@ -493,12 +492,12 @@ def test_evaluate_wan_poison_non_bell_still_refuses_slash1_netmask() -> None:
 
 def test_evaluate_wan_poison_bell_default_unchanged_requires_slash32() -> None:
     """REGRESSION: the default (requires_slash32_armor=True) still demands /32 — a
-    non-/32 Bell lease is refused exactly as before (the FIX-c behavior is intact)."""
+    non-/32 Bell lease is refused exactly as before."""
     addr = "2: eth0    inet 203.0.113.7/24 scope global eth0"
     assert flip.evaluate_wan_poison(addr, "default via 10.0.0.1 dev eth0").committable is False
 
 
-# ── FIX-f: the pure box-preflight gate (passwordless sudo + dhclient) ──────────
+# ── The pure box-preflight gate (passwordless sudo + dhclient) ──────────
 
 
 def test_evaluate_box_preflight_ready_when_both_present() -> None:

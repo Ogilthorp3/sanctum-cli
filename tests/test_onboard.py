@@ -41,7 +41,7 @@ def test_onboard_data_block_internal_order_is_invariant(
     """Characterization: the 'Your Data' block keeps estimate → backup → canary order.
 
     This pins the one load-bearing intra-block dependency that the Apple-arc
-    reorder (Task 2: tools before data — recipe gates ahead of the cloud/backup
+    reorder (tools before data — recipe gates ahead of the cloud/backup
     block) must NOT disturb: the pre-flight estimate precedes the backup runs,
     which precede the restore canary (the canary round-trips what the backup just
     wrote). Where the whole block sits in the arc may move; this internal order
@@ -351,10 +351,8 @@ def _invoke_family_onboard_interactive(input_text: str) -> tuple[int, str]:
         patch("sanctum_cli.commands.onboard._run_mesh_join"),
         # Network-gear is the LAST interactive gate and was the only one missing
         # from this list. It runs a real scan and prompts "pair the mesh wifi
-        # (Orbi) now?" whenever it finds gear — so on a haus LAN with an Orbi
-        # these four interview tests ran out of scripted stdin and exited 1,
-        # while on a network without one they passed. A test whose verdict
-        # depends on the wifi it is standing next to is not a test.
+        # (Orbi) now?" whenever it finds gear, so without this mock the result
+        # would depend on the network of the Mac that runs the tests.
         patch("sanctum_cli.commands.onboard._run_network_gear"),
     ):
         result = runner.invoke(app, ["onboard", "--recipe", "family"], input=input_text)
@@ -575,7 +573,7 @@ def test_onboard_family_interview_collects_child_device_mac(
     ]
 
 
-# ── Boundary: _run_canary returns its REAL outcome (Contracts at the Boundary) ──
+# ── Boundary: _run_canary returns its REAL outcome ──
 # The false-verify bug: the orchestrator UNCONDITIONALLY printed "Backup verified by
 # restore canary ✓" + a "backup + canary" recap row regardless of whether the canary
 # actually round-tripped. These tests drive the REAL `_run_canary` (mocking ONLY the

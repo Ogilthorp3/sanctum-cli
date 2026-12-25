@@ -401,7 +401,7 @@ def test_own_lane_and_form_actions_redact_and_quarantine(
 
 
 def test_the_built_in_lanes_are_sites_that_every_user_may_need() -> None:
-    """A lane for the bank or the school of one person belongs in the file of that person."""
+    """A lane that only you need belongs in your own file, not in the program."""
     assert sorted(browser_lane.LANE_POLICIES) == ["apple-dev", "cloudflare", "github", "google"]
 
 

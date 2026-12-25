@@ -522,7 +522,7 @@ def st_pair_cmd(
     )
 
 
-# ── Code-signing certificate posture & zero-TCC renewal (S-23) ────────
+# ── Code-signing certificate posture & zero-TCC renewal ────────
 
 
 def _print_cert_posture(posture: dict[str, Any]) -> None:

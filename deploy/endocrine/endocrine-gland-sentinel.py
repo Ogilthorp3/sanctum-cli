@@ -31,8 +31,8 @@ Observed, NEVER pages:
   STEP_LAG     — panel.json is older than STALE_SEC, but beat-seen is newer.
                  The loop is still being scheduled; the beat is dying before
                  publish (the 25s wall, or the reaper on an xpcproxy stall).
-                 That is not a stopped organ. On 2026-10-27 four such beats
-                 aged the panel to 729s and paged a false GLAND_DOWN.
+                 That is not a stopped organ: a few such beats in a row can
+                 age the panel past STALE_SEC.
   GLAND_STARTING— no panel yet but the gland job is loaded and its last tick was
                  clean (the organ is being born — a few seconds at boot). An organ
                  is not "dead" the instant it loads; this is the boot-race fix.
@@ -43,9 +43,8 @@ Modes:
   --self-test  run the detector against synthetic fixtures + report whether the
                matching launchd label is LOADED, never touch state
 
-Run by com.sanctum.endocrine-gland-sentinel.plist every 300s (when loaded on
-the primary host); on a host where it is not yet bootstrapped, `--self-test`
-says so plainly.
+Run by haus.sanctum.endocrine-gland-sentinel.plist every 300s once it is loaded.
+Where it is not loaded, `--self-test` says so plainly.
 
 This file is the deploy copy; the canonical source is in the sanctum-cli repo
 under deploy/endocrine/. It depends ONLY on the stdlib + alert-confirm.sh, so it

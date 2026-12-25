@@ -1,4 +1,4 @@
-"""Tests for hive service principal (wave-1) checks."""
+"""Tests for the checks of the hive service principal."""
 
 from __future__ import annotations
 

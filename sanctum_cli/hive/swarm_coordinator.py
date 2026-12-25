@@ -1,4 +1,4 @@
-"""Military-grade Hive Compute Grid coordinator, HTTP server, and typed client.
+"""Hive Compute Grid coordinator, HTTP server, and typed client.
 
 Architecture mirrors ``sanctum_cli.mesh.tracker``:
 1. ``SwarmCoordinator`` — pure, deterministic, zero-I/O state machine enforcing

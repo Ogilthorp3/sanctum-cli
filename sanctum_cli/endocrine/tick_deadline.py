@@ -4,7 +4,7 @@
 not start the next beat while this one is still running, and the sentinel
 pages GLAND_DOWN once ``panel.json`` is older than 600s. A beat stuck in
 import, DNS, or a socket whose trickle resets ``urlopen``'s per-read timeout
-holds that slot and freezes the panel (578s on 2026-09-24).
+holds that slot and freezes the panel.
 
 ``SIGALRM`` is a deadline that does not reset when bytes arrive. It raises
 :class:`TickDeadlineExceeded`, a ``BaseException``, so the read helpers'

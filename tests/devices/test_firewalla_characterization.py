@@ -1,6 +1,6 @@
 """Characterization tests — pin the CURRENT Firewalla-bridge read behavior.
 
-Safety net for the Phase-2 Firewalla refactor. These tests assert the
+Safety net for a refactor of the Firewalla code. These tests assert the
 *existing* contract of the bridge-reading internals in
 ``sanctum_cli.commands.screen_time`` so a later refactor (moving this surface
 behind the DeviceProvider abstraction) cannot silently change behavior. They

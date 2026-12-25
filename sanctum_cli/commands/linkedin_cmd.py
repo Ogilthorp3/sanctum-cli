@@ -57,15 +57,15 @@ BROWSER_CANDIDATES: tuple[str, ...] = (
 )
 
 HEADERS: tuple[str, ...] = (
-    "Prénom",
-    "Nom",
-    "Nom complet",
-    "Titre / Poste",
-    "Entreprise",
-    "Headline LinkedIn",
-    "Courriel",
-    "URL LinkedIn",
-    "Connecté le",
+    "First name",
+    "Last name",
+    "Full name",
+    "Title",
+    "Company",
+    "LinkedIn headline",
+    "E-mail",
+    "LinkedIn URL",
+    "Connected on",
 )
 
 _LI_SLUG_RE = re.compile(r"(?:linkedin\.com/in/|/in/)([A-Za-z0-9\-\._%~]+)", re.IGNORECASE)
@@ -399,7 +399,7 @@ def write_contacts_xlsx(out_path: Path, contacts: list[LinkedInContact]) -> int:
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-            '<sheets><sheet name="Contacts LinkedIn" sheetId="1" r:id="rId1"/></sheets>'
+            '<sheets><sheet name="LinkedIn contacts" sheetId="1" r:id="rId1"/></sheets>'
             "</workbook>",
         )
         zf.writestr(

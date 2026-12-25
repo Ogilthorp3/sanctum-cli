@@ -1,13 +1,13 @@
 """Thunderbolt 5 Auto-Dock state machine & daemon (``sanctum hive tb5 auto``).
 
 Watches the dedicated 80 Gb/s Thunderbolt 5 bridge (``bridge0``, ``10.0.5.1 <-> 10.0.5.2``):
-- Auto-boots the 192 GB Sovereign Oracle (``sanctum hive tb5 up --engine omlx`` on ``:31337``)
-  after ``debounce_ticks`` consecutive ready checks when the MBP is plugged into AC power,
+- Starts the shared model (``sanctum hive tb5 up --engine omlx`` on ``:31337``)
+  after ``debounce_ticks`` consecutive ready checks when the other Mac is plugged into AC power,
   awake, GPU-idle, and has sufficient free RAM.
 - Refreshes ``~/.sanctum/state/tb5-cluster.json`` heartbeat every 5 minutes while ``:31337``
   is genuinely healthy so Castellan's 6h stale-lease TTL never expires during long docked
   sessions (while preserving instant 2s fail-closed rescue if the cluster PID dies).
-- Tears down the cluster and wakes local Arete/Qui-Gon/TTS/Laya on cable pull or cluster
+- Tears down the cluster and wakes the parked local services on cable pull or cluster
   crash (and after ``unhealthy_ticks`` consecutive endpoint failures on sleep).
 - Honors manual ``sanctum hive tb5 down`` via a ``paused_until_undock`` latch so the daemon
   never fights the operator until the cable is physically unplugged and replugged (or ``auto resume``).
@@ -103,7 +103,7 @@ BOOT_GRACE_SEC = 300.0
 POST_BOOT_GRACE_SEC = 60.0
 LOG_MAX_BYTES = 2 * 1024 * 1024
 
-# 128 GB MBP allocates ~102 GiB for GLM-5.3-Flash-oQ3e-mtp; keep thresholds tight enough
+# A peer with 128 GB allocates ~102 GiB for GLM-5.3-Flash-oQ3e-mtp; keep thresholds tight enough
 # to avoid the Metal paging cliff while allowing normal idle macOS (~4 GiB wired, ~90 GiB avail).
 MBP_MAX_WIRED_GIB = 22.0
 MBP_MIN_AVAIL_GIB = 76.0
@@ -117,7 +117,7 @@ MBP_BUSY_GPU_PATTERNS: tuple[str, ...] = (
     "ds4-agent",
     "ds4-bench",
     "ds4-eval",
-    "council-autoresearch/rl/",
+    "/rl/",
     "raft.py",
     "distill_dragon",
     "voice_judge",
@@ -997,7 +997,7 @@ class AutoDockController:
         carrier_lost = self._carrier_lost(carrier_up)
         if not carrier_up and not carrier_lost:
             # One missed read must not release the manual-down latch or reset the dock
-            # debounce: it did both on 2026-12-07 and 2026-12-08, minutes after `tb5 down`.
+            # debounce in the minutes after `tb5 down`.
             return self._carrier_miss_decision(state, "idle")
         if carrier_lost:
             # ONLY physical cable unplug clears the manual-down pause latch
@@ -1127,7 +1127,7 @@ class AutoDockController:
             if fresh.get("paused_until_undock"):
                 return StepDecision(action="paused", phase="paused_until_undock", reason="manual_down_latch")
 
-        # Debounce met -> boot TB5 tandem Sovereign Oracle (:31337)
+        # Debounce met -> start the shared model (:31337)
         state["phase"] = "booting"
         state["last_event"] = "booting"
         state["last_reason"] = f"launching ds4 TB5 tandem on :{self.port}"

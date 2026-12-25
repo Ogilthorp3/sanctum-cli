@@ -1,4 +1,4 @@
-"""CLI: ``sanctum net home`` — dogfood Home Network product surface.
+"""CLI: ``sanctum net home``, the health of the home network.
 
 Read-only status by default. ``improve`` only applies fail-safe Firewalla
 MSS/mtu_probing (never WAN mode / ADMZ).
@@ -37,7 +37,7 @@ from sanctum_cli.net.home import (
 console = Console()
 
 home_app = typer.Typer(
-    help="Home network product surface — status + safe improve (dogfood).",
+    help="Health of the home network, and safe repairs.",
     no_args_is_help=False,
 )
 
@@ -411,7 +411,7 @@ def home_improve(
     inet = probe_internet()
     console.print(f"  recheck: {inet.detail}")
     if inet.fastly_ok:
-        console.print("[green]✓[/] PyPI/Fastly TLS OK — dogfood path healthy.")
+        console.print("[green]✓[/] PyPI/Fastly TLS OK.")
     else:
         console.print(
             "[yellow]![/] Fastly still failing — open a new TCP session "

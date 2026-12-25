@@ -423,7 +423,7 @@ def test_hands_act_enforces_lean4_turing_gate_on_whatsapp_and_mail(
         token_path=tok,
     )
     # Failing AI slop / em dash / chat memo must be refused BEFORE hitting /hands/act
-    with pytest.raises(hands_client.UserError, match=r"Blocked by Lean 4 VOICE\.md Turing Gate"):
+    with pytest.raises(hands_client.UserError, match=r"The text check stopped this message"):
         hands_client.hands_act(
             "e1",
             "set_value",
@@ -433,7 +433,7 @@ def test_hands_act_enforces_lean4_turing_gate_on_whatsapp_and_mail(
         )
     assert not any(p == "/hands/act" for _, p, _ in srv.requests)
 
-    # Authentic concise WhatsApp message passes Lean 4 Turing Gate and reaches /hands/act
+    # A short, plain message passes the text check and reaches /hands/act
     res = hands_client.hands_act(
         "e1",
         "set_value",
@@ -446,9 +446,8 @@ def test_hands_act_enforces_lean4_turing_gate_on_whatsapp_and_mail(
 
 
 def test_without_the_program_it_says_so() -> None:
-    """It named a script of a private repository."""
+    """It says that the program is not in the download yet."""
     res = runner.invoke(app, ["hands", "arm", "com.apple.Notes"])
     assert res.exit_code != 0
     text = " ".join(res.output.split())
     assert "which is not in the download yet" in text
-    assert "install-hands.sh" not in text

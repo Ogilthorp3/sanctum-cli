@@ -3,20 +3,20 @@
 The :func:`sanctum_cli.devices.intents.single_nat_dmz` cutover engages Bell
 Advanced DMZ + ``/32`` on the Firewalla Gold Pro — an unsupported firerouter-layer
 change that an OTA can silently wipe. The ``sanctum-singlenat-armor`` kit is the
-self-healing safety net for that hack (a boot-persistent DHCP hook + a Mini-side
+self-healing safety net for that hack (a boot-persistent DHCP hook + a jump-host-side
 watchdog + an OTA sentinel); installing it is stage ``apply_armor`` of the flip.
 
 This module is the *real* implementation behind the orchestrator's
 :class:`~sanctum_cli.devices.intents.ArmorInstaller` Protocol. It is a **thin
 seam**: it shells out the kit ``README.md``'s deploy steps in order — ``scp`` the
-boot-armor to the Firewalla (via the Mini jump host), ``ssh`` it to wire
+boot-armor to the Firewalla (via the jump host), ``ssh`` it to wire
 ``post_main.sh`` + run the boot-armor once, ``scp`` the lib/bin/plists onto the
-Mini, and ``launchctl bootstrap`` the watchdog + OTA-sentinel launch agents — and
+jump host, and ``launchctl bootstrap`` the watchdog + OTA-sentinel launch agents — and
 returns an :class:`~sanctum_cli.devices.base.OpResult`. All real I/O lives here;
 the pure decision/sequencing brain is :mod:`sanctum_cli.devices.flip`.
 
-**Fail-closed, exactly like the Sagemcom provider's ``set``/``reboot``** (Contracts
-at the Boundary): a deploy step that returns a non-zero exit code — OR whose
+**Fail-closed, exactly like the Sagemcom provider's ``set``/``reboot``**:
+a deploy step that returns a non-zero exit code — OR whose
 subprocess cannot even spawn (``scp: connection refused``) — yields
 ``OpResult(ok=False, ...)`` naming the failed step, never a silent green. A
 swallowed install would otherwise report a green cutover while the armor never
@@ -26,7 +26,7 @@ fans out further scp/launchctl calls.
 
 The subprocess is driven through an injectable ``runner`` (``list[str] -> int``,
 the step's exit code) so tests record every argv and script exit codes without
-ever touching a live Firewalla / the Mini's ``launchctl``; the default runner is
+ever touching a live Firewalla / the jump host's ``launchctl``; the default runner is
 the real :func:`_subprocess_runner`. Nothing here fires on import — a caller must
 construct the installer and call :meth:`SinglenatArmorInstaller.install`, which
 the orchestrator only reaches on an ``apply=True`` (never the dry-run) path.
@@ -53,9 +53,9 @@ DeployRunner = Callable[[list[str]], int]
 # fail-closed path treats "no confirm output" as "not proven healthy").
 ConfirmRunner = Callable[[list[str]], str]
 
-# The kit README's step-3 confirm: run ``singlenat-verify.sh`` on the Mini and read
+# The kit README's step-3 confirm: run ``singlenat-verify.sh`` on the jump host and read
 # its one-line ``{"state":"HEALTHY",...}`` verdict. The path mirrors the README's
-# "Layout on the Mini" (the verify script lands in ~/.sanctum/bin alongside the
+# "Layout" section (the verify script lands in ~/.sanctum/bin alongside the
 # other bin scripts the installer scp'd there).
 _MINI_VERIFY_SCRIPT = "~/.sanctum/bin/singlenat-verify.sh"
 
@@ -69,14 +69,14 @@ _HEALTHY_STATE = "HEALTHY"
 # transport — a timeout is a non-zero outcome the fail-closed path surfaces.
 _STEP_TIMEOUT = 60
 
-# Where the kit's deployables land on the Mini, per the README's "Layout on the
-# Mini" note: lib at ~/.sanctum/lib, bin at ~/.sanctum/bin (siblings so the bin
+# Where the kit's deployables land on the jump host, per the README's "Layout"
+# section: lib at ~/.sanctum/lib, bin at ~/.sanctum/bin (siblings so the bin
 # scripts resolve the lib via $HERE/../lib), plists in ~/Library/LaunchAgents.
 _MINI_LIB = "~/.sanctum/lib/"
 _MINI_BIN = "~/.sanctum/bin/"
 _MINI_LAUNCH_AGENTS = "~/Library/LaunchAgents/"
 
-# The two launch agents the kit arms on the Mini (the README's step 2 bootstrap).
+# The two launch agents the kit arms on the jump host (the README's step 2 bootstrap).
 _WATCHDOG_PLIST = "haus.sanctum.singlenat-watchdog.plist"
 _SENTINEL_PLIST = "haus.sanctum.singlenat-ota-sentinel.plist"
 
@@ -139,7 +139,7 @@ def _subprocess_confirm_runner(argv: list[str]) -> str:
 class SinglenatArmorInstaller:
     """Installs the ``sanctum-singlenat-armor`` kit per its README — fail-closed.
 
-    Constructed with the kit checkout dir + the Firewalla and Mini hosts; its
+    Constructed with the kit checkout dir + the Firewalla and jump hosts; its
     :meth:`install` drives the README's ordered deploy steps through the injected
     ``runner`` and returns an :class:`OpResult`. Structurally an
     :class:`~sanctum_cli.devices.intents.ArmorInstaller`, so it drops straight into
@@ -189,14 +189,13 @@ class SinglenatArmorInstaller:
             # chmod +x FIRST: scp lands the script 0644, but the armed-check
             # (_armed_check_argv) requires ``test -x`` — so make it executable
             # explicitly. Without this the structural armed-check is FLAKY: it only
-            # passed when the boot-armor run happened to set +x (2026-06-27: fires
-            # #1/#3 left it 0644 → "hook NOT armed" → refused DMZ). Idempotent.
+            # passed when the boot-armor run happened to set +x. Idempotent.
             f"chmod +x {_FW_ARMOR_DEST}; "
             f"grep -q sanctum-singlenat-armor {_FW_POST_MAIN} "
             f'|| echo "bash {_FW_ARMOR_DEST}" >> {_FW_POST_MAIN}; '
             f"sudo bash {_FW_ARMOR_DEST}"
         )
-        # README step 2: lib + bin + plists onto the Mini, then bootstrap the two
+        # README step 2: lib + bin + plists onto the jump host, then bootstrap the two
         # launch agents. mkdir first so the scp targets exist.
         bootstrap = (
             f"launchctl bootstrap gui/$(id -u) {_MINI_LAUNCH_AGENTS}{_WATCHDOG_PLIST} "
@@ -212,15 +211,15 @@ class SinglenatArmorInstaller:
                 ["ssh", fw, wire_and_run],
             ),
             (
-                "mkdir Mini lib/bin",
+                "mkdir lib/bin on the jump host",
                 ["ssh", self._mini, f"mkdir -p {_MINI_BIN} {_MINI_LIB}"],
             ),
             (
-                "scp eval lib → Mini",
+                "scp eval lib → jump host",
                 ["scp", f"{kit}/lib/singlenat-eval.sh", f"{self._mini}:{_MINI_LIB}"],
             ),
             (
-                "scp bin scripts → Mini",
+                "scp bin scripts → jump host",
                 ["scp", f"{kit}/bin/singlenat-armor-boot.sh",
                  f"{kit}/bin/singlenat-watchdog.sh",
                  f"{kit}/bin/singlenat-ota-sentinel.sh",
@@ -228,7 +227,7 @@ class SinglenatArmorInstaller:
                  f"{self._mini}:{_MINI_BIN}"],
             ),
             (
-                "scp launch agents → Mini",
+                "scp launch agents → jump host",
                 ["scp",
                  f"{kit}/launchd/{_WATCHDOG_PLIST}",
                  f"{kit}/launchd/{_SENTINEL_PLIST}",
@@ -243,7 +242,7 @@ class SinglenatArmorInstaller:
     def _confirm_argv(self) -> list[str]:
         """The README step-3 confirm: ``ssh <mini> '<verify-script>'``.
 
-        Runs the kit's ``singlenat-verify.sh`` on the Mini and (via the confirm
+        Runs the kit's ``singlenat-verify.sh`` on the jump host and (via the confirm
         runner) yields its ``{"state":"HEALTHY",...}`` JSON line for parsing.
         """
         return ["ssh", self._mini, _MINI_VERIFY_SCRIPT]
@@ -264,7 +263,7 @@ class SinglenatArmorInstaller:
         return ["ssh", fw, remote]
 
     def stage(self) -> OpResult:
-        """PRE-DMZ (FIX-2): deploy the kit + STRUCTURALLY arm it, fail-closed + fail-fast.
+        """PRE-DMZ: deploy the kit + STRUCTURALLY arm it, fail-closed + fail-fast.
 
         Runs the SAME ordered :meth:`_steps` deploy as :meth:`install` (idempotent —
         ``grep -q`` guards the post_main wire, ``scp`` overwrites, the boot-armor run
@@ -274,7 +273,7 @@ class SinglenatArmorInstaller:
         executable + wired into ``post_main.sh`` — NOT the HEALTHY egress confirm,
         which cannot pass before single-NAT is live.
 
-        This is the stage that closes the 2026-06-26 un-armored window: with the
+        This is the stage that closes the un-armored window: with the
         supersede already installed, the instant the post-reboot DMZ lease arrives
         carrying Bell's poison ``/1`` it is pinned to ``/32`` + on-link gateway,
         instead of collapsing the ``10.x`` LAN. Fail-closed (any non-zero/raising
@@ -330,7 +329,7 @@ class SinglenatArmorInstaller:
           run (raised), output that is not the expected JSON (the absence of a
           verdict), or a non-HEALTHY ``state`` (the armor came up degraded/dark).
 
-        This is the honest-verify gate (Contracts at the Boundary): a green install
+        This is the honest-verify gate: a green install
         derives from the consumer's REAL HEALTHY verdict, never from "the deploy
         commands all exited zero" — a scp can succeed while the watchdog never
         comes up healthy.

@@ -1,24 +1,22 @@
 """Tailscale-on-box out-of-band probe — the LAN-independent recovery channel.
 
-The single-NAT DMZ cutover drops the WAN, and on 2026-06-26 every recovery
-channel it trusted was LAN-bound (the Mini jump host + the Firewalla over the
-LAN), so when Bell's poison ``/1`` collapsed the ``10.x`` LAN the "proven"
-recovery path went dark with it. The fix is a recovery channel that does NOT ride
+The single-NAT DMZ cutover drops the WAN. A recovery channel that is
+LAN-bound (the jump host + the Firewalla over the LAN) dies with the LAN when the
+provider's ``/1`` lease collapses it. So the recovery channel must NOT ride
 the LAN being changed: **Tailscale-on-box** — node ``ts-firewalla``
-(:data:`TS_FIREWALLA_ADDR`), root SSH over the tailnet, proven LAN-independent.
+(:data:`TS_FIREWALLA_ADDR`), key-only SSH over the tailnet, proven LAN-independent.
 
 This module is the *boundary* the prevent-interlock's "OOB channel proven-live"
 precondition (see :func:`sanctum_cli.devices.flip.evaluate_interlock`) is derived
 from. The honest proof is a real key-SSH **round-trip** — ``ssh pi@<addr>
 true`` returning exit 0 (the box's SSH user is ``pi``; root login is denied) — NOT
 a bare ping/TCP-connect (which proves only L3
-reachability, not a usable recovery channel; CLAUDE.md "Contracts at the
-Boundary"). The transport is injectable (``probe=``) so the gate is fully
-testable offline, with the real subprocess SSH the default.
+reachability, not a usable recovery channel). The transport is injectable (``probe=``) so the gate
+is fully testable offline, with the real subprocess SSH the default.
 
 Fail-OPEN is the footgun this module is built to avoid: the probe NEVER returns 0
 (live) on a spawn error / timeout / any non-zero ssh exit — a swallowed failure
-that read as "live" would re-create the 06-26 blindness. ``_run_probe`` collapses
+that read as "live" would hide a dead recovery channel. ``_run_probe`` collapses
 every failure into a non-zero sentinel, so :func:`tailscale_oob_live` reads it as
 not-live.
 """
@@ -33,7 +31,7 @@ from sanctum_cli import config
 
 # Optional Tailscale node address for the Firewalla (``ts-firewalla``).
 # A haus pins its own tailnet node in instance.yaml (``devices.firewalla.ts_addr``)
-# or via ``SANCTUM_FIREWALLA_TS_ADDR``; no personal tailnet IP is shipped (fail-closed
+# or via ``SANCTUM_FIREWALLA_TS_ADDR``; there is no default (fail-closed
 # when unresolved).
 TS_FIREWALLA_ADDR: str | None = None
 
@@ -48,13 +46,13 @@ TailnetProbe = Callable[[str], int]
 
 
 def _ts_ssh_argv(addr: str, remote: str) -> list[str]:
-    """Build the key-only root-SSH-over-tailnet argv (one element per token).
+    """Build the key-only SSH-over-tailnet argv (one element per token).
 
     Mirrors the Firewalla SSH envelope (:func:`sanctum_cli.net.system._fw_ssh_argv`):
     key-only / publickey-only / host-key accept-new / bounded connect timeout — but
-    as ``root@<tailnet-addr>``. Built as a LIST (never a shell string), exactly one
+    as ``pi@<tailnet-addr>``. Built as a LIST (never a shell string), exactly one
     element per token, so a hostile ``addr``/``remote`` carrying a space / ``%`` /
-    non-ASCII char can never inject an argument (CLAUDE.md: own the boundary).
+    non-ASCII char can never inject an argument.
     """
     return [
         "ssh",
@@ -66,8 +64,7 @@ def _ts_ssh_argv(addr: str, remote: str) -> list[str]:
         "StrictHostKeyChecking=accept-new",
         "-o",
         f"ConnectTimeout={_SSH_CONNECT_TIMEOUT}",
-        # The Firewalla's SSH user is ``pi`` (root login is denied on the box) — LIVE-VERIFIED
-        # (OOB anchor): ``ssh pi@<tailnet-addr> true`` succeeds, ``ssh root@…`` is "Permission denied".
+        # The Firewalla's SSH user is ``pi`` (root login is denied on the box).
         # The key is supplied by the operator's ssh-config Host entry (IdentityFile = the box key),
         # matching the runner's transport (:func:`sanctum_cli.net.system._fw_ssh_argv`, also ``pi``).
         f"pi@{addr}",
@@ -110,7 +107,7 @@ def firewalla_ts_addr() -> str | None:
 
     Checks ``SANCTUM_FIREWALLA_TS_ADDR`` first, then ``devices.firewalla.ts_addr``
     in instance.yaml at CALL TIME so a haus pins its OWN tailnet node IP. Returns
-    ``None`` (never a hardcoded personal IP) when neither is configured.
+    ``None`` when neither is configured.
     """
     env_addr = os.environ.get("SANCTUM_FIREWALLA_TS_ADDR", "").strip()
     if env_addr:
@@ -127,7 +124,7 @@ def tailscale_oob_live(
 ) -> bool:
     """Is the LAN-independent Tailscale-on-box OOB channel live RIGHT NOW?
 
-    The canonical proof is a root-SSH round-trip to ``addr`` over the tailnet
+    The canonical proof is a key-SSH round-trip to ``addr`` over the tailnet
     returning exit 0. ``addr`` is resolved via :func:`firewalla_ts_addr`
     (``SANCTUM_FIREWALLA_TS_ADDR`` → ``devices.firewalla.ts_addr``) when not
     supplied explicitly; returns ``False`` (fail-closed) when no address is

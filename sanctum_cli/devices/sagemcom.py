@@ -26,9 +26,9 @@ The ``sagemcom_api`` import is deliberately lazy (inside :func:`_make_client`)
 so importing this module never requires the optional transport dependency, and
 so tests can mock ``_make_client`` and never touch the network at all.
 
-Read paths are safe to exercise against the live hub (Task 7's env-gated
+Read paths are safe to exercise against the live hub (the env-gated
 smoke); write paths are unit-tested against a mocked client and are NEVER fired
-against live gear in the overnight build — the single-NAT cutover is
+against live gear in a test run — the single-NAT cutover is
 attended-only and out of scope here.
 """
 
@@ -67,8 +67,8 @@ KEYCHAIN_SERVICE = "bell-hub-admin"
 
 # The Bell-specific network-config subtree we snapshot before a mutating intent.
 # These are the leaf XPaths a single-NAT / DMZ cutover touches. The Advanced-DMZ
-# leaf is the settable boolean ``.../AdvancedDMZ/Enable`` — verified live against
-# the F5697 (2026-06-26): the AdvancedDMZ parent is a nested struct, and the
+# leaf is the settable boolean ``.../AdvancedDMZ/Enable``: the
+# AdvancedDMZ parent is a nested struct, and the
 # boolean leaf accepts only the lowercase strings ``"true"``/``"false"`` (targeting
 # the parent with ``"on"`` misfires with XMO_INVALID_PARAMETER_TYPE_ERR).
 _BRIDGE_MODE_XPATH = "Device/Services/BellNetworkCfg/SetBridgeMode"
@@ -117,14 +117,14 @@ _PRODUCT_CLASS_XPATH = "Device/DeviceInfo/ProductClass"
 # proof the write landed.
 _SAH_OK = frozenset({"XMO_REQUEST_NO_ERR", "XMO_NO_ERR", "Ok"})
 
-# Reboot-ONLY success tokens — the reboot verb's wider success vocabulary (FIX-1).
+# Reboot-ONLY success tokens — the reboot verb's wider success vocabulary.
 # A SAH reboot tears down its own session as the box restarts, so the request that
 # issued it rarely gets a clean XMO_NO_ERR: the hub reports the action callback
 # died with the session (XMO_ACTION_CALLBACK_ERR) or that it is already rebooting
 # (XMO_REBOOTING_ERR). Both mean the reboot was INITIATED = SUCCESS. They are
 # accepted ONLY for the reboot verb (never for set/action) — a setValue returning
-# one of these is still a real failure. On 2026-06-26 reading these as failure
-# tripped a rollback against an already-rebooting hub → DMZ left engaged un-armored.
+# one of these is still a real failure. To read these as a failure
+# would start a rollback against a hub that already reboots.
 _SAH_REBOOT_INITIATED = frozenset({"XMO_ACTION_CALLBACK_ERR", "XMO_REBOOTING_ERR"})
 _SAH_REBOOT_OK = _SAH_OK | _SAH_REBOOT_INITIATED
 
@@ -134,17 +134,16 @@ def _sah_value(value: object) -> str:
 
     The Bell SAH leaves are TYPED: a boolean leaf (e.g. ``AdvancedDMZ/Enable``)
     accepts ONLY the lowercase strings ``"true"``/``"false"`` and rejects anything
-    else with ``XMO_INVALID_PARAMETER_TYPE_ERR`` (code 16777311) — the exact error
-    that stranded the 2026-06-27 auto-rollback. The installed ``sagemcom_api``
+    else with ``XMO_INVALID_PARAMETER_TYPE_ERR`` (code 16777311). The installed ``sagemcom_api``
     DESERIALIZES a boolean leaf to a Python ``bool``, so a snapshot taken via
-    ``str(value)`` captured ``"True"``/``"False"`` (capitalized) and a restore of
-    that baseline was rejected by the hub — DMZ stayed engaged, the household dark.
+    ``str(value)`` would capture ``"True"``/``"False"`` (capitalized) and
+    the hub would reject a restore of that baseline.
     Normalize the Python ``bool`` (and the capitalized repr an older ``str(bool)``
     snapshot may carry) to the SAH form so the ENGAGE's ``"true"`` and the
     ROLLBACK's ``"false"`` are the SAME string type. Any other value passes through
     as its ``str``.
 
-    Owned at the SAH boundary (Contracts at the Boundary): every value crossing into
+    Owned at the SAH boundary: every value crossing into
     ``set_value_by_xpath`` — a fresh write OR a restored baseline — and every value
     read back for a baseline is normalized here, so no caller can hand the hub a
     non-string boolean. ``isinstance(value, bool)`` is checked first because ``bool``
@@ -198,7 +197,7 @@ def _reply_error(reply: Any, ok_tokens: frozenset[str] = _SAH_OK) -> str | None:
 
 
 # Exception types that mean the hub dropped its OWN connection as it began to
-# reboot — the EXPECTED success signal for the reboot verb (FIX-1). ConnectionError
+# reboot — the EXPECTED success signal for the reboot verb. ConnectionError
 # (incl. ConnectionResetError), TimeoutError (asyncio.TimeoutError IS TimeoutError
 # on 3.11+), and OSError cover the stdlib + aiohttp families (aiohttp's
 # ServerDisconnectedError / ClientConnectionError / ServerTimeoutError are all
@@ -257,7 +256,7 @@ def _iter_sah_error_descriptions(exc: BaseException) -> Iterator[str]:
 def _reboot_initiated_from_exc(exc: BaseException) -> bool:
     """True iff a RAISED transport exception carries a reboot-INITIATED SAH token.
 
-    FIX-1 shape-B. The installed ``sagemcom_api`` does not only RETURN the
+    The installed ``sagemcom_api`` does not only RETURN the
     reboot-initiated tokens; when ``XMO_ACTION_CALLBACK_ERR`` / ``XMO_REBOOTING_ERR``
     ride at the ACTION level under a top-level ``XMO_REQUEST_ACTION_ERR``, ``__post``
     RAISES ``UnknownException({"description": "XMO_ACTION_CALLBACK_ERR"})`` (verified
@@ -266,8 +265,8 @@ def _reboot_initiated_from_exc(exc: BaseException) -> bool:
     it. A GENUINE typed rejection (``AccessRestrictionException`` /
     ``AuthenticationException``, whose description is NOT a reboot-initiated token)
     returns False and still fails closed. Mirrors :data:`_SAH_REBOOT_INITIATED` so
-    the return-path and the raise-path accept EXACTLY the same tokens (Contracts at
-    the Boundary — the two must never drift).
+    the return-path and the raise-path accept EXACTLY the same tokens (the two
+    must never drift).
     """
     return any(
         desc in _SAH_REBOOT_INITIATED for desc in _iter_sah_error_descriptions(exc)
@@ -568,7 +567,7 @@ class SagemcomHubProvider:
         Fail-closed on a rejected write: the transport RETURNS (does not raise)
         on an error description it does not model, so we inspect the reply body
         ourselves. A swallowed failure would otherwise report a green cutover and
-        the rails' auto-rollback would never fire (Contracts at the Boundary).
+        the rails' auto-rollback would never fire.
         """
         client = self._require_client()
         before = self._raw_get(path)
@@ -601,12 +600,12 @@ class SagemcomHubProvider:
         ``client.reboot()``, whose lossy ``__get_response_value`` returns ``''`` for
         both a clean and a rejected reply — see :func:`_reboot_raw`).
 
-        **FIX-1 — the reboot success contract.** Unlike :meth:`set`, a reboot kills
+        **The reboot success contract.** Unlike :meth:`set`, a reboot kills
         its own connection as the box restarts, so the request that issued it rarely
         gets a clean ``XMO_NO_ERR``. Three outcomes ALL mean "reboot initiated" =
-        SUCCESS, and the contract treats them as such (Contracts at the Boundary —
-        authored from the device's REAL reply shapes, not the old XMO_NO_ERR-only
-        assumption that stranded the haus on 2026-06-26):
+        SUCCESS, and the contract treats them as such
+        (authored from the device's REAL reply shapes, not from an XMO_NO_ERR-only
+        assumption):
 
         * the connection drops mid-request (reset / server-disconnect / read
           timeout) — caught here and reported ``ok=True`` (the reboot fired);
@@ -635,14 +634,14 @@ class SagemcomHubProvider:
                     ok=True,
                     detail="reboot issued (hub dropped the connection — reboot initiated)",
                 )
-            # FIX-1 shape-B: the installed sagemcom_api RAISES (not returns) when a
+            # The installed sagemcom_api RAISES (not returns) when a
             # reboot-initiated token rides at the ACTION level under a top-level
             # XMO_REQUEST_ACTION_ERR (__post → UnknownException({"description":
             # "XMO_ACTION_CALLBACK_ERR"})). That raise is the reboot firing, NOT a
             # rejection, so accept it — otherwise a reboot that succeeded is read as a
-            # failed stage and the rails roll back (the precise 06-26 cascade). A
-            # genuine typed rejection (access-restriction/auth) carries no reboot
-            # token and still falls through to the fail-closed raise below.
+            # failed stage and the rails roll back. A genuine typed rejection
+            # (access-restriction/auth) carries no reboot token and still falls
+            # through to the fail-closed raise below.
             if _reboot_initiated_from_exc(exc):
                 return OpResult(
                     ok=True,

@@ -318,8 +318,8 @@ def brainstorm_top(
         bool | None,
         typer.Option(
             "--stream/--no-stream",
-            help="Stream every seat / no seat. Default: only the heretic seat, whose proxyd "
-            "route has the shared 120 s read ceiling.",
+            help="Stream every seat / no seat. Default: only the seat of Cilghal, because the "
+            "proxy would cut its answer after 2 minutes of silence.",
         ),
     ] = None,
     concurrency: Annotated[
@@ -559,7 +559,7 @@ def logs_top(
     logs_cmd.logs_command(service=service, follow=follow, lines=lines, list_services=list_services)
 
 
-@app.command("devices", help="List the haushold device inventory.")
+@app.command("devices", help="List the household device inventory.")
 def devices_top() -> None:
     devices_cmd.devices_command()
 
@@ -589,7 +589,7 @@ def council_top(
     council_cmd.council_command(question)
 
 
-@app.command("schedule", help="Show the haushold curfew schedule.")
+@app.command("schedule", help="Show the household curfew schedule.")
 def schedule_top() -> None:
     schedule_cmd.schedule_command()
 
@@ -1405,7 +1405,7 @@ def bridge_manifest_top(
 
 @bridge_app.command("folder", help="Look up a SharePoint folder by tenant-relative path.")
 def bridge_folder_top(
-    path: Annotated[str, typer.Argument(help="e.g. Deals/Example/Memos")],
+    path: Annotated[str, typer.Argument(help="e.g. Projects/Example/Notes")],
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     try:
@@ -1417,7 +1417,7 @@ def bridge_folder_top(
 
 @bridge_app.command("children", help="List the children of a SharePoint folder (read).")
 def bridge_children_top(
-    path: Annotated[str, typer.Argument(help="e.g. Deals/Example/Memos")],
+    path: Annotated[str, typer.Argument(help="e.g. Projects/Example/Notes")],
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     try:
@@ -1432,7 +1432,7 @@ def bridge_children_top(
 )
 def bridge_download_top(
     path: Annotated[
-        str, typer.Argument(help="Tenant-relative file path, e.g. Deals/Example/memo.docx")
+        str, typer.Argument(help="Tenant-relative file path, e.g. Projects/Example/notes.docx")
     ],
     out: Annotated[
         Path | None,
@@ -1476,7 +1476,7 @@ def bridge_doctor_top(
 @bridge_app.command("upload", help="Upload a file to a SharePoint folder via the bridge.")
 def bridge_upload_top(
     file: Annotated[Path, typer.Argument(exists=True, dir_okay=False, readable=True)],
-    folder: Annotated[str, typer.Argument(help="Tenant-relative path, e.g. Deals/Example/Memos")],
+    folder: Annotated[str, typer.Argument(help="Tenant-relative path, e.g. Projects/Example/Notes")],
     if_exists: Annotated[
         str,
         typer.Option(
@@ -1520,11 +1520,11 @@ def bridge_upload_top(
 def bridge_rename_top(
     path: Annotated[
         str,
-        typer.Argument(help="Tenant-relative item path, e.g. Deals/Example/Memos/draft.docx"),
+        typer.Argument(help="Tenant-relative item path, e.g. Projects/Example/Notes/draft.docx"),
     ],
     new_name: Annotated[
         str,
-        typer.Argument(help="New bare name (no '/'), e.g. investment-memo.docx"),
+        typer.Argument(help="New bare name (no '/'), e.g. report.docx"),
     ],
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
@@ -1559,11 +1559,11 @@ def bridge_search_top(
 def bridge_move_top(
     path: Annotated[
         str,
-        typer.Argument(help="Source item path, e.g. Deals/Example/Memos/draft.docx"),
+        typer.Argument(help="Source item path, e.g. Projects/Example/Notes/draft.docx"),
     ],
     dest_folder: Annotated[
         str,
-        typer.Argument(help="Destination folder, e.g. Deals/Example/Final"),
+        typer.Argument(help="Destination folder, e.g. Projects/Example/Final"),
     ],
     new_name: Annotated[
         str | None,
@@ -1584,7 +1584,7 @@ def bridge_move_top(
 def bridge_delete_top(
     path: Annotated[
         str,
-        typer.Argument(help="Tenant-relative item path, e.g. Deals/Example/Memos/obsolete.docx"),
+        typer.Argument(help="Tenant-relative item path, e.g. Projects/Example/Notes/old.docx"),
     ],
     yes: Annotated[
         bool,

@@ -1,4 +1,4 @@
-"""Unit and CLI tests for Thunderbolt 5 192 GB Apple Silicon Cluster Mode."""
+"""Unit and CLI tests for Thunderbolt 5 Apple Silicon Cluster Mode."""
 
 from __future__ import annotations
 

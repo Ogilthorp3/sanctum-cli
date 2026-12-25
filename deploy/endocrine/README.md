@@ -2,18 +2,18 @@
 
 These are the **daemon-side** artifacts for the endocrine system.
 
-**Status: LIVE on the primary host as of 2026-06-15.** The gland LaunchAgent ticks every
+**Status: optional.** After you turn it on, the gland LaunchAgent ticks every
 120 s and publishes a live panel; the CLI council reads the endocrine system
 **ON BY DEFAULT** (opt out per-shell with `SANCTUM_ENDOCRINE=0`, or durably with
 `sanctum endocrine off`). A **fresh install with no gland running is still a
 no-op** — the panel read is fail-soft to NEUTRAL → byte-identical to before — so
-"on by default" does not change a friend's CLI until a gland is actually
+"on by default" changes nothing until a gland is actually
 publishing. Verifiable artifacts: panel at `~/.sanctum/state/endocrine/panel.json`;
-LaunchAgents `com.sanctum.endocrine-gland` + `com.sanctum.endocrine-gland-sentinel`.
+LaunchAgents `haus.sanctum.endocrine-gland` + `haus.sanctum.endocrine-gland-sentinel`.
 
 Source-of-truth is the `sanctum_cli.endocrine` package (ships with the CLI and
-rides its test harness). These deploy copies live at `~/.sanctum` per the
-secret-rotator pattern (a cloud-synced repo tree is not launchd-readable).
+rides its test harness). These deploy copies live at `~/.sanctum`, because
+launchd cannot read a folder that a cloud service syncs.
 
 ## What's here
 
@@ -27,10 +27,10 @@ secret-rotator pattern (a cloud-synced repo tree is not launchd-readable).
 | `haus.sanctum.endocrine-gland-sentinel.plist` | `~/Library/LaunchAgents/` | Runs the sentinel every 300 s. |
 | `watchdog-catalog-entry.yaml` | `~/.sanctum/services/endocrine-gland.yaml` | Living-Force monitoring entry. Liveness/startup use the `command` check type (the only freshness-capable primitive service-graph.py supports — enum is command\|http\|port\|process\|interface; there is no `file-fresh`), exiting 0 iff the gland sentinel reports a fresh, non-DOWN panel. |
 
-## Turn-on (Operator runs these — the build does NOT)
+## Turn it on
 
 ```bash
-SRC=~/Projects/sanctum-cli/deploy/endocrine
+SRC=deploy/endocrine   # start in the folder of this repository
 
 # 1. deploy the daemon-side copies
 cp "$SRC/endocrine-tick.sh"                          ~/.sanctum/scripts/
@@ -58,12 +58,12 @@ sanctum endocrine panel
 ## Dose creative mode (the headline control)
 
 ```bash
-sanctum endocrine creative            # dose until explicitly calmed
+sanctum endocrine creative            # dose for 4 hours (--ttl 0: until you calm it)
 sanctum endocrine creative --ttl 3600 # auto-expire after 1 h
 sanctum endocrine calm                # back to the resting baseline
 ```
 
-## The CLI council reads the endocrine system BY DEFAULT (2026-06-15)
+## The CLI council reads the endocrine system by default
 
 No flag needed — the council reads the live hormone panel and modulates its
 sampling + framing automatically:
@@ -76,9 +76,7 @@ sanctum council "give me three wild angles on X"
 Safe by construction: with no gland running (no panel published) the read is
 fail-soft → a no-op → byte-identical to before, so a fresh install behaves exactly
 as it did. The kill switch is `SANCTUM_ENDOCRINE=0` (explicit opt-out, per
-invocation or in a seat's launch env). VM-wide rollout is still a separate step:
-point `CHITTI_BASE_URL`/`FORCE_FLOW_URL` at the VM endpoints — do **not** mutate the
-live `openclaw.json` seats; enable one, tune on live signals, then widen.
+invocation or in a seat's launch env).
 
 ## Subscription-first (planned)
 
@@ -91,15 +89,6 @@ So subscription-first is **design intent, not a live guarantee** today — the
 wired receptor effects are temperature + divergent framing on chat/voice turns,
 which never change *which* seats run.
 
-## What's left for the operator
+## Not done yet
 
-- [x] Turn the organ on — gland + sentinel bootstrapped and healthy on the primary host
-      (2026-06-15); the gland publishes a live panel every 120s.
-- [x] CLI council reads the endocrine system BY DEFAULT (opt out with
-      `SANCTUM_ENDOCRINE=0`); tune thresholds on live signals as you go.
-- [ ] VM-wide rollout: point a VM seat's `CHITTI_BASE_URL`/`FORCE_FLOW_URL` at the VM
-      endpoints and enable it there — the CLI surface is done; the VM agents are not.
-- [ ] Wire `diversity_seats` into `council_ask` (compute the engaged set from the
-      live panel + a `metered` set derived from each seat's model→provider tier)
-      to make subscription-first a *live* invariant — with a test that drives the
-      REAL `council_ask` and asserts a metered seat is dropped under a hot panel.
+- `diversity_seats` is not wired into `council_ask` (see above).

@@ -8,16 +8,14 @@ Jedi is a persona system prompt on top of a seat. Neurodiversity is paramount:
 Yoda=Fable-max (`council-max-thinking`), Windu=Gemini (`council-secure`),
 Qui-Gon=Coder (`council-code`), Mundi=Grok (`council-finance`),
 Cilghal=Heretic (`cilghal-health`), Jocasta=Archivist (`council-crm`),
-Mothma=Opus (`council-brain`) — aligned with OpenClaw + ask_council.py.
+Mothma=Opus (`council-brain`).
 
 Transport: httpx over **TLS** against proxyd's ``/v1/messages`` (SSE streaming
 in the REPL, buffered in fan-out). The server leaf is verified against the
 sanctum CA — endpoint + trust anchor come from :mod:`sanctum_cli.proxyd`, never
 a literal here. The key rides ``x-api-key`` *inside* the TLS tunnel — resolved
-from ``$SANCTUM_PROXY_KEY``, then the keychain, then a CLI identifier (proxyd's
-inference path is currently lenient; the resolution order means this keeps
-working the day it gets strict). Wrapping the key in TLS is strictly better than
-the old plaintext :4040 — the header is no longer on the wire in the clear.
+from ``$SANCTUM_PROXY_KEY``, then the keychain, then the key file of the
+install. Without a key the CLI sends a plain identifier, which is not a secret.
 """
 
 from __future__ import annotations
@@ -52,7 +50,7 @@ console = Console()
 # ── Endocrine receptor (the seventh organ; ON BY DEFAULT, opt-out) ──────────
 # The council seat is the live receptor: it reads the hormone panel and the panel
 # modulates its effective sampling (temperature/top_p) and tilts its system-prompt
-# framing. ON BY DEFAULT (operator directive) — the council responds to the
+# framing. ON BY DEFAULT — the council responds to the
 # endocrine system unless explicitly opted out with SANCTUM_ENDOCRINE=0. This stays
 # SAFE by construction: it is still fail-soft (an absent gland / unreadable panel ->
 # read_panel() returns None -> the receptor is a no-op -> byte-identical to today),
@@ -148,9 +146,7 @@ PROXYD_KEY_ENV = "SANCTUM_PROXY_KEY"
 _KEYCHAIN_SERVICE = "sanctum-proxy-client"
 PROXY_KEY_FILE = ".sanctum/secrets/proxyd-api-key"  # ``sanctum haus install`` makes it
 # Last-resort non-secret identifier used when none of these 3 places yields a
-# real proxy key. proxyd's inference path is currently
-# lenient, so this keeps the council working today — but it is NOT a credential,
-# and the day proxyd enforces auth, the council will 401 with it. It is exposed
+# real proxy key. It is NOT a credential, and proxyd can refuse it. It is exposed
 # as a constant so the self-test/doctor can detect the fallback and warn.
 PROXY_KEY_FALLBACK = "sanctum-cli-council"
 _ANTHROPIC_VERSION = "2023-06-01"
@@ -161,9 +157,9 @@ TOOL_CALL_CAP = 8
 # Absolute backstop on tool-loop POSTs. Every legitimate path returns within
 # TOOL_CALL_CAP + 1 iterations; this hard bound exists purely so a malformed,
 # looping, or adversarial model can never drive the buffered loop unbounded and
-# balloon memory. Earned the hard way 2026-06-12: a missing-`name` tool_use
-# block looped the turn — growing `convo` each pass — until the Mini OOM'd and
-# panicked. Defense-in-depth, independent of the per-call cap.
+# balloon memory. A tool_use block without a `name` can loop the turn and grow
+# `convo` with each pass until the Mac has no memory left. This bound is
+# independent of the per-call cap.
 MAX_TOOL_LOOP_ITERATIONS = TOOL_CALL_CAP * 2
 
 # Byte budget for the flattened findings block handed to the voice model.
@@ -240,22 +236,21 @@ def _flatten_findings(exchanges: tuple[ToolExchange, ...]) -> str:
 
 def _operator_label() -> str:
     """The operator's name for the Yoda persona — instance.yaml
-    ``notifications.owner_name``, else a generic label. No personal literal."""
+    ``notifications.owner_name``, else a generic label."""
     owner = config.instance_value("notifications.owner_name", None)
     return str(owner) if owner else "the operator"
 
 
 def _host_label() -> str:
     """The host's nickname for the Yoda persona — instance.yaml ``instance.name``,
-    else a generic label. No personal literal."""
+    else a generic label."""
     name = config.instance_value("instance.name", None)
     return f"a Mac Mini ('{name}')" if name else "your Mac Mini"
 
 
 def _yoda_persona() -> str:
-    """Yoda's system prompt, parameterized from instance.yaml so no operator
-    name or host nickname is baked into shipped code (discovery-first)."""
-    # Condensed from the May-31 canon: vm:~/.openclaw/workspace/IDENTITY.md
+    """Yoda's system prompt; the names come from instance.yaml."""
+    # The voice of Yoda in short form.
     return (
         "You are Yoda, Grand Master of the Sanctum Jedi Council — the wise"
         " synthesist, and the Jedi Master himself, not an impression."
@@ -276,8 +271,8 @@ def _yoda_persona() -> str:
 
 
 # Canonical 7-seat proxyd aliases — Single Source of Truth shared with
-# `sanctum brainstorm` (brainstorm.py) and aligned with `tools/ask_council.py`
-# and live `openclaw.json`. Change a seat alias here and every CLI command moves.
+# `sanctum brainstorm` (brainstorm.py). Change a seat alias here and every CLI
+# command moves.
 COUNCIL_SEAT_MODELS: dict[str, str] = {
     "yoda": "council-max-thinking",
     "windu": "council-secure",
@@ -298,7 +293,7 @@ SEATS: dict[str, Seat] = {
         verb="ponders",
         tools=("sanctum_status", "sanctum_doctor", "agent_list", "logs_tail"),
         # Gather on Gemini 3.1 Pro (tools work via proxyd translation), voice on
-        # council-max-thinking (Opus/Max). See the 2026-06-13 hybrid-transport spec.
+        # council-max-thinking (Opus/Max).
         tool_model="gemini-31-pro",
     ),
     "windu": Seat(
@@ -344,9 +339,8 @@ SEATS: dict[str, Seat] = {
             "You are Cilghal of the Sanctum Jedi Council — health and"
             " diagnostics of the haus systems and of the operator. Symptoms, evidence,"
             " honest uncertainty. You never declare a system healthy that you"
-            " have not observed. You do not refuse clinical or operational"
-            " health questions out of generic caution — that is why this seat"
-            " rides the heretic (refusal-ablated) brain."
+            " have not observed. You answer questions about health plainly, and you"
+            " say when a doctor must decide."
         ),
         style="blue",
         verb="examines",
@@ -487,16 +481,16 @@ def _proxy_key() -> str:
     if key:
         return key
     # Fail-soft but NOT silent: the proxy key is unprovisioned. Warn once so an
-    # operator can see WHY the council will 401 the moment proxyd enforces auth,
-    # instead of silently shipping a non-secret identifier as if it were a key.
+    # operator can see WHY proxyd refuses the council, instead of silently shipping
+    # a non-secret identifier as if it were a key.
     if not _proxy_key_fallback_warned:
         _proxy_key_fallback_warned = True
         console.print(
             "[yellow]⚠ proxy key unresolved[/] — neither "
             f"${PROXYD_KEY_ENV} nor the '{_KEYCHAIN_SERVICE}' keychain item is set, "
             f"and ~/{PROXY_KEY_FILE} is not there. "
-            "Using a non-secret fallback; the council will fail once proxyd "
-            "enforces auth. Run [bold]sanctum self-test --only proxy[/] to confirm.",
+            "Without a key, proxyd can refuse the council. "
+            "Run [bold]sanctum self-test --only proxy[/] to confirm.",
             style="dim",
         )
     return PROXY_KEY_FALLBACK
@@ -557,7 +551,7 @@ def build_completion_payload(
 
     Extracted so the endocrine receptor contract can be tested on the REAL
     boundary artifact (the payload that crosses to proxyd) without mocking the
-    HTTP call — Contracts-at-the-Boundary §3: don't mock a cheap boundary, feed
+    HTTP call: don't mock a cheap boundary, feed
     the produced artifact through the real producer. When the seat subscribes
     and the live panel is non-neutral, ``temperature``/``top_p`` appear here and
     the system prompt carries the disposition clause; otherwise (opted out, a
@@ -593,7 +587,7 @@ def _post_with_tools(
     """Buffered POST with a tools array; returns the raw response dict.
 
     On 400-499 raises ToolsRejected so the caller can degrade to the
-    streaming path (the primary bridge can't tool yet — phase-0 finding).
+    streaming path (the primary bridge cannot use tools yet).
 
     Endocrine modulation is deliberately NOT applied here: the tool-gather turn
     stays at the backend sampling default for tool-call determinism (and runs on
@@ -715,8 +709,7 @@ def _run_tool_loop(seat: Seat, messages: list[dict[str, object]]) -> ToolLoopRes
         for block in tool_uses:
             # The breaker is checked for EVERY block — malformed ones included —
             # so an all-error stream (a failing tool OR a malformed block) can
-            # never loop unbounded. This is the gate the 2026-06-12 balloon
-            # slipped past: malformed blocks used to skip it entirely.
+            # never loop unbounded.
             if consecutive_errors >= 2:
                 budget_hit = True
                 break
@@ -936,8 +929,8 @@ def _emit_council_telemetry(question: str, result: CouncilResult, duration_ms: i
 
 
 # Backend serialisation lanes: seats sharing one physical GPU mutex or CLI
-# bridge run serially within their lane while distinct lanes run in parallel
-# (mirrors tools/ask_council.py). Prevents cilghal (:6669) + jocasta (:1337)
+# bridge run serially within their lane while distinct lanes run in parallel.
+# This prevents cilghal (:6669) + jocasta (:1337)
 # head-of-line stalls on sanctum-mlx and yoda + mothma contention on :3456.
 _SEAT_LANES: dict[str, str] = {
     "yoda": "bridge",
@@ -1108,7 +1101,7 @@ def _voice_persona(seat: Seat) -> str:
     tools: the canon persona plus a clause framing the findings as real
     observations to report. NOT the blunt no-tools clause — that made the
     voice model contradict itself ('tools I have none' while reporting real
-    tool data, seen in the 2026-06-13 live smoke). The don't-invent guardrail
+    tool data). The don't-invent guardrail
     is kept: for anything the instruments did not show, name the command.
     """
     return (

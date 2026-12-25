@@ -180,8 +180,8 @@ def probe_posture(run: CommandRunner | None = None) -> NetPosture:
     Thin impure boundary — all reads via ``run`` (argv -> stdout), defaulting to
     a real subprocess seam; tests inject a fake to drive it without a network.
     Fail-closed: if the Wi-Fi interface cannot be resolved, return an all-empty /
-    all-False UNVERIFIED posture (no silent ``en0`` fallback — on a Mini that is
-    Ethernet, yielding a false read for the wrong link).
+    all-False UNVERIFIED posture (no silent ``en0`` fallback: on a Mac with a network
+    port ``en0`` is Ethernet, so the read would be about the wrong link).
 
     Steps: resolve iface (``networksetup -listallhardwareports``); read
     ``ConfigMethod`` + ``LinkStatusActive`` from ``ipconfig getsummary``; the IP

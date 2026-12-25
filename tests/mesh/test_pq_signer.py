@@ -91,7 +91,7 @@ def test_composite_slh_dsa_ed25519_roundtrip_and_tamper_rejection() -> None:
     not slh_dsa_available(), reason="OpenSSL FIPS 205 SLH-DSA-SHA2-128s unavailable"
 )
 def test_composite_signer_binds_both_halves_against_key_substitution() -> None:
-    """H-07 regression: splicing an attacker's Ed25519 half onto a victim's SLH-DSA half fails."""
+    """Regression: splicing an attacker's Ed25519 half onto a victim's SLH-DSA half fails."""
     signer = CompositeSlhDsaEd25519Signer()
     pub_victim, priv_victim = signer.generate()
     pub_attacker, priv_attacker = signer.generate()
@@ -117,7 +117,7 @@ def test_composite_signer_binds_both_halves_against_key_substitution() -> None:
 def test_composite_signer_writes_zero_private_key_files_under_tmpdir(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """H-07 regression: generate() and sign() never write private key material to TMPDIR."""
+    """Regression: generate() and sign() never write private key material to TMPDIR."""
     isolated_tmp = tmp_path / "isolated-tmp"
     isolated_tmp.mkdir(mode=0o700)
     monkeypatch.setenv("TMPDIR", str(isolated_tmp))

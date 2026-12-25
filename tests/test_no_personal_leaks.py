@@ -1,4 +1,4 @@
-"""Repo-wide regression gate ensuring no personal or private host literals leak."""
+"""The repository must hold no private network name, no home folder and no hardware address."""
 
 from __future__ import annotations
 
@@ -15,31 +15,19 @@ _SKIP_SUFFIXES = frozenset({
 })
 _SCAN_ROOTS = (
     "sanctum_cli", "deploy", "tests", "tools", "docs",
-    "README.md", "pyproject.toml", "CHANGELOG.md", "docs", "SECURITY.md", ".github",
+    "README.md", "pyproject.toml", "CHANGELOG.md", "SECURITY.md", ".github",
 )
 
-# Patterns are assembled via concatenation so this file never triggers itself.
+# Only shapes stand here, never a value: this file is public.
 _FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("tailnet-id", re.compile("tail" + "7c6d11", re.I)),
-    ("owner-mbp", re.compile("berts?-" + "(?:mbp|iphone|macbook)", re.I)),
-    ("site-man" + "oir", re.compile(r"\b" + "man" + "oir" + r"\b", re.I)),
-    ("site-cha" + "let", re.compile(r"\b" + "cha" + "let" + r"\b", re.I)),
-    ("operator-home", re.compile("/Users/" + "be" + "rt(?:/|$|\\b)", re.I)),
-    ("surname", re.compile(r"(?<!Bertrand\s)" + "nep" + "veu", re.I)),
-    ("domain-org", re.compile("trip" + "tyq", re.I)),
-    ("private-email", re.compile("charles" + "@", re.I)),
-    ("operator-ssh", re.compile(r"\b" + "be" + "rt" + "@", re.I)),
-    ("operator-name", re.compile(r"\b" + "be" + "rt" + r"\b", re.I)),
-    ("captured-mac", re.compile(
-        "(?:" + "d0:11:e5:" + "1c:88:59|"
-        + "32:a6:f4:" + "de:54:cf|"
-        + "20:6d:31:" + "51:67:82|"
-        + "7a:87:ac:" + "cd:8e:a2|"
-        + "20:f8:3b:" + "02:3a:c8|"
-        + "84:2f:57:" + "02:be:ee|"
-        + "de:48:45:" + "83:ae:0a)", re.I
+    ("private network", re.compile(r"\btail(?!0{6}\b|1a2b3c\b)[0-9a-f]{6}\b", re.I)),
+    ("home folder", re.compile(r"/Users/(?!(?:operator|sanctum|alice|bob|zoe)\b)[a-z]", re.I)),
+    # Each hardware address that is not one of the usual examples.
+    ("hardware address", re.compile(
+        r"(?<![0-9a-f:])"
+        r"(?!02:00:00|00:00:5e|aa:bb:cc|11:22:33:44|00:11:22:33|cc:dd:ee|a4:83:e7:11:22|ff:ff:ff)"
+        r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}(?![0-9a-f:])", re.I
     )),
-    ("captured-isp-ip", re.compile(r"(?:\b70\.53\." + r"241\.21\b|\b24\.150\." + r"33\.\d{1,3}\b)")),
 )
 
 _CGNAT_IP_RE = re.compile(r"\b(100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b")
@@ -83,12 +71,12 @@ def _scan_text(text: str, rel: str) -> list[str]:
     for lineno, line in enumerate(text.splitlines(), start=1):
         for label, pat in _FORBIDDEN_PATTERNS:
             if pat.search(line):
-                hits.append(f"{rel}:{lineno}: forbidden {label}")
+                hits.append(f"{rel}:{lineno}: {label}")
         stripped = _CGNAT_CIDR_RE.sub("", line)
         for m in _CGNAT_IP_RE.finditer(stripped):
             ip = m.group(1)
             if not ip.startswith("100.64.0."):
-                hits.append(f"{rel}:{lineno}: non-placeholder CGNAT IP {ip}")
+                hits.append(f"{rel}:{lineno}: address in a private network {ip}")
     return hits
 
 
@@ -101,23 +89,27 @@ def test_repo_has_no_personal_leaks() -> None:
             continue
         rel = path.relative_to(REPO_ROOT).as_posix()
         violations.extend(_scan_text(text, rel))
-    assert not violations, "Personal/private leaks detected:\n" + "\n".join(violations)
+    assert not violations, "These lines hold data of a real home:\n" + "\n".join(violations)
 
 
 def test_leak_scanner_catches_patterns_and_allows_placeholders() -> None:
+    # In 2 pieces, so that the test above does not find its own examples.
     sample_bad = "\n".join([
-        "host=" + "man" + "oir." + "tail" + "7c6d11.ts.net",
-        "path=/Users/" + "be" + "rt/Projects",
-        "ip=100.68." + "36.16",
-        "email=" + "charles" + "@example.org",
+        "host=hub." + "tail" + "5f6e7d.ts.net",
+        "path=/Users/" + "somebody/Projects",
+        "ip=100.99." + "1.1",
+        "mac=3c:22:fb:" + "12:34:56",
     ])
     hits = _scan_text(sample_bad, "synthetic.py")
-    assert len(hits) >= 4
+    assert [h.split(": ", 1)[1].split(" 100.")[0] for h in hits] == [
+        "private network", "home folder", "address in a private network", "hardware address",
+    ]
 
     sample_ok = "\n".join([
-        "Copyright 2026 Bertrand " + "Nep" + "veu",
         "cidr = '100.64.0.0/10'",
         "peer = '100.64.0.5'",
         "dns = 'home.tailnet-abc.ts.net'",
+        "mac = '02:00:00:00:00:01'",
+        "home = '/Users/operator/.sanctum'",
     ])
     assert _scan_text(sample_ok, "clean.py") == []

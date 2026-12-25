@@ -1,9 +1,9 @@
-"""``sanctum service-user`` — hive service principal (wave-1) install + check.
+"""``sanctum service-user`` — install and check the service user of the hub.
 
 Subcommands:
-  status   print wave-1 ownership / health
+  status   print who runs the services, and their health
   check    same as status; exit 1 on failure (CI / self-test)
-  install  run ~/.sanctum/scripts/service-user/install-on-new-hub.sh (sudo);
+  install  create the user and install the LaunchDaemons (asks for sudo);
            hub-only, so a declared satellite is refused (exit 5)
 """
 
@@ -23,7 +23,7 @@ console = Console()
 err_console = Console(stderr=True)
 
 app = typer.Typer(
-    help="Hive service principal — wave-1 LaunchDaemons under user `sanctum`.",
+    help="Run the background services of the hub under their own macOS user, `sanctum`.",
     no_args_is_help=True,
 )
 
@@ -35,7 +35,7 @@ def _print_report(report: su.Wave1Report) -> None:
             f"({report.reason})"
         )
         return
-    table = Table(title="Service user wave-1", show_header=True, header_style="bold")
+    table = Table(title="Service user", show_header=True, header_style="bold")
     table.add_column("check")
     table.add_column("result")
     table.add_column("detail")
@@ -49,19 +49,16 @@ def _print_report(report: su.Wave1Report) -> None:
         table.add_row(item.name, mark, item.detail or "")
     console.print(table)
     if report.ok:
-        console.print("[green]wave-1 healthy — control plane runs as sanctum[/]")
+        console.print("[green]healthy: the background services run as the user sanctum[/]")
     else:
-        console.print("[red]wave-1 incomplete[/]")
+        console.print("[red]incomplete: at least 1 check failed, see the table[/]")
         if step := su.way_back():
             console.print(f"[dim]fix:[/] {step}", soft_wrap=True)
             return
-        console.print(
-            "[dim]fix:[/] sudo sanctum service-user install  "
-            f"(or {su.install_script_path()})"
-        )
+        console.print("[dim]fix:[/] sudo sanctum service-user install")
 
 
-@app.command("status", help="Show wave-1 ownership and health (no sudo).")
+@app.command("status", help="Show which user runs the background services, and their health.")
 def status_cmd() -> None:
     report = su.check_wave1()
     _print_report(report)
@@ -69,7 +66,7 @@ def status_cmd() -> None:
 
 @app.command(
     "check",
-    help="Like status; exit 1 if wave-1 is expected and unhealthy.",
+    help="Like status; exit 1 when the services are expected and unhealthy.",
 )
 def check_cmd() -> None:
     report = su.check_wave1()
@@ -80,14 +77,14 @@ def check_cmd() -> None:
 
 @app.command(
     "install",
-    help="Create user sanctum + install wave-1 LaunchDaemons on a hub (prompts for admin).",
+    help="Create the user sanctum and install the background services on a hub (asks for admin).",
 )
 def install_cmd(
     dry_run: Annotated[
         bool,
         typer.Option(
             "--dry-run",
-            help="Materialize packaged plists into ~/.sanctum/launchdaemons; no sudo.",
+            help="Check the packaged files and say what the install would do. Writes nothing.",
         ),
     ] = False,
 ) -> None:
@@ -124,8 +121,8 @@ def _install(*, dry_run: bool) -> None:
         )
         return
     console.print(
-        "Installing hive service principal (user `sanctum` + wave-1 daemons).\n"
-        "Self-contained — no pre-synced sanctum-config required.\n"
+        "Installing the user `sanctum` and the background services.\n"
+        "Their settings come with this program. Their 3 programs must be on this Mac already.\n"
         "macOS will ask for your administrator password once.\n"
     )
     try:

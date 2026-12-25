@@ -12,7 +12,7 @@ The real ``SagemcomClient`` builds ONE ``aiohttp.ClientSession`` in
 event loop it is first driven in, so a fresh ``asyncio.run`` loop per call would
 break the first op after ``connect()`` with ``RuntimeError: Event loop is
 closed``. A naive fake holds no loop-bound resource and so *cannot* catch that
-class of bug (CLAUDE.md: "a test cannot catch a bug it shares"). To close that
+class of bug (a test cannot catch a bug it shares). To close that
 gap, :class:`FakeSahClient` mimics the loop-binding: it records the loop
 ``login`` ran on and every later coroutine asserts it is being driven on that
 SAME, still-open loop — raising ``RuntimeError`` exactly as aiohttp would if the
@@ -20,7 +20,7 @@ provider regressed to per-call ``asyncio.run``.
 
 Keychain is mocked too (``keychain.read`` → ``"pw"``) so no Keychain prompt
 fires. Nothing here touches the live Bell hub; the live read-only smoke is a
-separate, env-gated test (Task 7).
+separate, env-gated test.
 """
 
 from __future__ import annotations
@@ -451,7 +451,7 @@ def test_disconnect_then_reconnect_reads_again(
 # as a green cutover and the auto-rollback would never fire. These tests pin the
 # fail-closed contract, with the hostile replies built from the library's REAL
 # reply schema ({"reply": {"error": {"description": ...}, "actions": [...]}}) —
-# not from the production code's assumption (Contracts at the Boundary).
+# not from the production code's assumption.
 
 
 class _ReplyClient(FakeSahClient):
@@ -584,15 +584,15 @@ def test_probe_is_sagemcom_false_on_foreign_or_dead_gateway() -> None:
 # ── SAH boolean-leaf TYPE coercion: a restored baseline must reach the hub as the
 # lowercase STRING the SAH accepts, not a Python bool / its capitalized repr ─────
 #
-# BUG (2026-06-27 auto-rollback): the installed ``sagemcom_api`` deserializes a
+# BUG (auto-rollback): the installed ``sagemcom_api`` deserializes a
 # boolean SAH leaf (e.g. AdvancedDMZ/Enable) to a Python ``bool``. The provider's
 # snapshot captured it via ``str(value)`` → ``"False"`` (capitalized), and the
 # rails' rollback re-sent ``"False"`` — which the hub rejects with
-# ``XMO_INVALID_PARAMETER_TYPE_ERR`` (code 16777311). DMZ stayed engaged, the
-# household dark. The boundary (``_raw_get`` + ``set``) must coerce a Python bool
+# ``XMO_INVALID_PARAMETER_TYPE_ERR`` (code 16777311), and DMZ stayed
+# engaged. The boundary (``_raw_get`` + ``set``) must coerce a Python bool
 # AND its capitalized repr to the SAH ``"true"``/``"false"`` the engage sends.
 # These tests feed the REAL library shape (a Python ``bool`` from the leaf read),
-# NOT the string the provider assumed (Contracts at the Boundary). ``DMZ_ENABLE_PATH``
+# NOT the string the provider assumed. ``DMZ_ENABLE_PATH``
 # is imported at the top of the module.
 
 

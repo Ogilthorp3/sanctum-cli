@@ -9,7 +9,7 @@ separate, env-gated test (``SANCTUM_LIVE_ORBI=1``) that does a single
 
 SAFETY: mutating ops (``set`` of guest-wifi / channels, the ``snapshot`` /
 ``rollback`` restore path) are exercised only against the mocked client; the
-overnight build never fires a write against live gear. The provider's own
+test run never fires a write against live gear. The provider's own
 ``set`` returns an ``OpResult`` and is composed behind ``guarded_apply``
 (dry-run / guarded_apply rails) at the intent layer — never auto-fired.
 
@@ -512,8 +512,7 @@ def test_live_orbi_read_only_info() -> None:
     Connects with the keychain admin pw and reads ``get_info`` via a provider
     ``get``; asserts a non-empty model. NO ``set`` / guest-wifi / channel
     mutation is performed. Skipped unless ``SANCTUM_LIVE_ORBI=1`` so the default
-    gate (CI / overnight build / clean checkout) never opens a socket to live
-    gear. We have no live Orbi creds yet, so this is deferred — never block on it.
+    gate (CI / clean checkout) never opens a socket to live gear.
     """
     from sanctum_cli.devices.orbi import OrbiProvider
 

@@ -1,7 +1,7 @@
 """``sanctum net single-nat`` CLI surface — the Advanced-DMZ cutover command.
 
-Task 5 surfaces the staged :func:`sanctum_cli.devices.intents.single_nat_dmz`
-orchestrator behind a Typer ``net single-nat`` command. These tests drive that
+The Typer command ``net single-nat`` runs the staged
+:func:`sanctum_cli.devices.intents.single_nat_dmz` orchestrator. These tests drive that
 surface end-to-end through Typer's ``CliRunner`` while mocking every dangerous
 edge — the hub provider (an in-memory :class:`FakeHub`, reused FakeSahClient-style
 double), the Firewalla runner, the armor installer, and the out-of-band probe —
@@ -35,7 +35,7 @@ runner = CliRunner()
 
 @pytest.fixture(autouse=True)
 def _fast_settle_poll(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Shrink the observe_lease settle window (FIX a) to a handful of real ms ticks so
+    """Shrink the observe_lease settle window to a handful of real ms ticks so
     the CLI apply tests exercise the REAL bounded poll instantly. A public lease
     settles on the first read (no sleep); an APIPA lease that never clears hard-fails
     in ~50 ms instead of the real 6-minute window. No time-mocking — real monotonic
@@ -133,7 +133,7 @@ class FakeHub:
 class FakeRunner:
     """Records every Firewalla runner op; serves a scripted lease.
 
-    The default ``wan_ip`` is a genuinely-GLOBAL Bell address (the same one the
+    The default ``wan_ip`` is a public address (the same one the
     net-layer ``fixtures.SINGLE_NAT`` scenario uses), NOT a documentation/test-net
     address. RFC-5737 ranges like 203.0.113.x are classified ``is_private`` by
     Python's ``ipaddress`` — so the REAL ``verify.verify`` / ``classify_nat``
@@ -150,7 +150,7 @@ class FakeRunner:
         self.calls.append(tag)
         if tag and tag[0] in ("fw_wan_ip", "lease_observe"):
             return self.wan_ip
-        # FIX (c): a 'public' lease must also carry the WHOLE contract the real box
+        # A 'public' lease must also carry the WHOLE contract the real box
         # serves — the /32 armor holding + a clean route table — or the poison gate
         # (correctly) refuses to commit. Healthy armored readback by default.
         if tag == ("wan_addr_cidr",):
@@ -168,7 +168,7 @@ class FakeArmor:
         self.staged = 0
 
     def stage(self) -> OpResult:
-        # Pre-DMZ armor staging (FIX-2): the /32 hook lands before DMZ engages.
+        # Pre-DMZ armor staging: the /32 hook lands before DMZ engages.
         self.staged += 1
         return OpResult(ok=True, detail="armor staged")
 
@@ -218,7 +218,7 @@ def _wire(
     monkeypatch.setattr(
         "sanctum_cli.commands.net._single_nat_live_armed", lambda: True
     )
-    # FIX-f: the pre-apply box gate (passwordless sudo + dhclient over SSH) is a real
+    # The pre-apply box gate (passwordless sudo + dhclient over SSH) is a real
     # external probe; stub it READY so these tests exercise their intended paths. The
     # gate itself is covered by dedicated tests below.
     from sanctum_cli.devices import flip as _flip
@@ -377,7 +377,7 @@ def test_net_single_nat_rollback_calls_rollback_path(
     # The provider's rollback ran (DMZ disabled) ...
     assert hub.rollback_calls == 1
     assert hub.get(DMZ_PATH) == "off"
-    # ... it rebooted the hub so the disable latched (FIX-5 b) ...
+    # ... it rebooted the hub so the disable latched ...
     assert hub.reboot_calls == 1
     # ... and the downstream DHCP re-lease fired so the WAN recovers.
     assert any(tag and "release" in tag[0] for tag in fw.calls)
@@ -389,7 +389,7 @@ def test_net_single_nat_rollback_calls_rollback_path(
 def test_net_single_nat_rollback_reboots_before_release(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`--rollback` must reboot the hub BEFORE re-leasing DHCP (FIX-5 b): the
+    """`--rollback` must reboot the hub BEFORE re-leasing DHCP: the
     DMZ-disable latches via a reboot, so a re-lease fired before the reboot would
     just re-pull the still-engaged single-NAT address. We assert ordering by having
     the hub's reboot record into the SAME event log the runner writes its tags to."""
@@ -421,8 +421,8 @@ def test_net_single_nat_rollback_reboots_before_release(
 def test_net_single_nat_rollback_with_persistent_apipa_exits_nonzero(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`--rollback` whose re-lease leaves the WAN STILL APIPA must exit non-zero
-    (FIX-5 a): the household is dark and the operator needs the manual-recovery
+    """`--rollback` whose re-lease leaves the WAN STILL APIPA must exit non-zero:
+    the household is dark and the operator needs the manual-recovery
     signal, not a green ``rolled back`` on a WAN that never came back."""
     hub, fw, armor = FakeHub(), FakeRunner(wan_ip="169.254.5.5"), FakeArmor()
     hub._v[DMZ_PATH] = "on"
@@ -440,7 +440,7 @@ def test_net_single_nat_rollback_restores_captured_snapshot_not_fabricated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`--rollback` must restore the CAPTURED pre-cutover snapshot (every single-NAT
-    leaf disengaged), NOT a fabricated ``{dmz_path: disengaged}`` (FIX-5 c).
+    leaf disengaged), NOT a fabricated ``{dmz_path: disengaged}``.
 
     A prior cutover could have engaged BOTH the bridge-mode leaf (old ``single_nat``)
     AND the Advanced-DMZ leaf. A fabricated single-key dict only disables DMZ and
@@ -492,7 +492,7 @@ def test_hub_single_nat_emits_deprecation_note(
 def test_hub_single_nat_passes_real_runner_cleanly_without_firing_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The deprecation shim passes a REAL/no-op runner cleanly (FIX-6 e).
+    """The deprecation shim passes a REAL/no-op runner cleanly.
 
     The shim builds the REAL Firewalla-bound runner (``_build_runner`` →
     ``system.make_real_runner``) and hands it to ``single_nat_dmz`` for a DRY-RUN
@@ -540,7 +540,7 @@ def test_hub_single_nat_passes_real_runner_cleanly_without_firing_it(
     assert armor.installed == 0
 
 
-# ── FIX-e: a non-Bell ISP skips the armor + commits a normal public lease ──────
+# ── A non-Bell ISP skips the armor + commits a normal public lease ──────
 
 
 class NormalPublicRunner(FakeRunner):
@@ -588,7 +588,7 @@ def test_net_single_nat_non_bell_apply_skips_armor_and_commits(
     assert armor.staged == 0
 
 
-# ── FIX-f: the pre-apply box gate (passwordless sudo + dhclient) ───────────────
+# ── The pre-apply box gate (passwordless sudo + dhclient) ───────────────
 
 
 def test_box_preflight_ready_maps_probe_to_decision(
@@ -665,8 +665,8 @@ def test_net_single_nat_apply_gated_off_by_default(
 ) -> None:
     """--apply REFUSES (zero probes/writes) unless net.single_nat_live is armed.
 
-    The staged cutover is proven only against fakes; the live path stays inert until a
-    Phase-2 dry-run validates the real hardware. Gated off => the DMZ engage never runs."""
+    The staged cutover is proven only against fakes; the live path stays inert until
+    ``net.single_nat_live`` is set. Gated off => the DMZ engage never runs."""
     hub, fw, armor = FakeHub(), FakeRunner(), FakeArmor()
     _wire(monkeypatch, hub=hub, fw=fw, armor=armor)
     # Override the _wire arming stub: the live gate is OFF (the real default).
@@ -707,11 +707,11 @@ def test_single_nat_live_armed_reads_config(monkeypatch: pytest.MonkeyPatch) -> 
     assert netmod._single_nat_live_armed() is True
 
 
-# ── --check: read-only Phase-2 seam validation ───────────────────────────────
+# ── --check: read-only seam validation ───────────────────────────────
 
 
 def test_net_single_nat_check_is_read_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """--check probes the seams and makes ZERO writes (Phase-2 validation, no --apply)."""
+    """--check probes the seams and makes ZERO writes (no --apply)."""
     hub, fw, armor = FakeHub(), FakeRunner(), FakeArmor()
     _wire(monkeypatch, hub=hub, fw=fw, armor=armor, out_of_band=True)
     result = runner.invoke(app, ["net", "single-nat", "--check"])

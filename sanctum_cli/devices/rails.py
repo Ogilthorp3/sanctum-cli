@@ -18,8 +18,8 @@ layer owns the *network-fact* baseline. Intents (see
 :mod:`sanctum_cli.devices.intents`) compose the two.
 
 Nothing here ever fires on import or by default — a caller must invoke
-``guarded_apply`` explicitly, and a mutating intent defaults to dry-run. The
-overnight build must never mutate live gear.
+``guarded_apply`` explicitly, and a mutating intent defaults to dry-run. A
+test run must never mutate live gear.
 """
 
 from __future__ import annotations
@@ -207,7 +207,7 @@ def guarded_apply(
          returning ``ok=False`` rather than raising. The rails INSPECT what the
          closure returns: an ``ok=False`` is treated identically to a raise (roll
          back when ``rollback``, report ``ok=False``), so NO call site can silently
-         discard an ``ok=False`` by returning it through (the P2 low finding). A
+         discard an ``ok=False`` by returning it through. A
          returned ``None`` (the closure performed its own check, or the provider
          raises on failure) or an ``ok=True`` OpResult falls through to verify.
     4. **Verify.** Call ``verify_fn()``. ``True`` commits (state kept, ``ok=True``).
@@ -264,9 +264,9 @@ def guarded_apply(
     # A return-convention provider signals a refused write by RETURNING ok=False
     # (it never raised). guarded_apply can only act on what it can SEE, so it
     # inspects the returned OpResult: an ok=False is a failed apply (treated like a
-    # raise) and must NOT be allowed to reach the verify gate and commit. This
-    # closes the P2 low finding — a closure that returns the OpResult straight
-    # through can no longer silently discard an ok=False.
+    # raise) and must NOT be allowed to reach the verify gate and commit. So a
+    # closure that returns the OpResult straight through cannot silently discard
+    # an ok=False.
     if outcome is not None and not outcome.ok:
         return _handle_failure(
             provider,

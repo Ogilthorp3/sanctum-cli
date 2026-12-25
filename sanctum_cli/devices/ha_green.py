@@ -84,7 +84,7 @@ _HA_URL_ENV = "HA_GREEN_URL"
 _HA_TOKEN_ENV = "HA_GREEN_TOKEN"
 _HA_TOKEN_FILE = Path.home() / ".sanctum/secrets/ha-token"
 # Generic default = Home Assistant's stock mDNS hostname; correct for any operator's
-# stock HA. Override with HA_GREEN_URL for a fixed IP. (Never ship one operator's LAN IP.)
+# stock HA. Override with HA_GREEN_URL for a fixed IP.
 _DEFAULT_HA_URL = "http://homeassistant.local:8123"
 
 # The LAN fingerprint host:port. Used by the TCP-connect presence probe when the URL
@@ -110,8 +110,8 @@ _API_RUNNING_MESSAGE = "API running."
 
 # Remote-access tailnet facts. The Tailscale add-on joins the tailnet as this node
 # (``tag:sanctum-host``). The MagicDNS suffix is per-operator (each tailnet has its own
-# tailXXXX.ts.net) — NEVER hardcode one operator's, or it leaks to another + prints a
-# wrong address. Resolve it from env or the local `tailscale status`; "" when unknown.
+# tailXXXX.ts.net), so there is no default. Resolve it from env or the local
+# `tailscale status`; "" when unknown.
 _TAILNET_NODE = "homeassistant"
 _TAILNET_NODE_ENV = "HA_GREEN_TAILNET_NODE"
 _TAILNET_SUFFIX_ENV = "HA_GREEN_TAILNET_SUFFIX"
@@ -238,8 +238,8 @@ def _ha_url() -> str:
 def _encode_path(path: str) -> str:
     """Percent-encode a caller-supplied REST path EXACTLY once for the wire.
 
-    The same boundary contract the Firewalla provider owns (CLAUDE.md "Own the
-    escaping at the boundary"): ``quote(path, safe=_PATH_SAFE)`` turns a literal
+    The same boundary contract the Firewalla provider owns:
+    ``quote(path, safe=_PATH_SAFE)`` turns a literal
     ``%`` into ``%25`` so httpx has nothing left to encode and cannot double-encode
     it, while keeping ``/`` separators and ``:`` and the other RFC-3986 path chars
     literal so a previously-working path rides byte-identical.

@@ -133,7 +133,7 @@ def validate_externality_gate(
 class ArtifactKind(StrEnum):
     """What a shared artifact actually is.
 
-    Layer 1 ships LoRA adapters; ``FULL_WEIGHTS`` reserves the seam so Phase 2
+    Layer 1 ships LoRA adapters; ``FULL_WEIGHTS`` reserves the seam so a later version
     can admit whole-model checkpoints without a schema break.
     """
 

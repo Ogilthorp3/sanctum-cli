@@ -1,4 +1,4 @@
-"""Unit tests for seeding a local champion to discovery (Task 6).
+"""Unit tests for seeding a local champion to discovery.
 
 ``seed`` is the mirror of ``adopt``: before a haus advertises its champion to
 the mesh it must clear the SAME eval bar it would demand of a peer's — a

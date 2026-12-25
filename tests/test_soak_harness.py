@@ -1,4 +1,4 @@
-"""Tests for the soak harness classifier (Task 6, Part 1).
+"""Tests for the soak harness classifier.
 
 Covers the four dirty conditions:
  1. Non-empty faults list.

@@ -1,7 +1,7 @@
 """sanctum onboard — network-gear gate: registration, skippability, cred-resolution,
-and the hostile-cred-value boundary (Task 4).
+and the hostile-cred-value boundary.
 
-This module is the cross-cutting verification layer over Tasks 1-3. It does NOT
+This module is the cross-cutting verification layer over the network-gear tests. It does NOT
 re-prove the per-function YAML/probe mechanics (those live in
 ``test_onboard_network_gear.py`` / ``test_onboard_trifecta_mirror.py``); it locks
 the three contracts a reviewer most wants pinned for a security-sensitive,
@@ -16,8 +16,8 @@ ADDITIVE onboard gate:
    the gate persists/reads is honored end to end (override → ``Creds`` →
    ``keychain_service``), not a hardcoded brand constant.
 
-3. **The hostile-cred-value boundary holds (CLAUDE.md "Own the escaping at the
-   boundary; test the hostile input, not the happy path").** A captured admin
+3. **The hostile-cred-value boundary holds (own the escaping at the
+   boundary; test the hostile input, not the happy path).** A captured admin
    password is a *caller-supplied string crossing into an external CLI* twice:
    the GUARANTEED Keychain tier (``security add-generic-password -w <value>``) and
    the best-effort 1P mirror (``op item create/edit`` fed a JSON template on
@@ -28,7 +28,7 @@ ADDITIVE onboard gate:
    stronger — the value NEVER touches argv at all; it rides only inside the piped
    stdin template, so no same-box ``ps`` can observe it. We drive the REAL
    ``_keychain_write`` / ``_op_write_item`` (cheap subprocess boundary — NOT
-   mocked away per CLAUDE.md sub-rule 3) and mock ONLY ``subprocess.run`` (the
+   mocked away) and mock ONLY ``subprocess.run`` (the
    real socket/process), asserting on the exact argv/stdin the boundary built. The
    expectation is derived from the boundary's own contract (the value is the
    element after ``-w`` for Keychain / is absent from argv and present in
@@ -65,8 +65,8 @@ runner = CliRunner()
 
 # A deliberately hostile admin password: shell metacharacters (``;``, ``$``,
 # backticks), a CLI-flag lookalike (``--update`` collides with the real
-# ``security`` flag), a literal ``%``, a space, AND a non-ASCII char. CLAUDE.md:
-# never test the boundary with a benign value like "hunter2". Authored here, in
+# ``security`` flag), a literal ``%``, a space, AND a non-ASCII char.
+# Never test the boundary with a benign value like "hunter2". Authored here, in
 # the TEST, as a different source than any production constant.
 HOSTILE_PASSWORD = "p; rm -rf $HOME `whoami` --update %25 café"
 
@@ -106,9 +106,8 @@ def test_gate_is_wired_into_the_dispatch_loop() -> None:
     A gate listed in RECIPE_GATES but with no matching branch in the dispatcher
     would be dead data. Assert the source wires the listed name to
     ``_run_network_gear`` (the contract between the data table and the dispatcher),
-    so 'registered' genuinely means 'runs'. The Apple-arc framing (Task 2) extracted
-    the per-gate dispatch from ``onboard_command`` into the ``_run_gate`` helper, so
-    inspect THAT — the dispatcher's new home — rather than the orchestrator.
+    so 'registered' genuinely means 'runs'. The per-gate dispatch lives in the
+    ``_run_gate`` helper, not in ``onboard_command``, so inspect THAT.
     """
     import inspect
 

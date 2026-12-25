@@ -124,16 +124,16 @@ def test_upload_sends_canonical_payload_and_returns_response():
     with httpx.Client() as http:
         c = _client_with(http)
         res = c.upload(
-            folder_path="Deals/X",
+            folder_path="Projects/X",
             filename="memo.txt",
             content_b64="aGVsbG8=",
-            metadata={"doc_type": "investment-memo"},
+            metadata={"doc_type": "report"},
             create_folder_if_missing=True,
             if_exists="version",
         )
     assert res["drive_item_id"] == "item-x"
     body = captured["body"]
-    assert b'"folder_path":"Deals/X"' in body
+    assert b'"folder_path":"Projects/X"' in body
     assert b'"filename":"memo.txt"' in body
     assert b'"if_exists":"version"' in body
     assert captured["headers"]["x-sanctum-module"] == "sharepoint"
@@ -170,10 +170,10 @@ def test_children_sends_path_and_returns_listing():
     respx.post("https://bridge.test/sharepoint/children").mock(side_effect=handle)
     with httpx.Client() as http:
         c = _client_with(http)
-        res = c.children("Deals/Example")
+        res = c.children("Projects/Example")
     assert res["truncated"] is False
     assert res["children"][0]["name"] == "Memos"
-    assert b'"path":"Deals/Example"' in captured["body"]
+    assert b'"path":"Projects/Example"' in captured["body"]
 
 
 # --------------------------------------------------------------- download
@@ -199,10 +199,10 @@ def test_download_sends_path_and_extract_flag_default_false():
     respx.post("https://bridge.test/sharepoint/download").mock(side_effect=handle)
     with httpx.Client() as http:
         c = _client_with(http)
-        res = c.download("Deals/Example/memo.txt")
+        res = c.download("Projects/Example/memo.txt")
     assert res["content_b64"] == "aGVsbG8="
     assert res["extracted"] is False
-    assert b'"path":"Deals/Example/memo.txt"' in captured["body"]
+    assert b'"path":"Projects/Example/memo.txt"' in captured["body"]
     assert b'"extract_text":false' in captured["body"]
 
 
@@ -226,7 +226,7 @@ def test_download_extract_text_sets_flag_true():
     respx.post("https://bridge.test/sharepoint/download").mock(side_effect=handle)
     with httpx.Client() as http:
         c = _client_with(http)
-        res = c.download("Deals/ts.pdf", extract_text=True)
+        res = c.download("Projects/notes.pdf", extract_text=True)
     assert res["extracted"] is True
     assert res["text"] == "extracted body"
     assert b'"extract_text":true' in captured["body"]
@@ -247,19 +247,19 @@ def test_rename_sends_path_and_new_name_and_returns_item():
             json={
                 "drive_item_id": "item-x",
                 "web_url": "https://sp/renamed",
-                "name": "investment-memo.docx",
+                "name": "report.docx",
             },
         )
 
     respx.post("https://bridge.test/sharepoint/rename").mock(side_effect=handle)
     with httpx.Client() as http:
         c = _client_with(http)
-        res = c.rename("Deals/Example/memo.docx", "investment-memo.docx")
+        res = c.rename("Projects/Example/memo.docx", "report.docx")
     assert res["drive_item_id"] == "item-x"
-    assert res["name"] == "investment-memo.docx"
+    assert res["name"] == "report.docx"
     body = captured["body"]
-    assert b'"path":"Deals/Example/memo.docx"' in body
-    assert b'"new_name":"investment-memo.docx"' in body
+    assert b'"path":"Projects/Example/memo.docx"' in body
+    assert b'"new_name":"report.docx"' in body
     assert captured["headers"]["x-sanctum-module"] == "sharepoint"
 
 
@@ -288,7 +288,7 @@ def test_rename_400_invalid_argument_raises_provider_error():
     with httpx.Client() as http:
         c = _client_with(http)
         with pytest.raises(ProviderError) as exc:
-            c.rename("Deals/memo.docx", "sub/new.docx")
+            c.rename("Projects/memo.docx", "sub/new.docx")
     assert "400" in exc.value.message
 
 
@@ -312,7 +312,7 @@ def test_search_sends_query_and_returns_results():
                         "is_file": False,
                         "size": 0,
                         "web_url": "https://sp/Example",
-                        "parent_path": "Deals",
+                        "parent_path": "Projects",
                     }
                 ],
                 "truncated": False,
@@ -343,10 +343,10 @@ def test_search_scoped_with_top_sends_folder_and_top():
     respx.post("https://bridge.test/sharepoint/search").mock(side_effect=handle)
     with httpx.Client() as http:
         c = _client_with(http)
-        res = c.search("memo", folder_path="Deals/Example", top=5)
+        res = c.search("memo", folder_path="Projects/Example", top=5)
     assert res["truncated"] is True
     body = captured["body"]
-    assert b'"folder_path":"Deals/Example"' in body
+    assert b'"folder_path":"Projects/Example"' in body
     assert b'"top":5' in body
 
 
@@ -360,15 +360,15 @@ def test_delete_sends_path_and_returns_confirmation():
     def handle(request: httpx.Request) -> httpx.Response:
         captured["body"] = request.content
         captured["headers"] = dict(request.headers)
-        return httpx.Response(200, json={"deleted": True, "path": "Deals/Example/old.docx"})
+        return httpx.Response(200, json={"deleted": True, "path": "Projects/Example/old.docx"})
 
     respx.post("https://bridge.test/sharepoint/delete").mock(side_effect=handle)
     with httpx.Client() as http:
         c = _client_with(http)
-        res = c.delete("Deals/Example/old.docx")
+        res = c.delete("Projects/Example/old.docx")
     assert res["deleted"] is True
-    assert res["path"] == "Deals/Example/old.docx"
-    assert b'"path":"Deals/Example/old.docx"' in captured["body"]
+    assert res["path"] == "Projects/Example/old.docx"
+    assert b'"path":"Projects/Example/old.docx"' in captured["body"]
     assert captured["headers"]["x-sanctum-module"] == "sharepoint"
 
 
@@ -402,19 +402,19 @@ def test_move_sends_path_dest_and_returns_item():
                 "drive_item_id": "src-id",
                 "web_url": "https://sp/moved",
                 "name": "memo.docx",
-                "parent_path": "Deals/Archive",
+                "parent_path": "Projects/Archive",
             },
         )
 
     respx.post("https://bridge.test/sharepoint/move").mock(side_effect=handle)
     with httpx.Client() as http:
         c = _client_with(http)
-        res = c.move("Deals/Example/memo.docx", "Deals/Archive")
+        res = c.move("Projects/Example/memo.docx", "Projects/Archive")
     assert res["drive_item_id"] == "src-id"
-    assert res["parent_path"] == "Deals/Archive"
+    assert res["parent_path"] == "Projects/Archive"
     body = captured["body"]
-    assert b'"path":"Deals/Example/memo.docx"' in body
-    assert b'"dest_folder":"Deals/Archive"' in body
+    assert b'"path":"Projects/Example/memo.docx"' in body
+    assert b'"dest_folder":"Projects/Archive"' in body
     assert b'"new_name":null' in body
 
 
@@ -430,14 +430,14 @@ def test_move_with_new_name_sends_name():
                 "drive_item_id": "src-id",
                 "web_url": "https://sp/moved",
                 "name": "final.docx",
-                "parent_path": "Deals/Archive",
+                "parent_path": "Projects/Archive",
             },
         )
 
     respx.post("https://bridge.test/sharepoint/move").mock(side_effect=handle)
     with httpx.Client() as http:
         c = _client_with(http)
-        res = c.move("Deals/memo.docx", "Deals/Archive", new_name="final.docx")
+        res = c.move("Projects/memo.docx", "Projects/Archive", new_name="final.docx")
     assert res["name"] == "final.docx"
     assert b'"new_name":"final.docx"' in captured["body"]
 
@@ -452,7 +452,7 @@ def test_move_403_dest_not_allowed_raises_provider_error_with_fix():
     with httpx.Client() as http:
         c = _client_with(http)
         with pytest.raises(ProviderError) as exc:
-            c.move("Deals/memo.docx", "Random/X")
+            c.move("Projects/memo.docx", "Random/X")
     assert "403" in exc.value.message
     assert "allowlist" in (exc.value.fix or "")
 
@@ -505,7 +505,7 @@ def test_413_body_too_large_surfaces_byte_limit():
         c = _client_with(http)
         with pytest.raises(ProviderError) as exc:
             c.upload(
-                folder_path="Deals/X",
+                folder_path="Projects/X",
                 filename="big",
                 content_b64="",
                 metadata={},
@@ -533,7 +533,7 @@ def test_base_url_from_env_strips_trailing_slash(monkeypatch, tmp_path):
     monkeypatch.setenv("SANCTUM_BRIDGE_URL", "https://bridge.staging.test/")
     assert base_url_from_env() == "https://bridge.staging.test"
     # With neither the env var nor an instance.yaml domain set, the bridge URL
-    # is unconfigured and must raise — no baked-in personal host to fall back to.
+    # is unconfigured and must raise: the program ships no default address.
     monkeypatch.delenv("SANCTUM_BRIDGE_URL")
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(tmp_path / "absent.yaml"))
     with pytest.raises(UserError):

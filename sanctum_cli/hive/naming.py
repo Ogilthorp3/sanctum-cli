@@ -3,7 +3,7 @@
 Product rule (Steve Jobs test):
   *What do you call it when you talk to it?* That string is the only name.
 
-Layers (no metaphor bleed — see sanctum-docs operations/naming):
+Layers (each name belongs to 1 layer):
 
   place   home, studio, lab            physical site / haus
   brain   home, studio                 site host (roster key == .node_id == MagicDNS)
@@ -21,7 +21,7 @@ Patterns
 Forbidden as addresses
 ----------------------
   * owner prefixes (alice-mbp)
-  * memory-size codenames (MM64, MBP128)
+  * names made of a memory size (mbp128)
   * bare LAN IPs for cross-site
   * dual identity (roster key ≠ preferred MagicDNS without an aliases: entry)
 """
@@ -136,7 +136,7 @@ def validate_node_naming(name: str, node: Mapping[str, Any]) -> list[str]:
     if not is_valid_hive_name(key):
         problems.append(
             f"{key!r}: invalid hive name — use short place (home), mobile (mbp), "
-            f"or site-infra (home-fw); no owner prefixes or MM64-style codes"
+            f"or site-infra (home-fw); no name of a person and no memory size"
         )
         return problems
     ts = str(node.get("tailscale_name") or "").strip()

@@ -15,7 +15,7 @@ The split is deliberate: every *read* and every *policy* op goes over the
 bridge (legible, token-authed, fail-soft to ``None``); the SSH key is resolved
 and carried so a future box-level op (a maintenance command the bridge does not
 proxy) has a durable transport — but no live SSH is fired in the unit-tested
-paths, and the overnight build never mutates live gear.
+paths, and a test run never mutates live gear.
 
 ``connect`` resolves the bearer token (env → on-disk
 ``~/.sanctum/secrets/firewalla-bridge-token``) and the SSH key path, then probes
@@ -79,7 +79,7 @@ _SSH_PROBE_TIMEOUT_S = 1.0
 # The policy subtree we snapshot before a mutating intent. A policy-state
 # snapshot is the restorable baseline a pause/set rollback restores.
 #
-# PROVISIONAL (Task 6 finding 2): ``/policies/restore`` is NOT yet part of the
+# PROVISIONAL: ``/policies/restore`` is NOT yet part of the
 # established Firewalla bridge contract — the shipping screen_time surface only
 # GETs /info, /policies, /host/<mac>, /hosts and references the one documented
 # mutate POST /policies/purge. ``snapshot``/``rollback`` below are retained so the
@@ -115,9 +115,8 @@ def _bridge_url() -> str:
 def _encode_path(path: str) -> str:
     """Percent-encode a caller-supplied bridge path EXACTLY once for the wire.
 
-    Own the escaping at the boundary (CLAUDE.md "Own the escaping at the
-    boundary"): a target / policy id interpolated into the URL may carry a literal
-    ``%``, a space, or a non-ASCII char. ``httpx`` *preserves* an existing
+    Own the escaping at the boundary: a target / policy id interpolated into the
+    URL may carry a literal ``%``, a space, or a non-ASCII char. ``httpx`` *preserves* an existing
     ``%``-sequence, so without this an id literally containing ``%41`` would ride
     to the box as ``%41`` (decoding server-side to the letter ``A``) and silently
     address the WRONG policy. ``quote(path, safe=_PATH_SAFE)`` turns that literal

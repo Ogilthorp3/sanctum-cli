@@ -4,9 +4,8 @@ The registry IS the contract: each tool wraps sanctum's own internals
 behind a JSON schema, is classified read-or-mutate at registration, has
 its output redacted before any model sees it, and writes an append-only
 audit line before its result is returned. No free-form shell tool
-exists, in any phase — the council's own unanimous ruling (fan-out,
-2026-06-12). Phase 1 registers reads only; the mutate gate ships
-dormant and tested, waiting for phase 2's verbs.
+exists. Only read tools are registered now; the mutate gate ships
+dormant and tested.
 """
 
 from __future__ import annotations

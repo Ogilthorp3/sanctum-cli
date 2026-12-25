@@ -1,6 +1,6 @@
 """Unit tests for the content-addressed, signed champion artifact.
 
-Covers the three Task 3 guarantees:
+Covers three guarantees:
 
 * ``content_hash(path)`` is stable and order-independent (a file's bytes, or a
   sorted-file merkle for a directory — the same set of files hashes the same
@@ -233,7 +233,7 @@ def test_verify_manifest_rejects_wrong_pubkey(tmp_path: Path) -> None:
     assert verify_manifest(artifact, impostor, signer.verify) is False
 
 
-# ─── H-08: RFC 6962 domain separation, symlink rejection & size_bytes ────
+# ─── RFC 6962 domain separation, symlink rejection & size_bytes ────
 
 
 def test_content_hash_domain_separates_file_from_directory_merkle(tmp_path: Path) -> None:

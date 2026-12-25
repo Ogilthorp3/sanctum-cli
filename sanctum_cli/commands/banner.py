@@ -6,7 +6,7 @@ Jedi colours. Pure frame/colour math lives here (unit-tested); the Live
 animation is gated on a real TTY (pipes, NO_COLOR, and SANCTUM_NO_ANIM get
 the instant static banner instead).
 
-Palette is the Sanctum brand (sanctum-docs custom.css):
+Palette is the Sanctum brand:
   amber #d4952e · amber-bright #f0d4a0 · holocron-blue #4a7a9b
 """
 

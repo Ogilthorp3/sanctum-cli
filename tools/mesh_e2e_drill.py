@@ -15,8 +15,8 @@ mesh treats as external, exercised for real by the 2-box acceptance test:
 * the EVAL RUNNER is a bounded stand-in (the real ``AutoresearchEvalGate``
   *interface* + ``beats_baseline`` logic run; the full 109-case autoresearch
   eval + a 35B load is the nightly path);
-* the SANDBOX PROBE is a VM-PENDING stub for the happy path (the air-gapped VM
-  is down / a 2nd box is required for the real ``unshare -n`` egress probe).
+* the SANDBOX PROBE is a stub for the happy path (the real ``unshare -n``
+  egress probe needs an air-gapped VM or a 2nd box).
 
 Everything else is real. The four gate REJECTIONS below are 100% real adapters.
 

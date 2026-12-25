@@ -24,18 +24,18 @@ VERSION:2.0
 PRODID:-//School District//Calendar 2026-2027//EN
 BEGIN:VEVENT
 SUMMARY:Winter Break
-DTSTART;VALUE=DATE:20261221
-DTEND;VALUE=DATE:20270104
+DTSTART;VALUE=DATE:20261223
+DTEND;VALUE=DATE:20270107
 END:VEVENT
 BEGIN:VEVENT
 SUMMARY:Pedagogical Day - No Classes
-DTSTART;VALUE=DATE:20270104
-DTEND;VALUE=DATE:20270105
+DTSTART;VALUE=DATE:20270107
+DTEND;VALUE=DATE:20270108
 END:VEVENT
 BEGIN:VEVENT
 SUMMARY:First Day of School After Break
-DTSTART;VALUE=DATE:20270105
-DTEND;VALUE=DATE:20270106
+DTSTART;VALUE=DATE:20270108
+DTEND;VALUE=DATE:20270109
 END:VEVENT
 BEGIN:VEVENT
 SUMMARY:Midterm Exam Period
@@ -51,11 +51,11 @@ END:VCALENDAR
 """
 
 _SAMPLE_TEXT = """School Year 2026-2027 Important Dates
-* December 21 to January 1: Winter Break (school closed)
-* January 4: Pedagogical Day - no classes for students
-* January 5: First day of school following Winter Break
-* 26 février: Journée pédagogique (rencontres parents)
-* 2027-06-14 to 2027-06-22: Exam period
+* December 23 to January 6: Winter Break (school closed)
+* January 7: Pedagogical Day - no classes for students
+* January 8: First day of school following Winter Break
+* 12 février: Journée pédagogique (rencontres parents)
+* 2027-06-07 to 2027-06-11: Exam period
 """
 
 
@@ -68,11 +68,11 @@ class TestParsers:
             "Pedagogical Day - No Classes",
             "Midterm Exam Period",
         ]
-        assert entries[0].start == date(2026, 12, 21)
-        assert entries[0].end == date(2027, 1, 3)  # exclusive DTEND 20270104 -> inclusive Jan 3
+        assert entries[0].start == date(2026, 12, 23)
+        assert entries[0].end == date(2027, 1, 6)  # exclusive DTEND 20270107 -> inclusive Jan 6
         assert entries[0].kind == "holiday"
-        assert entries[1].start == date(2027, 1, 4)
-        assert entries[1].end == date(2027, 1, 4)
+        assert entries[1].start == date(2027, 1, 7)
+        assert entries[1].end == date(2027, 1, 7)
         assert entries[2].start == date(2027, 1, 19)
         assert entries[2].end == date(2027, 1, 21)
         assert entries[2].kind == "exam"
@@ -85,16 +85,16 @@ class TestParsers:
         entries = hol.parse_text_calendar(_SAMPLE_TEXT)
         by_name = {e.name: e for e in entries}
         wb = by_name["Winter Break (school closed)"]
-        assert wb.start == date(2026, 12, 21)
-        assert wb.end == date(2027, 1, 1)
+        assert wb.start == date(2026, 12, 23)
+        assert wb.end == date(2027, 1, 6)
         ped = by_name["Pedagogical Day - no classes for students"]
-        assert ped.start == date(2027, 1, 4)
-        assert ped.end == date(2027, 1, 4)
+        assert ped.start == date(2027, 1, 7)
+        assert ped.end == date(2027, 1, 7)
         fr_ped = by_name["Journée pédagogique (rencontres parents)"]
-        assert fr_ped.start == date(2027, 2, 26)
+        assert fr_ped.start == date(2027, 2, 12)
         exam = by_name["Exam period"]
-        assert exam.start == date(2027, 6, 14)
-        assert exam.end == date(2027, 6, 22)
+        assert exam.start == date(2027, 6, 7)
+        assert exam.end == date(2027, 6, 11)
         assert exam.kind == "exam"
         # "First day of school" excluded by default.
         assert not any("First day of school" in n for n in by_name)
@@ -160,9 +160,9 @@ class TestHolidaysCliOfflineFile:
                 "--name",
                 "Vacances d'été [red]test[/]",
                 "--start",
-                "2027-06-23",
+                "2027-07-01",
                 "--end",
-                "2027-08-25",
+                "2027-08-20",
                 "--file",
                 str(target),
                 "--apply",

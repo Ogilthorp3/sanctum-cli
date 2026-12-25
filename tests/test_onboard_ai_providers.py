@@ -1,4 +1,4 @@
-"""sanctum onboard — AI-provider chapter (``_run_ai_providers``, Task 1).
+"""sanctum onboard — AI-provider chapter (``_run_ai_providers``).
 
   * Claude — an Anthropic API key (``via=direct``, Keychain
     ``anthropic-api-key``/``sanctum``). A proxy comes up only when the settings name one.
@@ -138,7 +138,7 @@ def test_ai_providers_gate_listed_in_family_recipe() -> None:
     assert set(onboard.RECIPE_GATES) <= set(recipes.BUILTINS)
 
 
-# ── Universal arc: ai-providers is wired into EVERY recipe (Task 3) ──
+# ── Universal arc: ai-providers is wired into EVERY recipe ──
 # The Apple-arc is universal — the recipe only chooses the backup scope, so the
 # "Your AI" chapter must run on `family`, `operator`, AND `code`. A recipe that
 # lists no gates would render the chapter banner but silently never connect a

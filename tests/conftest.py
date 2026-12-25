@@ -123,9 +123,9 @@ def _mint_test_ca(dest: Path) -> Path:
 def _home_is_never_the_operators(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """No test writes into the operator's real ``~/.sanctum``.
 
-    On 2026-09-19 a full-suite run appended 215 lines to the real
-    ``~/.sanctum/telemetry/cli.jsonl`` and 10 to ``~/.sanctum/logs/netgear-audit.jsonl``, and
-    overwrote ``~/.sanctum/wifi-mac-stability.mobileconfig``. ``HOME`` alone is not enough:
+    A full-suite run used to write into the real ``~/.sanctum/telemetry/cli.jsonl``,
+    ``~/.sanctum/logs/netgear-audit.jsonl`` and
+    ``~/.sanctum/wifi-mac-stability.mobileconfig``. ``HOME`` alone is not enough:
     several defaults are bound to ``Path.home()`` at IMPORT time, so they are patched by name
     here. A test that wants the real home asks for it explicitly.
 
@@ -133,7 +133,7 @@ def _home_is_never_the_operators(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ``SANCTUM_INSTANCE_FILE`` every test reads the developer's real ``instance.yaml`` (and a
     satellite's ``instance.role`` silently regrades every tier test). And
     ``service_user.operator_home()`` finds the login user through ``pwd``, so anything that
-    materializes the wave-1 plists (``onboard --recipe operator --yes``) would write them into
+    materializes the service plists (``onboard --recipe operator --yes``) would write them into
     the real ``~/.sanctum/launchdaemons``. Both point at the fake home instead.
     """
     fake = tmp_path / "home"
@@ -144,12 +144,6 @@ def _home_is_never_the_operators(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr("sanctum_cli.service_user.operator_home", lambda: fake)
     for mod_name, attr, rel in (
         ("sanctum_cli.devices.rails", "DEFAULT_AUDIT_LOG", ".sanctum/logs/netgear-audit.jsonl"),
-        (
-            "sanctum_cli.service_user",
-            "INSTALL_SCRIPT",
-            ".sanctum/scripts/service-user/install-on-new-hub.sh",
-        ),
-        ("sanctum_cli.service_user", "STATUS_SCRIPT", ".sanctum/scripts/service-user/status.sh"),
     ):
         try:
             mod = __import__(mod_name, fromlist=["_"])

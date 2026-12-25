@@ -24,16 +24,12 @@ The default is **secure**: ``verify`` is a CA path, never ``False``. The
 insecure escape hatch exists only for a developer poking a self-signed local
 listener, and it must be set explicitly — there is no way to fall into it.
 
-Cutover sequencing — during the transition proxyd still serves plaintext on
-:4040 and TLS on :4041. To exercise the exact TLS+CA path *before* the :4040
-flip::
+To use another port::
 
     SANCTUM_PROXYD_URL=https://127.0.0.1:4041 sanctum self-test --only proxyd
-    SANCTUM_PROXYD_URL=https://127.0.0.1:4041 sanctum council "ping"
 
-When :4040 flips to TLS, the default ``https://127.0.0.1:4040`` is correct and
-the override is dropped. If an ``https://`` URL ever lands on a plaintext
-listener mid-cutover, the handshake fails fast with a TLS error
+If an ``https://`` URL ever lands on a plaintext listener, the handshake fails
+fast with a TLS error
 (``WRONG_VERSION_NUMBER`` / ``ConnectError``) rather than hanging — see
 :func:`describe_transport_error` for the debuggable hint.
 """
@@ -51,8 +47,7 @@ CA_ENV = "SANCTUM_PROXYD_CA"
 #: Truthy env value disables verification entirely. Dev-only, explicit-only.
 INSECURE_ENV = "SANCTUM_PROXYD_INSECURE"
 
-#: TLS by default. When :4040 flips to TLS this is the standing endpoint; for
-#: pre-flip TLS testing point ``SANCTUM_PROXYD_URL`` at the :4041 listener.
+#: TLS by default. Set ``SANCTUM_PROXYD_URL`` to use another address.
 DEFAULT_URL = "https://127.0.0.1:4040"
 #: The sanctum CA that signs the proxyd server leaf. Crypto-agnostic anchor.
 DEFAULT_CA = Path("~/.sanctum/certs/ca.crt").expanduser()
@@ -120,7 +115,7 @@ def is_https() -> bool:
 def describe_transport_error(exc: BaseException) -> str:
     """A debuggable one-liner for a proxyd transport failure.
 
-    The classic cutover footgun is an ``https://`` URL hitting a still-plaintext
+    A common mistake is an ``https://`` URL that reaches a plaintext
     listener: the TLS handshake aborts with ``WRONG_VERSION_NUMBER``. Surface
     that explicitly so the operator reaches for the port, not the cert.
     """
@@ -128,7 +123,6 @@ def describe_transport_error(exc: BaseException) -> str:
     if is_https() and ("WRONG_VERSION_NUMBER" in text or "record layer" in text):
         return (
             f"{text} — this looks like an https:// request hitting a PLAINTEXT "
-            f"listener. During cutover proxyd serves TLS on :4041 and plaintext "
-            f"on :4040; point {URL_ENV} at the TLS port, or wait for the :4040 flip."
+            f"listener. Point {URL_ENV} at the port where proxyd serves TLS."
         )
     return text

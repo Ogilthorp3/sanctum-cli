@@ -106,7 +106,7 @@ def _preflight(cfg: config.Config) -> None:
             msg,
             fix=(
                 "to add a second target or replace the existing one, edit "
-                "~/.sanctum/instance.yaml directly (atomic-replace flow lands in v0.4)"
+                "~/.sanctum/instance.yaml directly"
             ),
         )
     if not shutil.which("restic"):

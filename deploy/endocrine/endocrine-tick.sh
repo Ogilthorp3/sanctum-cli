@@ -6,10 +6,8 @@
 # GLAND_DOWN once panel.json is older than 600s.
 #
 # The timer is a separate process, forked before any stat, mktemp, or
-# sanctum exec. On 2026-10-01 two beats held the slot for 134s and 299s
-# after this script had been exec'd and never logged "outer deadline",
-# because the old sleeper was armed only after those calls and the shell
-# then blocked in wait. At the wall this timer SIGKILLs the process group
+# sanctum exec: a timer that is armed after those calls does not run when one
+# of them blocks. At the wall this timer SIGKILLs the process group
 # of the launchd pid, so a child still stuck in the kernel does not keep
 # the slot. endocrine-tick-reaper.sh covers a stall before this fork,
 # including xpcproxy.

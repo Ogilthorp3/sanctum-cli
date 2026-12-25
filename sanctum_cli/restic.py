@@ -1,4 +1,4 @@
-"""Shared restic subprocess environment builder (`CRIT-02`).
+"""Shared restic subprocess environment builder.
 
 Injects ``RESTIC_PASSWORD`` from the repo's Keychain ref plus cloud backend
 credentials (``B2_ACCOUNT_ID``/``B2_ACCOUNT_KEY`` for ``b2:``;

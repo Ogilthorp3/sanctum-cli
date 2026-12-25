@@ -140,7 +140,7 @@ def firewalla_wan_via_ssh(gateway: str, key: str, user: str = "pi") -> tuple[str
 def firewalla_box_preflight(gateway: str, key: str, user: str = "pi") -> tuple[bool, bool]:
     """SSH the box (key-only, read-only) and probe (passwordless_sudo, dhclient_present).
 
-    The pre-apply box gate's I/O boundary (FIX-f). Runs over the SAME key-SSH envelope
+    The pre-apply box gate's I/O boundary. Runs over the SAME key-SSH envelope
     (:func:`_ssh_argv`) the cutover's box ops use, so it checks the exact transport the
     ``sudo dhclient`` re-lease will run on. The remote prints a distinct marker for
     each capability that holds:
@@ -481,7 +481,7 @@ _FW_MUTATING_REMOTE: dict[tuple[str, ...], str] = {
     ("dhcp_release",): f"{_FW_WAN_DEV}; {_FW_RELEASE_RENEW}",
     # Re-run the boot-armor (post_main.sh) to (re)install the persistence hook + MTU.
     ("armor_arm",): "sudo /home/pi/.firewalla/config/post_main.sh 2>/dev/null",
-    # FIX (c) raw readbacks for the poison gate. Unlike lease_observe (which strips
+    # Raw readbacks for the poison gate. Unlike lease_observe (which strips
     # the IPv4 out), these RETURN THE RAW stdout so flip.evaluate_wan_poison can see
     # the /PREFIX and the route table — the /1-vs-/32 signal + a surviving 0.0.0.0/1
     # poison route the bare-IP read discards. Pure READS — never mutate the lease.
@@ -493,7 +493,7 @@ _FW_MUTATING_REMOTE: dict[tuple[str, ...], str] = {
 # fire-and-confirm mutations, EXCEPT the raw-readback tags below.
 _FW_READBACK_TAGS = frozenset({("lease_observe",)})
 
-# FIX (c): tags that READ + RETURN the RAW stdout verbatim (prefix + route table
+# Tags that READ + RETURN the RAW stdout verbatim (prefix + route table
 # preserved). These must be checked BEFORE _FW_READBACK_TAGS so the IPv4-extracting
 # parse never discards the /PREFIX + routes the poison gate needs.
 _FW_RAW_READBACK_TAGS = frozenset({("wan_addr_cidr",), ("wan_routes",)})
@@ -527,7 +527,7 @@ def _fw_mutate_via_ssh(gateway: str, key: str, tag: tuple[str, ...]) -> str:
         msg = f"Firewalla single-NAT op {tag[0]!r} failed (ssh exit {proc.returncode}): {detail}"
         raise RuntimeError(msg)
     if tag in _FW_RAW_READBACK_TAGS:
-        # FIX (c): the poison gate needs the prefix + route table — return verbatim.
+        # The poison gate needs the prefix + route table — return verbatim.
         return proc.stdout
     if tag in _FW_READBACK_TAGS:
         for line in proc.stdout.splitlines():

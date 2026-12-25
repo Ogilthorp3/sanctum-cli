@@ -245,15 +245,14 @@ def phone_mode_command(kid: str, mode: str, *, apply: bool = False) -> None:
 # modes put the box in the traffic path (blocks bite unconditionally); spoof
 # mode enforces via ARP, so a kid's device that slips `monitored` is silently
 # unenforced. Capacity values are read from the box firmware's own
-# platform/*/Platform.js getPolicyCapacity() (verified on-box 2026-06-10):
+# platform/*/Platform.js getPolicyCapacity():
 # Red = 1000, everything else (Blue/Purple/Navy/Gold/GSE/Gold Pro/PSE) = 3000.
-# The 2026-06-09 corpse-pile incident is why capacity is checked at all.
+# Expired rules that nobody removes can fill a box, so capacity is checked.
 
 BOX_POLICY_CAPACITY: dict[str, int] = {"red": 1000}
 DEFAULT_POLICY_CAPACITY = 3000
 
-# Models the Sanctum stack has actually run against (Purple pre-2026-05
-# migration, Gold Pro since) plus models sharing their platform code paths.
+# Models that Sanctum was tried with, plus models that share their platform code.
 _KNOWN_MODELS = frozenset(
     {"red", "blue", "blueplus", "purple", "purplese", "navy", "gold", "gse", "goldpro", "pse"}
 )
@@ -340,7 +339,7 @@ def assess_compat(
                 f"{policy_count}/{capacity} policy rules used ({pct:.0f}%)",
                 None
                 if status == "PASS"
-                else "purge stale rules: bridge POST /policies/purge (see 2026-06-09 incident)",
+                else "purge stale rules: bridge POST /policies/purge",
             )
         )
 

@@ -1,4 +1,4 @@
-"""sanctum onboard — network-gear detection + pairing gate (Task 2).
+"""sanctum onboard — network-gear detection + pairing gate.
 
 The gate is ADDITIVE to the existing onboard flow: it runs registry detection
 across the registered DeviceProviders over the current NetContext and, for each
@@ -6,7 +6,7 @@ DETECTED device kind, offers guided pairing that mirrors the Firewalla-pairing
 gate (prompt the admin cred → ``provider.connect()`` READ-ONLY auth-probe →
 persist to keychain + an instance.yaml ``devices.<kind>`` reference block).
 
-Military-grade contract (mirrors ``_run_firewalla_pairing``): a device is
+Contract (mirrors ``_run_firewalla_pairing``): a device is
 declared "paired" ONLY when the read-only ``connect()`` auth-probe genuinely
 succeeds. An unreachable box / wrong password must NOT be written.
 
@@ -476,7 +476,7 @@ def test_network_gear_decline_pairing_skips_that_kind(
 
 # ── Probe faithfulness against the REAL best-effort Orbi connect ─────
 #
-# CLAUDE.md "Contracts at the Boundary" §2: the happy-path _FakeProvider models
+# The happy-path _FakeProvider models
 # connect() as raise-on-failure (faithful to Sagemcom, NOT to Orbi's best-effort
 # connect that SWALLOWS a rejected/unreachable login). So the gate tests above
 # share the production bug they were meant to catch. These tests drive the probe
@@ -736,7 +736,7 @@ def test_store_device_secret_keychain_only_when_haus_tooling_absent(
     """Keychain write succeeds even when the 1P/SOPS trifecta mirror is absent.
 
     The trifecta mirror is BEST-EFFORT: a missing `op` / SOPS binary must NOT
-    raise — keychain is the guaranteed tier (CLAUDE.md secrets-trifecta).
+    raise: the keychain is the guaranteed tier.
     """
     calls: dict[str, Any] = {}
 

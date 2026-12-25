@@ -1,11 +1,11 @@
-"""``sanctum devices`` — list devices in the haushold.
+"""``sanctum devices`` — list devices in the household.
 
 Reads from the canonical source-of-truth (devices.yaml in the screen-time
 module). Auto-discovered devices that haven't been assigned to a category
 show up under "unassigned" with their OUI-derived guess.
 
 Read-only by design — assigning a device is via ``sanctum screen-time
-assign`` (Phase 2 of Family Pass) or by editing the YAML.
+assign`` or by editing the YAML.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ def _load_devices() -> dict[str, Any] | None:
 
 
 def devices_command() -> None:
-    """Show the haushold's device inventory."""
+    """Show the household's device inventory."""
     haus_required("screen-time")
     data = _load_devices()
     if data is None:

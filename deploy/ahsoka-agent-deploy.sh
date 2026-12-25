@@ -1,7 +1,7 @@
 #!/bin/bash
 # ─────────────────────────────────────────────────────────────────────────────
 # ahsoka-agent-deploy.sh — one-command deploy of a full Ahsoka-class agent onto
-# an adopted sanctum satellite. The mom-friendly story is TWO artifacts:
+# an adopted sanctum satellite. It takes two steps:
 #
 #   1. The signed/notarized `sanctum node` .pkg (AirDrop → double-click) enables
 #      SSH and authorizes the console — that part already ships (see
@@ -9,7 +9,7 @@
 #      and secrets can never ride inside a .pkg anyway.
 #   2. THIS script, run from the console against the adopted node, installs the
 #      complete agent: OpenClaw runtime, local brain daemon, agent identity,
-#      native MCP hands with guards, and the eval harness.
+#      and native MCP hands with guards.
 #
 # Usage:  deploy/ahsoka-agent-deploy.sh <ssh-host> [agent-name]
 # Required environment (the script refuses, before touching the node, without it):
@@ -59,8 +59,8 @@ if [[ -n "$TLS_HOST" && ! "$TLS_HOST" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
   exit 2
 fi
 REQUEST_B64="$(python3 -c 'import base64, json, sys; print(base64.b64encode(json.dumps(json.load(open(sys.argv[1]))).encode()).decode())' "$REQUEST_FILE")"
-OPENCLAW_VER="2026.7.1-2"            # pin: last version live-fire-verified on a satellite
-MODEL_REPO="mlx-community/Qwen2.5-7B-Instruct-4bit"   # bake-off winner (12/12 tools, FR, fits 16GB)
+OPENCLAW_VER="2026.7.1-2"            # pin: last version tested on a satellite
+MODEL_REPO="mlx-community/Qwen2.5-7B-Instruct-4bit"   # fits in 16 GB, good with tools and French
 MODEL_DIR=".sanctum/models/Qwen2.5-7B-Instruct-4bit"
 SAT_MIRROR="${SANCTUM_SATELLITE_MIRROR:-$HOME/.sanctum-satellites/$NAME}"
 say(){ printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
@@ -224,4 +224,4 @@ EOF
 
 say "DONE — $NAME deployed on $HOST"
 echo "Remaining operator steps: (1) HA long-lived token -> ~/.sanctum/secrets/ha-token (0600);"
-echo "(2) map real devices in ~/.sanctum/ha-map.env; (3) run the 48-case eval (ahsoka-eval.py) as the gate."
+echo "(2) map real devices in ~/.sanctum/ha-map.env."

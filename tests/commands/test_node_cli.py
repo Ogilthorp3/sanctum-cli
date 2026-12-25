@@ -34,7 +34,7 @@ from sanctum_cli.errors import ConfigError
 runner = CliRunner()
 
 # A shaped-like-the-real-thing automation pubkey (44-char valid base64 blob).
-PUBKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeBlobForNodeTest sanctum-automation-console-2026-07-18"
+PUBKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeBlobForNodeTest sanctum-automation-console-2026-01-01"
 
 
 # ── pure parsers ──────────────────────────────────────────────────────────────
@@ -400,7 +400,7 @@ def test_node_adopt_name_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
 def test_node_adopt_never_names_a_node_from_its_self_reported_hostname(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """S1: no .node_id and no --name means no name, so no roster write."""
+    """No .node_id and no --name means no name, so no roster write."""
     script = {**_healthy_script(), ".node_id": (1, "")}
     instance = _wire_adopt(monkeypatch, tmp_path, ScriptedSsh(script))
     result = runner.invoke(
@@ -880,7 +880,7 @@ def test_node_names_treats_aliases_that_are_not_a_list_as_none(
     assert result.stdout.splitlines()[-2:] == ["Live roster stems", "  home → home"]
 
 
-@pytest.mark.parametrize("argv", [["node", "ensure-hub"], ["node", "declare-peer", "montreal"]])
+@pytest.mark.parametrize("argv", [["node", "ensure-hub"], ["node", "declare-peer", "office"]])
 def test_roster_writes_leave_an_unreadable_instance_yaml_untouched(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, argv: list[str]
 ) -> None:
@@ -986,7 +986,7 @@ def test_node_resolve_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
 
 # ── pairing code: stable, key-bound, 6 digits ─────────────────────────────────
 
-_OTHER_PUBKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDifferentBlobHereXY sanctum-automation-console-2026-07-18"
+_OTHER_PUBKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDifferentBlobHereXY sanctum-automation-console-2026-01-01"
 
 
 def test_pairing_code_is_six_digits() -> None:
@@ -1139,7 +1139,7 @@ def test_build_pkg_signed_invokes_productsign_when_identity_present(tmp_path: Pa
     assert result.identity == identity
 
 
-# ── bootstrap-script --format pkg: the mom-friendly default ───────────────────
+# ── bootstrap-script --format pkg: the default ───────────────────
 
 
 def _wire_pkg(
@@ -1189,7 +1189,7 @@ def test_bootstrap_pkg_is_default_and_calls_pkgbuild(
             str(out_pkg),
         ]
     ]
-    # Mom-friendly output: the pairing code + unsigned note + reveal-in-Finder.
+    # The output: the pairing code, the unsigned note, and Finder.
     assert node_cmd.pairing_code(PUBKEY) in result.stdout
     assert "unsigned" in result.stdout
     assert revealed == [out_pkg]
@@ -1378,15 +1378,11 @@ def test_validate_pubkey_rejects_nul_byte() -> None:
         node_cmd.render_postinstall(nul_in_comment, sudo_nopasswd=False, code="000000")
 
 
-def test_node_source_has_no_personal_leaks() -> None:
+def test_node_source_has_no_home_folder_and_no_tailnet_name() -> None:
     from pathlib import Path
 
     src = Path(node_cmd.__file__).read_text(encoding="utf-8")
-    for leak in (
-        "man" + "oir",
-        "cha" + "let",
-        "berts-" + "mbp",
-        "tail" + "7c6d11",
-        "/Users/" + "be" + "rt",
-    ):
-        assert leak not in src
+    import re
+
+    for shape in (r"/Users/[a-z]", r"\btail[0-9a-f]{6}\b"):
+        assert not re.search(shape, src, re.I), shape

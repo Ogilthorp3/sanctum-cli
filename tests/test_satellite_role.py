@@ -3,7 +3,7 @@
 A satellite (a second haus) runs its own local brain but none of the hub
 services, yet it can carry hub-looking artifacts (model manifests, even a stray
 proxyd plist). ``sanctum doctor`` and ``sanctum service-user`` must grade it on
-what it declares, never fail it for missing wave-1 hub daemons, and never tell
+what it declares, never fail it for missing hub services, and never tell
 its operator to install them. A declared hub is graded as a hub before its
 services leave any artifact on disk.
 """
@@ -455,7 +455,7 @@ def test_check_wave1_on_a_satellite_is_not_applicable_and_says_why(tmp_path, mon
     report = su.check_wave1()
     assert report.applicable is False
     assert report.ok is True
-    assert report.reason == "satellite — the wave-1 hub daemons run on the hub, not here"
+    assert report.reason == "satellite: the background services run on the hub, not here"
 
 
 def test_check_wave1_without_a_role_or_artifacts_keeps_the_cli_only_reason(
@@ -654,7 +654,7 @@ def test_onboard_service_user_gate_is_na_on_a_satellite(tmp_path, monkeypatch, y
     assert onboard._run_service_user_install(yes=yes) is False  # nothing configured
 
     out = buf.getvalue()
-    assert "  n/a  satellite — the wave-1 hub daemons run on the hub, not here" in out
+    assert "  n/a  satellite: the background services run on the hub, not here" in out
     assert "service-user install" not in out
     assert not (Path.home() / ".sanctum/launchdaemons").exists()
 
@@ -730,7 +730,7 @@ def _doctor(*args: str) -> Result:
 def test_doctor_on_a_satellite_never_expects_or_suggests_hub_daemons(tmp_path, monkeypatch) -> None:
     _hub_looking_artifacts(tmp_path, monkeypatch)
     _instance(tmp_path, monkeypatch, SATELLITE)
-    monkeypatch.setattr(su, "check_wave1", _must_not_run("the wave-1 check"))
+    monkeypatch.setattr(su, "check_wave1", _must_not_run("the check of the service user"))
 
     brief = _doctor()
     assert brief.exit_code == 0, brief.output

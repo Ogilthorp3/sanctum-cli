@@ -250,13 +250,9 @@ class ReturnConventionProvider(FakeProvider):
     """A provider that signals a refused write by RETURNING ok=False (no raise).
 
     Mirrors FirewallaProvider.set, which diverges from Sagemcom/Generic (those
-    RAISE DeviceError on failure). guarded_apply trips rollback only when the
-    change RAISES — a plain return is taken as a successful apply. So a caller that
-    drives a return-convention provider MUST convert ok=False into a raise inside
-    the change closure, or a refused write is reported as a green success (Task 6
-    finding 1). This fake makes that contract testable at the rails layer (the
-    durable home for it once a mutating intent is re-wired to a return-convention
-    provider).
+    RAISE DeviceError on failure). guarded_apply inspects what the change returns:
+    an OpResult with ok=False counts as a failed apply, like a raise. A closure that
+    SWALLOWS the OpResult still hides a refused write, so it must raise or return it.
     """
 
     def set(self, path: str, value: str) -> OpResult:
@@ -268,7 +264,7 @@ def test_guarded_apply_rolls_back_when_change_raises_on_returned_not_ok(
 ) -> None:
     """A change closure that raises on a returned ok=False must trip rollback + ok=False.
 
-    The return-convention adapter (CLAUDE.md "Contracts at the Boundary": the
+    The return-convention adapter (test the
     cross-layer contract, not the field). guarded_apply cannot see a discarded
     OpResult — if the closure swallows ok=False and returns normally, the rails
     would verify + commit, falsely reporting a refused mutation as committed.
@@ -300,7 +296,7 @@ def test_guarded_apply_rolls_back_when_change_raises_on_returned_not_ok(
 def test_guarded_apply_change_returns_not_ok_rolls_back(tmp_path: Path) -> None:
     """A change closure that RETURNS an ok=False OpResult must trip rollback + ok=False.
 
-    The hardening for the P2 Yoda low finding: a return-convention provider
+    A return-convention provider
     (FirewallaProvider.set, OrbiProvider.set on an unwritable leaf) signals a
     refused write by RETURNING ok=False, NOT raising. Before this, guarded_apply
     only tripped rollback on a raise, so a closure that returned the OpResult

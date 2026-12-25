@@ -1,4 +1,4 @@
-"""Unit tests for the adopt pipeline (Task 5).
+"""Unit tests for the adopt pipeline.
 
 ``adopt`` runs five ordered gates and short-circuits on the FIRST failure:
 
@@ -216,7 +216,7 @@ def test_adopt_rejects_on_sandbox_probe_failure() -> None:
 
 
 def test_adopt_never_calls_eval_gate_when_sandbox_fails() -> None:
-    """C-02 regression: eval_gate.score must NEVER run before sandbox.probe clears."""
+    """Regression: eval_gate.score must NEVER run before sandbox.probe clears."""
     order: list[str] = []
 
     class OrderSandbox(FakeSandbox):
@@ -369,7 +369,7 @@ def test_adopt_never_promotes_on_any_failure(
     assert promote.calls == []
 
 
-# ─── beats_baseline helper (shared with seed, Task 6) ────────────────────
+# ─── beats_baseline helper (shared with seed) ────────────────────
 
 
 def test_beats_baseline_true_when_strictly_above() -> None:

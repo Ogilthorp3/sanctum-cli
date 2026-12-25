@@ -1114,7 +1114,7 @@ def test_handlers_pulse_and_analytics() -> None:
     assert res_data["memory_tiers_gb"] == {"16GB": 1}
 
 
-# ─── M-CLI-4: authentication, ownership, replay & conflict defenses ─────
+# ─── Authentication, ownership, replay & conflict defenses ─────
 
 
 def test_handler_register_rejects_missing_sig_bad_sig_stale_and_replay() -> None:

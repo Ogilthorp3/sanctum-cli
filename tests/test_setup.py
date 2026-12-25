@@ -576,7 +576,7 @@ def test_family_save_updates_and_preserves_unmodeled_keys(
         "    name: Parent One\n"
         "    role: parent\n"
         "shared_devices:\n"
-        "  - {key: tv, name: Basement TV, hard_curfew: '23:00'}\n",
+        "  - {key: tv, name: Living TV, hard_curfew: '23:00'}\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("SANCTUM_DEVICES_FILE", str(devices))
@@ -867,7 +867,7 @@ def test_page_greets_as_the_wizard() -> None:
     assert "The Wizard will see you now." in PAGE
 
 
-# ── CRIT-01 security hardening + H-CLI-8 peer resolution ───────────────────────
+# ── Security hardening + peer resolution ───────────────────────
 
 
 def _start_setup_server(
@@ -1133,15 +1133,10 @@ def test_firewalla_and_ha_refuse_stored_token_on_changed_origin(
         assert ha_log["checked"] is None
 
 
-def test_setup_resolves_tailnet_peer_dynamically_without_author_host(
+def test_setup_has_no_default_tailnet_peer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from pathlib import Path
-
     from sanctum_cli.commands import tailnet as tn
-
-    src = Path(setup.__file__).read_text(encoding="utf-8")
-    assert "berts-" + "mbp" not in src
 
     monkeypatch.delenv("SANCTUM_TAILNET_PEER", raising=False)
     monkeypatch.setattr(setup.config, "instance_value", lambda key, default=None: default)

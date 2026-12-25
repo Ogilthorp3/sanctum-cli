@@ -95,8 +95,7 @@ def device_keychain_ref(
     :data:`_DEVICE_KEYCHAIN_DEFAULTS`. A ``kind`` with no built-in default and
     nothing configured resolves to ``("", "")`` — NEVER another kind's tuple — so
     a misconfiguration misses loudly (the provider's Keychain read fails) instead
-    of silently addressing the wrong entry. This closes the prior low finding that
-    :func:`_hub_creds` hardcoded the Sagemcom tuple: the tuple now comes from
+    of silently addressing the wrong entry. The tuple comes from
     config-or-default, brand-agnostically, for every kind that uses a Keychain
     password.
 
@@ -119,12 +118,10 @@ def device_creds(kind: str, net: NetContext) -> Creds:
     override → per-kind default). The ``secret`` is left ``None`` on purpose — the
     provider re-reads the password/token from the Keychain at connect time using
     that resolved ``(service, account)`` tuple (credentials never flow through the
-    CLI layer). Threading the resolved *service* through (not just the account)
-    closes the prior low finding completely: a haus whose hub admin entry lives
-    under a non-default service (``devices.hub.keychain.service``) now reads the
-    password from THAT entry, not the brand constant. Generalizes the old per-kind
-    ``_hub_creds`` / ``_orbi_creds`` so the Keychain tuple is no longer hardcoded
-    per brand.
+    CLI layer). The resolved *service* goes through too, not just the account: a
+    haus whose hub admin entry lives under a non-default service
+    (``devices.hub.keychain.service``) reads the password from THAT entry, not the
+    brand constant.
     """
     service, account = device_keychain_ref(kind)
     return Creds(
@@ -1093,8 +1090,8 @@ _HUB_FIRMWARE_PATH = "Device/DeviceInfo/SoftwareVersion"
 def _hub_netcontext() -> NetContext:
     """Build the NetContext the registry fingerprints the hub over.
 
-    Prefer ``devices.hub.host`` from instance.yaml when set (e.g. Bell hub mgmt
-    while the house default gateway is Firewalla). Falls back to the default
+    Prefer ``devices.hub.host`` from instance.yaml when set (for a hub of the
+    provider in front of your own router). Falls back to the default
     gateway from the real ``route`` probe. Monkeypatched in tests so no shell-out
     occurs.
     """
@@ -1108,7 +1105,7 @@ def _hub_creds(net: NetContext) -> Creds:
 
     Delegates to :func:`device_creds` so the hub admin account is read from
     instance.yaml (``devices.hub.keychain.account``) or the per-kind default,
-    NOT a constant pinned to the Sagemcom module (the prior low finding). The
+    NOT a constant pinned to the Sagemcom module. The
     secret stays ``None`` — the provider reads the password from the Keychain at
     connect time (credentials never flow through the CLI layer).
     """
@@ -1247,24 +1244,24 @@ def hub_set(
 # recovery probe says reachable; ``--rollback`` undoes a prior cutover (disable DMZ
 # + re-lease DHCP).
 
-# The armor kit checkout dir is NO LONGER hardcoded here (FIX-d2) — it resolves
+# The armor kit checkout dir is not fixed here: it resolves
 # config-first through the SHARED ``intents._armor_kit_dir`` seam
 # (``paths.armor_kit_dir`` → the shipped default), the SAME resolver
 # ``intents._default_armor_installer`` uses, so the CLI installer and the intents
-# fallback never drift on the checkout path. The box + Mini HOSTS likewise resolve
+# fallback never drift on the checkout path. The hosts likewise resolve
 # config-first through the ``intents._armor_*`` seams (``devices.firewalla.host`` /
 # ``.ssh_user`` / ``devices.mini.host`` → LAN default), so an off-LAN operator's
 # deploy rides the tailnet while the shipped default stays the LAN coordinates.
 
-# The SHIPPED-default out-of-band recovery host the cutover gate probes: the Mini
+# The SHIPPED-default out-of-band recovery host the cutover gate probes: the
 # jump host, which the armor kit reaches on a SEPARATE link from the WAN the flip is
-# changing (the README deploys via the Mini LAN jump host). A reachable Mini means there
-# is a way to recover the hub if the cutover strands it; its absence makes the flip
-# refuse. This is NO LONGER a hardcoded probe target (FIX-b): the gate resolves the
-# Mini config-first through :func:`_out_of_band_host` (``devices.mini.host`` → this
-# LAN default), so an off-LAN operator on the Bell hub Wi-Fi probes the tailnet Mini
-# (which survives the /1 collapse) while the shipped default stays the LAN address.
-_OUT_OF_BAND_HOST = "10.0.0.10"  # ip-allow: shipped LAN default for the OOB recovery Mini jump host; overridden config-first via devices.mini.host
+# changing (the README deploys through this LAN jump host). A reachable jump host means
+# there is a way to recover the hub if the cutover strands it; its absence makes the flip
+# refuse. The probe target is not fixed: the gate resolves it config-first through
+# :func:`_out_of_band_host` (``devices.mini.host`` → this LAN default), so an operator on
+# another network probes it over the tailnet (which survives the /1 collapse) while the
+# shipped default stays the LAN address.
+_OUT_OF_BAND_HOST = "10.0.0.10"  # ip-allow: default address of the jump host; devices.mini.host overrides it
 _OUT_OF_BAND_PORT = 22
 
 # The SSH port the recovery re-lease reaches the Firewalla over (the same port
@@ -1275,7 +1272,7 @@ _FIREWALLA_SSH_PORT = 22
 
 
 def _firewalla_recovery_host() -> str | None:
-    """Resolve the Firewalla the recovery re-lease will SSH to (config-first, FIX-b).
+    """Resolve the Firewalla the recovery re-lease will SSH to (config-first).
 
     The unwind on a failed cutover (and an explicit ``--rollback``) fires the
     ``dhcp_release`` runner tag, which SSHes to the Firewalla — and ``_build_runner``
@@ -1290,20 +1287,18 @@ def _firewalla_recovery_host() -> str | None:
 
 
 def _out_of_band_host() -> str:
-    """Resolve the Mini jump host the OOB recovery gate TCP-probes — config-first (FIX-b).
+    """Resolve the jump host the OOB recovery gate TCP-probes, config-first.
 
-    The recovery-path gate (:func:`_out_of_band_reachable`) checks the Mini is
+    The recovery-path gate (:func:`_out_of_band_reachable`) checks that the jump host is
     reachable before authorizing the cutover. Reads ``devices.mini.host`` from
     instance.yaml at CALL TIME and STRIPS any ``user@`` prefix (the gate does a bare
     TCP connect, not an SSH login — ``user@<tailnet-ip>`` → ``<tailnet-ip>``),
     falling back to the shipped LAN default ``_OUT_OF_BAND_HOST`` so the
     general-purpose tool is unchanged. It shares the SAME ``devices.mini.host`` key
-    the armor Mini deploy uses (:func:`intents._armor_mini_host`), so the gate and the
-    deploy reach the SAME Mini. This closes the keystone asymmetry: before FIX-b the
-    box leg of this gate was config-driven but the Mini leg was LAN-hardcoded, so an
-    off-LAN perch (Bell hub Wi-Fi, ``192.168/16``) could not reach the ``10/8`` LAN Mini behind
-    the Firewalla NAT and the fail-closed gate refused the cutover it was meant to
-    authorize.
+    the armor deploy uses (:func:`intents._armor_mini_host`), so the gate and the
+    deploy reach the SAME machine. With a fixed LAN address, an operator on another
+    network could not reach it behind the Firewalla NAT, and the fail-closed gate
+    would refuse the cutover it is meant to authorize.
     """
     configured = config.instance_value("devices.mini.host", None)
     if configured is None:
@@ -1313,10 +1308,10 @@ def _out_of_band_host() -> str:
 
 
 def _build_armor_installer() -> ArmorInstaller:
-    """Build the real single-NAT armor installer, box + Mini hosts config-first (FIX-b).
+    """Build the real single-NAT armor installer, box + jump host config-first.
 
     The one seam through which the ``net single-nat`` command reaches a concrete
-    armor install (stages ``stage_armor`` + ``apply_armor``). The box + Mini deploy
+    armor install (stages ``stage_armor`` + ``apply_armor``). The box + jump-host deploy
     targets resolve config-first via the shared ``intents._armor_*`` seams
     (``devices.firewalla.host`` / ``devices.firewalla.ssh_user`` / ``devices.mini.host``
     → LAN default) — one source of truth with :func:`intents._default_armor_installer`
@@ -1336,16 +1331,16 @@ def _build_armor_installer() -> ArmorInstaller:
 def _single_nat_live_armed() -> bool:
     """True iff the live single-NAT cutover is explicitly armed in instance.yaml.
 
-    ``net.single_nat_live: true`` is the Phase-2 arming switch (Jedi council 2026-07-18).
-    Default False: the ``--apply`` DMZ engage refuses until an attended dry-run has
-    validated the real hub/box seams. Reads :func:`config.instance_value`; a test
+    ``net.single_nat_live: true`` is the arming switch.
+    Default False: the ``--apply`` DMZ engage refuses until the operator sets it, best
+    after a ``--check`` of the real hub/box. Reads :func:`config.instance_value`; a test
     monkeypatches THIS function so the whole config layer stays untouched.
     """
     return bool(config.instance_value("net.single_nat_live", False))
 
 
 def _single_nat_requires_armor() -> bool:
-    """Does this network's single-NAT playbook need the Bell /32-armor stages? (FIX-e)
+    """Does this network's single-NAT playbook need the Bell /32-armor stages?
 
     ``net single-nat`` is the Bell Advanced-DMZ surface, so it follows the **bell**
     playbook by default — which DOES hand the WAN a ``/1``-poison lease and needs the
@@ -1365,7 +1360,7 @@ def _single_nat_requires_armor() -> bool:
 
 
 def _box_preflight_ready() -> flip.PreflightDecision:
-    """Pre-apply box gate (FIX-f): passwordless sudo + a real ``dhclient`` on the box.
+    """Pre-apply box gate: passwordless sudo + a real ``dhclient`` on the box.
 
     The cutover's box ops (``wan_dhcp`` / ``dhcp_release``) run ``sudo dhclient`` over
     the SAME key-SSH transport the runner uses. If passwordless sudo is not configured
@@ -1405,17 +1400,17 @@ def _out_of_band_reachable() -> bool:
     """Is the cutover's recovery path reachable right now? Fail-closed, Tailscale-first.
 
     The flip's start precondition (:func:`flip.gate_ok`): the cutover briefly drops
-    the WAN, so the recovery path must exist before we touch anything. After 06-26,
+    the WAN, so the recovery path must exist before we touch anything. That is why
     the recovery path is checked in THREE layers, ALL of which must hold:
 
-    * **PRIMARY — the LAN-INDEPENDENT Tailscale-on-box channel** (FIX-3): a real
-      root-SSH round-trip over the tailnet to ``ts-firewalla`` (see
+    * **PRIMARY — the LAN-INDEPENDENT Tailscale-on-box channel**: a real
+      key-SSH round-trip over the tailnet to ``ts-firewalla`` (see
       :func:`sanctum_cli.devices.interlock.tailscale_oob_live`). This is the ONLY
-      channel proven to survive a LAN collapse — on 06-26 the LAN-bound channels
-      below were up at gate-check time and then died WITH the LAN, so a gate that
-      trusted only them green-lit a cutover it could not recover. The tailnet path
+      channel proven to survive a LAN collapse: the channels bound to the LAN
+      below can be up at gate-check time and then die WITH the LAN, so a gate that
+      trusts only them would allow a cutover that it cannot recover. The tailnet path
       is the safety net that makes the cutover survivable, so it is checked FIRST.
-    * the **Mini jump host** (:func:`_out_of_band_host`, config-first from
+    * the **jump host** (:func:`_out_of_band_host`, config-first from
       ``devices.mini.host`` → the ``_OUT_OF_BAND_HOST`` LAN default) — the
       out-of-band link the operator recovers the box over; and
     * the **Firewalla** (:func:`_firewalla_recovery_host`, the default gateway) —
@@ -1430,7 +1425,7 @@ def _out_of_band_reachable() -> bool:
     preflight and engage is caught at the instant it matters.
     """
     # PRIMARY: the LAN-independent Tailscale-on-box channel (the only one that
-    # survives a LAN collapse). Fail-closed if the root-SSH round-trip is not live.
+    # survives a LAN collapse). Fail-closed if the key-SSH round-trip is not live.
     if not interlock.tailscale_oob_live():
         return False
     if not _tcp_reachable(_out_of_band_host(), _OUT_OF_BAND_PORT):
@@ -1518,7 +1513,7 @@ def _dmz_stage_verifiers(runner: Runner) -> dict[str, Callable[[], bool]]:
 
 
 def _net_single_nat_check() -> None:
-    """Phase-2 read-only validation of every live seam — ZERO writes.
+    """Read-only validation of every live seam — ZERO writes.
 
     The ``--apply`` path gates the out-of-band probe, the box preflight, and the WAN
     reads behind ``net.single_nat_live``; ``--check`` runs exactly those probes (plus
@@ -1603,7 +1598,8 @@ def net_single_nat(
         bool,
         typer.Option(
             "--check",
-            help="Read-only Phase-2 validation: probe every live seam (OOB, box preflight, WAN reads, hub+DMZ leaf) with ZERO writes.",
+            help="Read-only check of the recovery path, the Firewalla, the WAN and the hub. "
+            "It changes nothing.",
         ),
     ] = False,
 ) -> None:
@@ -1623,30 +1619,29 @@ def net_single_nat(
         _net_single_nat_rollback(force=force)
         return
 
-    # LIVE-FIRE GATE (Jedi council, 2026-07-18): the --apply DMZ engage is proven only
-    # against fakes (Phase 1) — it has never touched the real Sagemcom hub / Firewalla
-    # box. It stays INERT until an attended Phase-2 dry-run validates the hardware seams
-    # (DMZ leaf value, reboot signal, route/lease parsing). Checked FIRST on --apply, so
-    # a gated-off run makes ZERO probes and ZERO writes.
+    # LIVE GATE: the --apply DMZ engage has not passed a full run on a real hub yet.
+    # It stays off until the settings switch it on; `--check` reads the hardware seams
+    # before (DMZ leaf value, route/lease parsing). Checked FIRST on --apply, so a
+    # gated-off run makes ZERO probes and ZERO writes.
     if apply and not _single_nat_live_armed():
         exc = DeviceError(
-            "live single-NAT cutover is gated OFF (Phase-2 hardware validation pending)",
+            "the live single-NAT cutover is switched off: "
+            "it has not passed a full run on a real hub yet",
             fix=(
-                "the staged cutover passes its full unit suite but has never run against "
-                "the real hub/box. After an attended Phase-2 dry-run validates it live, "
-                "arm it with `net.single_nat_live: true` in ~/.sanctum instance.yaml."
+                "run `sanctum net single-nat --check` first: it changes nothing. To switch the "
+                "cutover on, set `net.single_nat_live: true` in ~/.sanctum/instance.yaml."
             ),
         )
         _report(exc)
         raise typer.Exit(code=int(exc.exit_code))
 
-    # FIX-e: resolve whether THIS network's single-NAT playbook needs the Bell /32
+    # Resolve whether THIS network's single-NAT playbook needs the Bell /32
     # armor (and the /32 poison gate). Bell's Advanced DMZ does; other ISPs' passthrough
     # yields a normal public lease, so the armor stages are skipped and any public
     # prefix is accepted. Default is the bell playbook (safe).
     requires_armor = _single_nat_requires_armor()
 
-    # FIX-f: the pre-apply box precondition — the cutover's box ops run `sudo dhclient`
+    # The pre-apply box precondition — the cutover's box ops run `sudo dhclient`
     # over the existing SSH, so passwordless sudo + a real DHCP client MUST be present
     # before we touch anything. Fail-closed with a clear message; zero writes (the gate
     # runs before the hub is even connected).
@@ -1683,7 +1678,7 @@ def net_single_nat(
                 _build_armor_installer() if (apply and requires_armor) else None,
                 apply=apply,
                 out_of_band_reachable=oob,
-                # FIX-3: the live, moment-of-op recovery re-probe the prevent-interlock
+                # The live, moment-of-op recovery re-probe the prevent-interlock
                 # consults at the DMZ-engage seam — the SAME recovery check (Tailscale
                 # round-trip first), re-sampled at the instant DMZ is engaged so a
                 # channel that died since preflight refuses the engage (zero DMZ writes).
@@ -1699,7 +1694,7 @@ def net_single_nat(
                 # True) and a dead-WAN cutover would COMMIT — fail-to-DARK.
                 stage_verifiers=_dmz_stage_verifiers(runner) if apply else None,
                 force=force,
-                # FIX-e: gate the /32-armor + poison-/32 requirement on the playbook.
+                # Gate the /32-armor + poison-/32 requirement on the playbook.
                 requires_slash32_armor=requires_armor,
                 confirm=lambda plan: typer.confirm(f"{plan}\nAre you at the box (not remote)?"),
             )
@@ -1759,7 +1754,7 @@ def _net_single_nat_rollback(*, force: bool) -> None:
             # Restore the CAPTURED pre-cutover baseline (every single-NAT leaf
             # disengaged), then reboot → re-lease → verify recovery — through the
             # same _DmzRollbackProvider the rails use so the unwind is ONE audited,
-            # reboot-aware, verified path (FIX-5 a/b/c), not a fabricated single-key
+            # reboot-aware, verified path, not a fabricated single-key
             # dict + a blind re-lease that reports green on a still-dark WAN.
             wrapped = intents._DmzRollbackProvider(provider, runner)
             snap = intents.disengaged_baseline_snapshot(provider)
@@ -1941,16 +1936,15 @@ def _fw_pause_path(target: str) -> str:
     ``_fetch_bridge_json`` / ``_post_bridge_json``). Encoding here *as well* would
     double-encode: a literal-``%`` target id would become ``%2525`` at the wire —
     the exact footgun the boundary fix is meant to prevent — because both layers
-    would percent-encode the same bytes (CLAUDE.md "a test cannot catch a bug it
-    shares"). The path shape (``/policies/<id>/pause``) mirrors the provider's
-    existing ``/policies`` vocabulary; the provider seam keeps the ``/`` separators
-    literal and encodes everything else exactly once.
+    would percent-encode the same bytes. The path shape (``/policies/<id>/pause``)
+    mirrors the provider's existing ``/policies`` vocabulary; the provider seam keeps the
+    ``/`` separators literal and encodes everything else exactly once.
     """
     return f"/policies/{target}/pause"
 
 
 # NOTE: the pause-apply verify helper (re-read /policies, confirm the target id is
-# present post-flip) was removed with the pause-apply descope (Task 6 finding 2):
+# present post-flip) was removed with the pause-apply descope:
 # /policies presence cannot detect a refused PAUSE anyway (the id is present
 # whether or not it is paused), and the invented pause/restore routes do not exist
 # in the bridge contract. When pause is re-enabled, the verify must check the
@@ -1992,45 +1986,36 @@ def firewalla_flows() -> None:
     console.print(escape(body if body is not None else "-"))
 
 
-# The mutating pause is DESCOPED until the bridge routes exist (Task 6 finding 2).
+# The mutating pause is DESCOPED until the bridge routes exist.
 #
 # The apply path writes POST /policies/<id>/pause and rolls back via POST
 # /policies/restore. NEITHER endpoint exists in the established Firewalla bridge
 # contract: the shipping screen_time surface only GETs /info, /policies,
 # /host/<mac>, /hosts and references the one documented mutate POST
-# /policies/purge (screen_time.py:330). /policies/<id>/pause and /policies/restore
-# are introduced fresh by this branch and appear NOWHERE in the bridge server
-# (which lives outside this repo and cannot be verified safely here). Against the
-# real box both 404 → the apply set() returns ok=False → (finding 1's fix) the
-# change raises → rails trip rollback → rollback POSTs to the also-nonexistent
-# /policies/restore → ok=False → "ROLLBACK FAILED — device left half-applied".
-# So the mutate path cannot succeed AND emits a scary worst-case message on the
-# happy path (CLAUDE.md "Contracts at the Boundary": a cross-layer mutate contract
-# must be proven against the real consumer; it was only exercised against mocks
-# that accept any path). Per the finding's remedy, pause is descoped to read-only
-# preview until the routes are implemented + an env-gated contract smoke confirms
-# their shapes. The provider's snapshot/rollback machinery stays in place for that
-# future re-enable; only the unverifiable fire is removed.
+# /policies/purge (see commands/screen_time.py). Against the real box both 404 →
+# the apply set() returns ok=False → (by design) the change raises → rails trip
+# rollback → rollback POSTs to the also-nonexistent /policies/restore → ok=False →
+# "ROLLBACK FAILED — device left half-applied". So pause stays a read-only preview
+# until the routes exist and an env-gated contract smoke confirms their shapes.
+# The snapshot/rollback code of the provider stays in place for that day.
 _PAUSE_DESCOPED_FIX = (
-    "the bridge POST /policies/<id>/pause + /policies/restore routes are not yet "
-    "part of the Firewalla bridge contract; this preview describes the intended "
-    "flow without firing it. Re-enable once the routes exist and an env-gated "
-    "read-only contract smoke confirms their shapes."
+    "the Firewalla bridge has no route to pause a rule yet, so this command only shows "
+    "what it would do. Pause the rule in the Firewalla app."
 )
 
 
 @firewalla_app.command(
     "pause",
-    help="Preview a policy pause (read-only). Mutating apply is descoped until the bridge routes exist.",
+    help="Show what a pause of a rule would do. It changes nothing.",
 )
 def firewalla_pause(
     target: Annotated[str, typer.Argument(help="Policy id (or target) to pause.")],
     apply: Annotated[
         bool,
-        typer.Option("--apply", help="DESCOPED: the bridge pause/restore routes do not exist yet."),
+        typer.Option("--apply", help="Does not work yet: the bridge cannot pause a rule."),
     ] = False,
     force: Annotated[  # noqa: ARG001 - retained for CLI stability; apply is descoped
-        bool, typer.Option("--force", help="(no effect — apply is descoped)")
+        bool, typer.Option("--force", help="No effect: --apply does not work yet.")
     ] = False,
 ) -> None:
     pause_path = _fw_pause_path(target)
@@ -2047,9 +2032,9 @@ def firewalla_pause(
         # The mutating fire is descoped: refuse loudly instead of POSTing to a
         # route that does not exist (which would 404 → ok=False → a "ROLLBACK
         # FAILED" message on a route that also does not exist). No provider.set /
-        # guarded_apply is reached — the hard guardrail for the overnight build.
+        # guarded_apply is reached, so `--apply` can never change the box.
         exc = DeviceError(
-            "firewalla pause --apply is descoped (bridge routes not in the contract)",
+            "firewalla pause --apply does not work yet: the bridge has no such route",
             fix=_PAUSE_DESCOPED_FIX,
         )
         _report(exc)
@@ -2065,8 +2050,7 @@ def firewalla_pause(
 # DeviceProvider rails. Reads (status / firmware / channels) are read-only;
 # guest-wifi is MUTATING and defaults to a dry-run that fires ZERO set calls —
 # the apply path routes through guarded_apply via the provider's GUEST_WIFI
-# capability_op (snapshot → confirm → set → verify → rollback). The overnight
-# build never mutates live gear (we have no live Orbi creds yet either).
+# capability_op (snapshot → confirm → set → verify → rollback).
 
 orbi_app = typer.Typer(help="Drive the NETGEAR Orbi mesh router through the device-provider rails.")
 net_app.add_typer(orbi_app, name="orbi")
@@ -2258,7 +2242,7 @@ def orbi_guest_wifi(
                 # raise), and guarded_apply now treats a returned ok=False as a
                 # failed apply (rollback + ok=False). Discarding it here would let a
                 # refused write reach the verify gate and commit if the leaf merely
-                # LOOKS correct on re-read — the P2 silent-discard finding.
+                # LOOKS correct on re-read.
                 return pv.set(op.path, target_value)
 
             def verify_fn() -> bool:

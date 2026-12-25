@@ -48,7 +48,7 @@ _NO_GATEWAY_TAG = "NO_GATEWAY"
 # its 100% loss is what actually drives the RADIO verdict.
 _DEAD_RTT_MS = 9999.0
 
-# ─── thresholds (tunable; chosen from the reference Mini dataset) ────
+# ─── thresholds (tunable; chosen from a measured sample window) ────
 
 # DELIBERATE divergence from a literal "RADIO when loss > 0": sub-1% mean loss is
 # treated as a noise floor (a single stray ICMP drop in a healthy window must not
@@ -380,15 +380,13 @@ def render_plist(*, script: Path | None = None, err_log: Path | None = None) -> 
     )
 
 
-# ─── MAC stability (P2 — Optimize client: audit + enforce a stable MAC) ──
+# ─── MAC stability: audit + enforce a stable MAC ──
 #
-# Real incident: a closet Mac server's Wi-Fi was unstable for weeks because its
-# "Private Wi-Fi Address" was set to Rotating (macOS re-defaulted it on a network
-# re-join after a LAN renumber). A rotating Wi-Fi MAC makes the node periodically
-# re-associate under a NEW MAC → the AP re-auths + re-DHCPs it every rotation →
-# latency jitter + band-flapping. Pinning the node to its stable hardware MAC
-# (Private Address Off) took the link from p50 35 ms / 90 %-degraded to p50 7.8 ms
-# HEALTHY. This module AUDITS that on any node (:func:`analyze_mac`) and renders a
+# macOS can set "Private Wi-Fi Address" back to Rotating when a Mac joins a network
+# again. A rotating Wi-Fi MAC makes the node periodically re-associate under a NEW
+# MAC → the AP re-auths + re-DHCPs it every rotation → latency jitter +
+# band-flapping. Pinning the node to its stable hardware MAC (Private Address Off)
+# cures that. This module AUDITS it on any node (:func:`analyze_mac`) and renders a
 # configuration profile that ENFORCES a stable MAC so it can never silently revert
 # (:func:`render_mac_stability_profile`). The system reads sit behind an injected
 # runner (:func:`probe_wifi`) so the analysis is unit-testable without a radio.
@@ -472,7 +470,7 @@ def parse_identity(line: str) -> dict[str, str] | None:
 
     Returns ``{"cur", "hw", "arp", "drift"}`` (``drift`` is ``"1"`` when the sampler
     stamped the drift marker, else ``"0"``) or ``None`` when the line carries no
-    identity token (a pre-Task-7 sentinel line, or garbage). No I/O.
+    identity token (an older sentinel line, or garbage). No I/O.
     """
     m = _IDENTITY.search(line)
     if m is None:
@@ -530,8 +528,8 @@ def analyze_mac(current_mac: str, hardware_mac: str) -> MacAudit:
     """PURE: is the live Wi-Fi MAC randomized (differs from hardware) or stable?
 
     A randomized/private MAC differs from the burned-in hardware MAC (and carries
-    the locally-administered bit). On a fixed-infra node — a closet server whose
-    only link is Wi-Fi — a rotating MAC triggers periodic AP re-auth/re-DHCP
+    the locally-administered bit). On a server whose only link is Wi-Fi, a
+    rotating MAC triggers periodic AP re-auth/re-DHCP
     (latency jitter + band-flapping), so it must be pinned to the hardware MAC.
     Equality is the definition; case is normalized because the two system reads
     can differ in case.
@@ -860,7 +858,7 @@ def classify_node(signals: NodeSignals) -> NodeClass:
     return NodeClass("UNKNOWN", "insufficient signal — treated as roamer (privacy-first)")
 
 
-# ─── Task 4: optional Firewalla quarantine enrichment ────────────────
+# ─── Optional Firewalla quarantine enrichment ────────────────
 
 QuarantineTransport = Callable[[str], str]
 """mac → raw tags response (e.g. redis ``hget policy:mac:<MAC> tags``); "" when absent."""
@@ -880,8 +878,7 @@ def firewalla_quarantine_check(
 
     Returns None when no Firewalla transport is wired or it does not answer — the
     router-agnostic path never depends on this. When a transport answers with a
-    tags array, a non-empty tag list means quarantined (tag "18" == the DAP
-    Quarantine group observed in the incident).
+    tags array, a non-empty tag list means quarantined.
     """
     if transport is None:
         return None

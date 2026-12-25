@@ -1,4 +1,4 @@
-"""Tests for ``sanctum self-test`` — Phase 2 Task 2.3 of Family Pass v1.0.
+"""Tests for ``sanctum self-test``.
 
 The command runs a fleet of probes. We don't want to depend on a real
 running Sanctum during unit tests, so we patch the probe registry to a
@@ -155,7 +155,7 @@ def test_a_haus_without_its_settings_is_a_fault(runner, monkeypatch) -> None:
 
 def test_haus_only_probe_returns_na_on_cli_only_install(runner, monkeypatch, tmp_path):
     """Verify that the _haus_only wrapper short-circuits to n/a when no
-    haus-tier artifacts exist on disk. Simulates the friend's fresh
+    haus-tier artifacts exist on disk. Simulates a fresh
     Mac that ran `brew install sanctum-cli + sanctum onboard --recipe
     family` without ever deploying cathedrals/proxyd/R2D2."""
 
@@ -200,7 +200,7 @@ def test_probe_that_raises_is_caught_as_fail(runner, monkeypatch):
 
 
 def test_probe_proxy_key_passes_when_provisioned(monkeypatch):
-    """CLI-7: the proxy-key probe passes when a real key resolves."""
+    """The proxy-key probe passes when a real key resolves."""
     from sanctum_cli.commands import council
 
     monkeypatch.setattr(council, "proxy_key_provisioned", lambda: True)
@@ -210,8 +210,8 @@ def test_probe_proxy_key_passes_when_provisioned(monkeypatch):
 
 
 def test_probe_proxy_key_fails_with_fallback_detail_when_unprovisioned(monkeypatch):
-    """CLI-7: when the key is unresolved the probe FAILS with a FALLBACK row —
-    making the silent-auth failure visible before proxyd enforces."""
+    """When the key is unresolved the probe FAILS with a FALLBACK row —
+    making the missing key visible."""
     from sanctum_cli.commands import council
 
     monkeypatch.setattr(council, "proxy_key_provisioned", lambda: False)

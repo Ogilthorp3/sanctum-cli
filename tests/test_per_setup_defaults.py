@@ -2,7 +2,7 @@
 
 Beta portability: a fresh operator's GitHub org, deadman repo, and bridge host
 are their own — these MUST come from the SoT (instance.yaml) or the
-authenticated ``gh`` account. There is no baked-in personal account anymore;
+authenticated ``gh`` account. The program ships no default account;
 when nothing resolves, the CLI raises a clear ``UserError`` rather than
 silently pointing at someone else's infrastructure.
 """
@@ -75,7 +75,7 @@ def test_default_owner_derives_from_gh_login(
 def test_default_owner_raises_when_unresolvable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No config + gh unavailable → clear UserError, no personal fallback."""
+    """No config + gh unavailable → clear UserError."""
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(tmp_path / "absent.yaml"))
     with (
         patch("sanctum_cli.backends.github._gh_login", return_value=None),
@@ -161,7 +161,7 @@ def test_bridge_url_env_overrides_sot(tmp_path: Path, monkeypatch: pytest.Monkey
 def test_bridge_url_raises_when_unconfigured(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No env and no instance.yaml domain → UserError, no personal fallback."""
+    """No env and no instance.yaml domain → UserError."""
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(tmp_path / "absent.yaml"))
     monkeypatch.delenv("SANCTUM_BRIDGE_URL", raising=False)
     with pytest.raises(UserError) as exc:
