@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 _TOKEN = ("SANCTUM_CONTROL_PLANE_IPC_TOKEN", "SANCTUM_CONTROL_PLANE_TOKEN")
@@ -39,3 +40,17 @@ def headers(url: str) -> dict[str, str]:
         return {}
     known = token() if host in _THIS_MAC else None
     return {"Authorization": f"Bearer {known}"} if known else {}
+
+
+def call(url: str, body: bytes | None = None, *, timeout: float) -> bytes:
+    """Ask a local service, and return its answer. ``body`` is JSON for it.
+
+    Never through a proxy of the shell: it does not reach the 127.0.0.1 of this Mac, and it would
+    read the token.
+    """
+    request = urllib.request.Request(url, data=body, headers=headers(url))
+    if body is not None:
+        request.add_header("Content-Type", "application/json")
+    straight = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with straight.open(request, timeout=timeout) as answer:
+        return bytes(answer.read())

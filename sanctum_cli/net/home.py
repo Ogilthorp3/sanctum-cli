@@ -163,6 +163,8 @@ def _mss_row(mss: MssGuard | None) -> Probe:
                 detail + " · tcp_mtu_probing off",
                 action="sanctum net home improve",
             )
+        if mss.probing_ok is None:
+            return Probe("CDN guard", Health.UNKNOWN, detail)
         return Probe("CDN guard", Health.OK, detail)
     if mss.mss_ok is False:
         return Probe(

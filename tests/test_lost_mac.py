@@ -432,6 +432,8 @@ def test_an_error_in_the_settings_does_not_quote_the_password(mac: Mac, line: st
         ("rest:https://me:s3/cr@et@example.com:8000/", SHOWN),  # restic refuses it, and shows it
         ("rest:https://me:s3 cr@ et@example.com:8000/", SHOWN),
         ("rest:https://me:s3#cr@et@example.com:8000/", SHOWN),
+        ("rest:https://me:s3 cr/et@example.com:8000/", SHOWN),
+        ("rest:https://me:s3's cr/et@example.com:8000/", SHOWN),
         ("rclone:nas,pass=s3cret:backups", "rclone:nas,pass=***:backups"),
         (
             'rclone::sftp,host=nas,user=me,pass="s3,c:r""et",port=22:backups',

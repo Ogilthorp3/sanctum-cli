@@ -15,18 +15,19 @@ from pathlib import Path
 from typing import Any
 
 import typer
-import yaml
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from sanctum_cli.commands import screen_time
+from sanctum_cli.errors import LocalError
 from sanctum_cli.haus import haus_required
 
 console = Console()
 
 
 def _load_devices() -> dict[str, Any] | None:
-    """Find devices.yaml in the canonical screen-time module location."""
+    """The devices.yaml of screen-time. None: there is no such file. A file that cannot be read is an error."""
     override = os.environ.get("SANCTUM_DEVICES_FILE")
     candidates = (
         [Path(override).expanduser()]
@@ -38,11 +39,11 @@ def _load_devices() -> dict[str, Any] | None:
     )
     for p in candidates:
         if p.is_file():
-            try:
-                data = yaml.safe_load(p.read_text(encoding="utf-8"))
-            except yaml.YAMLError:
-                return None
-            return data if isinstance(data, dict) else None
+            data = screen_time._load_devices(p)
+            for section in ("family", "shared_devices", "screens"):
+                if not isinstance(data.get(section) or {}, dict):
+                    raise LocalError(f"`{section}` in {p.name} needs a name for each entry")
+            return data
     return None
 
 

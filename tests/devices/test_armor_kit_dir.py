@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 @pytest.mark.parametrize(
     ("written", "read"),
     [
-        ("~/kit", "/Users/neo/kit"),
+        ("~/kit", "/Users/alice/kit"),
         ("/Volumes/Tools/kit", "/Volumes/Tools/kit"),
         ("~nobody-has-this-name/kit", "~nobody-has-this-name/kit"),
     ],
@@ -26,5 +26,5 @@ def test_the_folder_of_the_kit(
     settings = tmp_path / "instance.yaml"
     settings.write_text(f"paths:\n  armor_kit_dir: {written}\n", encoding="utf-8")
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(settings))
-    monkeypatch.setenv("HOME", "/Users/neo")
+    monkeypatch.setenv("HOME", "/Users/alice")
     assert intents._armor_kit_dir() == read

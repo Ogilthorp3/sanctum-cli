@@ -1127,8 +1127,8 @@ class Company:
 
     def _listen_at(self, port: int) -> None:
         url = f"http://127.0.0.1:{port}"
-        self._monkeypatch.setitem(BY_KEY["claude"], "endpoint", url)
-        self._monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", url)
+        for settings in BY_KEY.values():
+            self._monkeypatch.setitem(settings, "endpoint", url)
 
     def says(self, status: int, body: bytes, kind: str = "application/json") -> None:
         self.answer = (status, kind, body)

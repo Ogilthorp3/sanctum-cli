@@ -26,7 +26,7 @@ OTHER = "http://127.0.0.1:9"  # a program of the user
 
 
 def claude(via: str, seconds: int) -> ClaudeProvider:
-    cfg = config.ClaudeProvider(via=via, endpoint=OTHER, timeout_s=seconds, max_retries=0)
+    cfg = config.ClaudeProvider(via=via, endpoint=OTHER, timeout_s=seconds)
     return ClaudeProvider(cfg, KEY)
 
 
@@ -50,6 +50,7 @@ def waits(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, float]]:
 
         return handle_request
 
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)  # between 2 tries of an SDK
     for package in (httpx, httpx2):
         monkeypatch.setattr(package.HTTPTransport, "handle_request", hangs(package))
     return seen
@@ -72,8 +73,8 @@ def test_a_dead_network_is_known_after_seconds_and_not_after_minutes(
     """The model on this Mac waited 300 seconds for a connection that never came."""
     with pytest.raises(Exception, match=r"no answer|timed out|Connection error"):
         list(make(via, seconds).chat(QUESTION, ChatOpts(stream=stream)))
-    assert waits
-    assert {(limit["connect"], limit["read"]) for limit in waits} == {(connect, float(seconds))}
+    tries = 3 if (make, via) == (claude, "direct") else 1  # its SDK tries again by itself
+    assert [(limit["connect"], limit["read"]) for limit in waits] == [(connect, float(seconds))] * tries
 
 
 @pytest.fixture
@@ -129,6 +130,21 @@ def test_the_key_does_not_go_to_an_address_that_can_be_another_program(
     """In settings without ``via``, ``endpoint`` can be the address of a proxy of the user."""
     address, seen = google
     provider = GeminiProvider(config.GeminiProvider(endpoint=address), KEY)
+    with pytest.raises(Exception, match=r"generativelanguage\.googleapis\.com"):
+        list(provider.chat(QUESTION, ChatOpts(stream=False)))
+    assert seen == []
+
+
+@pytest.mark.parametrize("settings", [{}, {"via": "direct"}])
+def test_the_key_does_not_go_to_the_address_of_another_tool(
+    google: tuple[str, list[tuple[str, str | None]]],
+    monkeypatch: pytest.MonkeyPatch,
+    settings: dict[str, Any],
+) -> None:
+    """Without an address from us, Google's SDK takes the one in GOOGLE_GEMINI_BASE_URL."""
+    address, seen = google
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", address)
+    provider = GeminiProvider(config.GeminiProvider(**settings), KEY)
     with pytest.raises(Exception, match=r"generativelanguage\.googleapis\.com"):
         list(provider.chat(QUESTION, ChatOpts(stream=False)))
     assert seen == []

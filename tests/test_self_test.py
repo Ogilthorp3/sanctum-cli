@@ -351,11 +351,11 @@ def test_probe_r2d2_heartbeat_attaches_ipc_bearer_token(monkeypatch, tmp_path):
         def read(self) -> bytes:
             return json.dumps({"actions": [{"attempts": 5, "success_rate": 1.0}]}).encode()
 
-    def _fake_urlopen(req, timeout=2.5):
+    def _fake_open(_opener, req, *_args, **_kwargs):
         seen_auth.append(req.get_header("Authorization"))
         return _FakeResp()
 
-    monkeypatch.setattr(st.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(st.urllib.request.OpenerDirector, "open", _fake_open)
     res = st.probe_r2d2_heartbeat()
     assert res.passed is True
     assert "attempts=5" in res.detail

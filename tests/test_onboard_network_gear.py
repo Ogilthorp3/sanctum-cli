@@ -16,8 +16,10 @@ device is ever touched, and ``--yes`` must never hang on stdin.
 
 from __future__ import annotations
 
+import functools
 import getpass
 import sys
+import threading
 import warnings
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
@@ -630,6 +632,10 @@ def passwords(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
             raise KeychainEntryMissingError(f"no {service} for {account}")
         return kept[service]
 
+    def exists(account: str | None, service: str) -> bool:
+        assert account == "admin"
+        return service in kept
+
     def store(*, service: str, account: str, secret: str) -> None:
         assert account == "admin"
         kept[service] = secret
@@ -639,6 +645,7 @@ def passwords(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         kept.pop(service)
 
     monkeypatch.setattr("sanctum_cli.keychain.read", read)
+    monkeypatch.setattr("sanctum_cli.keychain.exists", exists)
     monkeypatch.setattr(onboard, "store_device_secret", store)
     monkeypatch.setattr(onboard, "_revoke_device_secret", revoke)
     return kept
@@ -755,6 +762,8 @@ def test_the_scan_of_the_setup_page_names_the_routers(
     assert setup.probe("network")["gear"] == [{**found, "stored": False}]
     passwords["orbi-admin"] = "good"
     assert setup.probe("network")["gear"] == [{**found, "stored": True}]
+    monkeypatch.setattr("sanctum_cli.keychain.read", lambda **_k: pytest.fail("macOS can open a window"))
+    assert setup.probe("network")["gear"] == [{**found, "stored": True}]
     monkeypatch.setattr(onboard, "detect_network_gear", lambda _net: 1 / 0)
     assert setup.probe("network")["gear"] == []
 
@@ -803,6 +812,30 @@ def test_the_setup_page_needs_a_router_that_answers(passwords: dict[str, str], k
     said = setup.do_action("network", "pair", {"kind": kind, "password": "good"})
     assert said == {"ok": False, "detail": "It does not answer now. Scan your network again."}
     assert passwords == {}
+
+
+def test_a_slow_typo_does_not_delete_the_password_that_came_after_it(
+    orbi: _Router, monkeypatch: pytest.MonkeyPatch, passwords: dict[str, str]
+) -> None:
+    """The router is slow. The user loads the page again, and types the right password."""
+    begun, second = threading.Event(), threading.Event()
+
+    def connect(creds: Creds) -> None:
+        tried = passwords.get(creds.keychain_service or "")
+        if tried != "good":
+            begun.set()
+            second.wait(1.0)
+            raise DeviceError("no session")
+
+    monkeypatch.setattr(orbi, "connect", connect)
+    pair = functools.partial(setup.do_action, "network", "pair")
+    slow = threading.Thread(target=pair, args=({"kind": "orbi", "password": "a typo"},))
+    slow.start()
+    assert begun.wait(5.0)
+    assert pair({"kind": "orbi", "password": "good"})["ok"] is True
+    second.set()
+    slow.join(5.0)
+    assert passwords == {"orbi-admin": "good"}
 
 
 @pytest.mark.usefixtures("orbi")

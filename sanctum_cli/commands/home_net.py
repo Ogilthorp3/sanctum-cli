@@ -191,9 +191,7 @@ def probe_mss() -> MssGuard | None:
         "test -x /home/pi/.firewalla/config/sanctum-mss-fastly-fix.sh && echo SCRIPT=yes || echo SCRIPT=no",
         timeout=12,
     )
-    if code != 0 and "no firewalla" in out:
-        return None
-    if code == 124:
+    if code != 0:  # no key, no answer, or the box refused the key
         return None
     mss_ok = "set-mss 1400" in out or "--set-mss 1400" in out
     probing_ok = None

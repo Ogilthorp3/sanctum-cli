@@ -1859,7 +1859,7 @@ def post_r2d2_heartbeat(
     """Post a clean supervisor cycle heartbeat to chitti (:2188) with control-plane IPC token."""
     url = f"http://127.0.0.1:{port}/action"
     try:
-        with httpx.Client(timeout=2.0, transport=transport) as client:
+        with httpx.Client(timeout=2.0, transport=transport, trust_env=False) as client:
             r = client.post(
                 url,
                 headers=control_plane.headers(url),

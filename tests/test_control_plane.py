@@ -8,13 +8,14 @@ from __future__ import annotations
 import http.server
 import json
 import threading
+import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
 from sanctum_cli import control_plane
-from sanctum_cli.commands import self_test
+from sanctum_cli.commands import haus_cmd, self_test
 from sanctum_cli.endocrine import bloodstream, gland_daemon
 from sanctum_cli.endocrine.gland import Panel
 
@@ -98,6 +99,23 @@ def test_chitti_takes_the_panel(home: Path, chitti: list[dict[str, object]]) -> 
     assert [record["pattern"] for record in chitti] == ["hormone-panel"]
 
 
+def test_no_proxy_of_the_shell_gets_the_token(
+    home: Path, chitti: list[dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A proxy does not reach the 127.0.0.1 of this Mac. It only reads the call, with the token in it."""
+    write_token(home)
+    monkeypatch.setattr(urllib.request, "_opener", None)  # `urlopen` keeps the proxies of its first call
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    port = int(bloodstream.chitti_base().rsplit(":", 1)[1])
+    assert gland_daemon.read_memory_headroom_mb(timeout=5.0) == 7680
+    assert bloodstream.broadcast_to_chitti(Panel.neutral(), timeout=5.0) is True
+    assert haus_cmd.post_r2d2_heartbeat(port=port) is True
+    assert [record["pattern"] for record in chitti] == ["hormone-panel", "cycle"]
+
+
 def test_without_a_token_nothing_is_invented(chitti: list[dict[str, object]]) -> None:
     assert gland_daemon.read_memory_headroom_mb(timeout=5.0) is None
     assert bloodstream.broadcast_to_chitti(Panel.neutral(), timeout=5.0) is False
@@ -155,10 +173,10 @@ def test_the_self_test_reads_the_same_token(home: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(self_test, "_rests", lambda *labels: None)
     seen: list[str | None] = []
 
-    def urlopen(request: object, timeout: float = 0) -> object:
-        seen.append(request.get_header("Authorization"))  # type: ignore[attr-defined]
+    def answer(_opener: object, request: urllib.request.Request, *_a: object, **_k: object) -> None:
+        seen.append(request.get_header("Authorization"))
         raise OSError("enough")
 
-    monkeypatch.setattr(self_test.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", answer)
     self_test.probe_r2d2_heartbeat()
     assert seen == ["Bearer from-the-file"]

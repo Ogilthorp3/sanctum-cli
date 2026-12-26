@@ -68,6 +68,9 @@ _TCC_REQUIRED = 13
 
 _APP_PATH = Path.home() / "Applications" / "Sanctum Setup.app"
 
+# The page can send 2 passwords. The end of a slow try must not undo what the other one stored.
+_ONE_ROUTER_TRY = threading.Lock()
+
 # The one shape a device identifier may take in devices.yaml (screen-time matches on it).
 _MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
 
@@ -565,7 +568,7 @@ def _routers() -> list[dict[str, Any]]:
                 "label": labels[kind],
                 "host": net.gateway_ip,
                 "user": user,
-                "stored": bool(onboard.password_on_this_mac(service=service, account=user)),
+                "stored": keychain.exists(user, service),
             }
         )
     return found
@@ -1019,6 +1022,11 @@ def _act_firewalla(payload: dict[str, Any]) -> dict[str, Any]:
 def _act_router(kind: str, typed: str) -> dict[str, Any]:
     """Keep the admin password of a hub or an Orbi, only when it takes it. As the setup in the
     terminal does, and nothing changes on the device."""
+    with _ONE_ROUTER_TRY:
+        return _try_router(kind, typed)
+
+
+def _try_router(kind: str, typed: str) -> dict[str, Any]:
     from sanctum_cli.commands import net as net_cmd
     from sanctum_cli.commands import onboard
 

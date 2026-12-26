@@ -81,7 +81,7 @@ class GeminiProvider(Provider):
             self._client: Any = genai.Client(
                 api_key=api_key,
                 http_options=genai_types.HttpOptions(
-                    base_url=self._own_address(cfg),
+                    base_url=self._address(cfg),
                     timeout=int(cfg.timeout_s * 1000),
                     client_args={"event_hooks": {"request": [self._connect_soon]}},
                 ),
@@ -101,11 +101,11 @@ class GeminiProvider(Provider):
         request.extensions["timeout"]["connect"] = connect_timeout(self._cfg.timeout_s)
 
     @staticmethod
-    def _own_address(cfg: GeminiProviderConfig) -> str | None:
+    def _address(cfg: GeminiProviderConfig) -> str:
         """The key goes to another address only when the settings say ``via: direct`` themselves.
-        In older ones, ``endpoint`` can be the address of a program of the user."""
-        said = "via" in cfg.model_fields_set and cfg.endpoint != DEFAULT_DIRECT_ENDPOINT
-        return cfg.endpoint if said else None
+        In older ones, ``endpoint`` can be the address of a program of the user. The SDK always gets
+        an address from us: without one, it takes the one in GOOGLE_GEMINI_BASE_URL."""
+        return cfg.endpoint if "via" in cfg.model_fields_set else DEFAULT_DIRECT_ENDPOINT
 
     @staticmethod
     def _resolve_proxy_url(cfg: GeminiProviderConfig) -> str:

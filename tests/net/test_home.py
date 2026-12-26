@@ -71,6 +71,13 @@ def test_a_check_that_did_not_run_is_named() -> None:
     assert r.headline.endswith("Not measured: CDN guard, Armor.")
 
 
+def test_half_a_measurement_is_no_all_clear() -> None:
+    r = build_home_report(**_ok_inputs(mss=MssGuard(True, None, "MSS1400=yes · mtu_probing=?")))
+    assert r.overall is Overall.UNKNOWN
+    assert r.headline.endswith("Not measured: CDN guard.")
+    assert r.improve_safe is False
+
+
 def test_what_is_broken_comes_before_what_is_unknown() -> None:
     r = build_home_report(**_ok_inputs(mss=MssGuard(False, None, "no clamp"), armor=None))
     assert r.overall is Overall.DEGRADED

@@ -56,11 +56,8 @@ def read_memory_headroom_mb(*, timeout: float = 2.5) -> int | None:
     and converts to MB. A None return is HONEST BLINDNESS: the gland
     holds cortisol toward setpoint rather than fabricating "all calm" (the
     no-fabrication doctrine — a blind read is not a healthy read)."""
-    url = f"{bloodstream.chitti_base()}/fluid"
     try:
-        req = urllib.request.Request(url, headers=control_plane.headers(url))
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            doc = json.loads(r.read())
+        doc = json.loads(control_plane.call(f"{bloodstream.chitti_base()}/fluid", timeout=timeout))
     except Exception:
         return None
     try:

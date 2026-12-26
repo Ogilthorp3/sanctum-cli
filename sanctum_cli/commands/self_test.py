@@ -482,9 +482,7 @@ def probe_r2d2_heartbeat() -> ProbeResult:
         return rest
     try:
         url = "http://127.0.0.1:2188/samskara?service=r2d2&pattern=cycle&limit=1"
-        req = urllib.request.Request(url, headers=control_plane.headers(url))
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
-            data = json.loads(resp.read())
+        data = json.loads(control_plane.call(url, timeout=2.5))
         actions = data.get("actions", [])
         if not actions:
             return ProbeResult(False, f"no chitti heartbeat for r2d2{_start_it()}")

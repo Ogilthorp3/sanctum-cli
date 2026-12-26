@@ -1415,6 +1415,8 @@ def _settings_for_a_key(kind: str) -> dict[str, Any]:
     not_ours = {name: value for name, value in chosen.items() if name != "keychain"}
     if not_ours.get("model") == _OUR_OLD_MODEL:
         del not_ours["model"]
+    if "via" not in chosen:  # their address did nothing until now: it must not get a new key
+        not_ours.pop("endpoint", None)
     return CLOUDS[kind].settings | not_ours
 
 

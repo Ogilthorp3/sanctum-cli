@@ -70,6 +70,11 @@ def test_2_providers_reach_a_script_too(validate) -> None:
     assert status["notes"] == [said]
 
 
+def test_status_gives_a_script_the_same_notes(validate) -> None:
+    said, _plain = validate("{ui: {color: never}, modules: {backup: {enabled: false}}}")
+    assert json.loads(runner.invoke(app, ["status", "--json"]).stdout)["notes"] == said == [UI, MODULES]
+
+
 def test_status_without_a_note(validate) -> None:
     validate("{}")
     assert json.loads(runner.invoke(app, ["status", "--json"]).stdout)["notes"] == []

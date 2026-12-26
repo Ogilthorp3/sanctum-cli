@@ -1081,6 +1081,23 @@ def test_old_settings_without_a_word_about_the_way_mean_the_proxy(companies: Com
     assert onboard._settings_for_a_key("claude") == CLAUDE
 
 
+@pytest.mark.parametrize("via", [None, "direct"])
+def test_a_new_google_key_goes_to_an_own_address_only_when_the_settings_say_so(
+    companies: Companies, via: str | None
+) -> None:
+    """Without `via`, the address in the settings did nothing. The key must not go there now."""
+    own = {"endpoint": "http://127.0.0.1:7777", "model": "gemini-3.8-pro"}
+    if via:
+        own["via"] = via
+    settings = {"instance": {"name": "X", "slug": "x"}, "cli": {"providers": {"gemini": own}}}
+    companies.settings.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    assert "gemini" in _in_the_browser("", "AIza-good").lower()
+    google = config.GeminiProvider().endpoint
+    assert companies.tried[-1].gemini.endpoint == (own["endpoint"] if via else google)
+    kept = companies.cli()["providers"]["gemini"]
+    assert kept == (own if via else {"via": "direct", "model": "gemini-3.8-pro"})
+
+
 def test_the_setup_says_what_google_does_with_the_words_of_a_free_key(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

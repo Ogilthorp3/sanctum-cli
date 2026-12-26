@@ -81,13 +81,14 @@ def test_net_optimize_not_applicable_no_firewalla_exits_clean() -> None:
     assert "nothing to optimize" in result.stdout.lower()
 
 
-def _optimize_plan_for_a_lan_of(ip: str) -> str:
+def _optimize_plan_for_a_lan_of(ip: str, gateway: str) -> str:
     posture = heal.NetPosture(
         iface="en0", config_method="DHCP", ip=ip, subnet="255.255.255.0", gateway="",
         gateway_reachable=True, associated=True, on_tailnet=False, tb5_up=False,
     )
+    home = {**fx.DOUBLE_NAT, ("route",): f"       gateway: {gateway}\n"}
     with (
-        patch("sanctum_cli.commands.net._build_runner", return_value=fx.FakeRunner(fx.DOUBLE_NAT)),
+        patch("sanctum_cli.commands.net._build_runner", return_value=fx.FakeRunner(home)),
         patch("sanctum_cli.commands.net._build_http", return_value=fx.fake_http(200, "Bell")),
         patch("sanctum_cli.commands.net._firewalla_present", return_value=True),
         patch("sanctum_cli.commands.net.heal.probe_posture", return_value=posture),
@@ -98,13 +99,15 @@ def _optimize_plan_for_a_lan_of(ip: str) -> str:
 
 
 def test_net_optimize_double_nat_prints_plan() -> None:
-    plan = _optimize_plan_for_a_lan_of("192.168.50.20")
+    plan = _optimize_plan_for_a_lan_of("192.168.50.20", "192.168.50.1")
     assert "02:00:00:00:00:03" in plan
     assert "Go to Advanced → DMZ." in plan
 
 
-def test_net_optimize_never_sends_a_10_network_to_the_advanced_dmz() -> None:
-    plan = _optimize_plan_for_a_lan_of("10.0.0.20")
+@pytest.mark.parametrize("wifi", ["10.0.0.20", ""])
+def test_net_optimize_never_sends_a_10_network_to_the_advanced_dmz(wifi: str) -> None:
+    """A Mac on a cable with its Wi-Fi off has no Wi-Fi address, but it has a gateway."""
+    plan = _optimize_plan_for_a_lan_of(wifi, "10.0.0.1")
     assert "set the WAN connection type to PPPoE" in plan
     assert "Go to Advanced → DMZ." not in plan
 

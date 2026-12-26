@@ -171,7 +171,7 @@ class Telemetry(StrictModel):
 # The address of a store can have a password in it: rest:https://me:password@example.com/. It ends
 # at the last @ before the path. restic takes none with a / or a space in it, but its error shows it.
 _PASSWORD_IN_ADDRESS = re.compile(
-    r"(://[^/\s:\[]*):(?:[^/\s]*|(?!\d+/)\S*|(?!\s|\d+[:\s])[^/\"'\n]*)@"
+    r"(://[^/\s:\[]*):(?:[^/\s]*|(?!\d+/)\S*|(?!\s|\d+[:\s/])[^\"\n]*)@"
 )
 # rclone takes settings in an address too: rclone:nas,pass=password:folder. Its errors show them.
 _SECRET_IN_RCLONE = re.compile(
