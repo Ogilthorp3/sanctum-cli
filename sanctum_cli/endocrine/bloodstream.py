@@ -38,6 +38,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from sanctum_cli import control_plane
+
 from .gland import Panel, samskara_record
 
 # ── endpoints (env > default; the daemon copy reads instance.yaml ports) ──
@@ -147,10 +149,11 @@ def broadcast_to_chitti(panel: Panel, *, timeout: float = 3.0) -> bool:
     """
     rec = samskara_record(panel)
     body = json.dumps(rec).encode()
+    url = f"{chitti_base()}/action"
     req = urllib.request.Request(
-        f"{chitti_base()}/action",
+        url,
         data=body,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **control_plane.headers(url)},
         method="POST",
     )
     try:

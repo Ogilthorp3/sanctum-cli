@@ -430,6 +430,22 @@ def test_an_error_in_the_settings_does_not_quote_the_password(mac: Mac, line: st
         ("rest:http://me:p@ss:w@host/", "rest:http://me:***@host/"),
         ("rest:http://:token@host/", "rest:http://:***@host/"),
         ("rest:https://me:s3/cr@et@example.com:8000/", SHOWN),  # restic refuses it, and shows it
+        ("rest:https://me:s3 cr@ et@example.com:8000/", SHOWN),
+        ("rest:https://me:s3#cr@et@example.com:8000/", SHOWN),
+        ("rclone:nas,pass=s3cret:backups", "rclone:nas,pass=***:backups"),
+        (
+            'rclone::sftp,host=nas,user=me,pass="s3,c:r""et",port=22:backups',
+            "rclone::sftp,host=nas,user=me,pass=***,port=22:backups",
+        ),
+        (
+            "rclone::s3,access_key_id=AK,secret_access_key='s3:cr et':bucket/a",
+            "rclone::s3,access_key_id=***,secret_access_key=***:bucket/a",
+        ),
+        (
+            'CRITICAL: Failed to create file system for "nas,pass=s3 cret:backups": no',
+            'CRITICAL: Failed to create file system for "nas,pass=***:backups": no',
+        ),
+        ('rclone:nas,pass="s3cret:backups', "rclone:nas,pass=***:backups"),  # a quote is missing
         *[
             (plain, plain)
             for plain in (
@@ -442,6 +458,10 @@ def test_an_error_in_the_settings_does_not_quote_the_password(mac: Mac, line: st
                 "rest:http://[::1]:8000/me@home/",
                 "rest:http://me@[::1]:8000/ and me@example.com",
                 "rclone:gdrive-sanctum:sanctum-restic",
+                "rclone:nas,host=nas.local,user=me:backups",
+                "see https://example.com: ask me@example.com",
+                "https://example.com:443: ask me@example.com",
+                "rest:https://example.com:8000 and me@example.com",
                 "",
             )
         ],
@@ -746,7 +766,12 @@ def test_without_a_new_key_the_setup_goes_on(
     said = after_uninstall.mac.sanctum("onboard", "--no-open", *options, answers="\n" * 60)
     assert GONE in said
     assert "Your Data no backup yet" in said
-    assert "Bring them back with `sanctum keys restore FILE`, or run `sanctum onboard` again." in said
+    # The key of the store itself is still here, and nobody needs the file for a new token.
+    what = {"r2": "R2 token", "b2": "B2 key"}[after_uninstall.backend]
+    assert (
+        f"No backup yet, because the {what} of your backup store is not on this Mac. Run `sanctum "
+        "onboard` again: it takes a new one. Or bring the old one back with `sanctum keys restore FILE`."
+    ) in said
 
 
 @pytest.mark.parametrize("start", ["s3:https://", "s3:", "s3://"])
@@ -1330,6 +1355,18 @@ def test_without_restic_the_last_screen_names_it(mac: Mac, monkeypatch: pytest.M
     said = mac.sanctum("onboard", "--no-open", answers="\n" * 60)
     assert "Your Data no backup yet" in said
     assert "No backup yet. Run `brew install restic`, then `sanctum onboard` again." in said
+
+
+def test_restic_comes_before_the_key_of_the_store(
+    lost: Cloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last screen named only the key, and the next run stopped at restic again."""
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, **kw: name != "restic" and which(name, **kw))
+    said = lost.mac.sanctum("onboard", "--no-open", answers="\n" * 60)
+    assert "Your Data no backup yet" in said
+    assert "No backup yet. Run `brew install restic`, then `sanctum onboard` again." in said
+    assert "sanctum keys restore FILE" not in said
 
 
 def test_a_store_that_restic_cannot_make_is_no_missing_restic(cloud: Cloud) -> None:

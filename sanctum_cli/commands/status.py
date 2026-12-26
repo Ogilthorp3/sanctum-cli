@@ -394,6 +394,7 @@ def render_json(snap: dict[str, Any]) -> str:
         "backups": [_dataclass_dict(b) for b in snap["backups"]],
         "daily_backup": snap["daily_backup"],
         "telemetry": _dataclass_dict(snap["telemetry"]),
+        "notes": [snap["two_providers"]] if snap["two_providers"] else [],
     }
     return json.dumps(out, indent=2)
 

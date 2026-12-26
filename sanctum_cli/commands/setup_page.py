@@ -156,6 +156,13 @@ async function run(btn, fn){ const t=btn.innerHTML; btn.disabled=true; btn.inner
   try{ return await fn(); } finally { btn.disabled=false; btn.innerHTML=t; } }
 // Enter works in a form. No field has a name, so a key can never get into an address.
 function onSubmit(form, fn){ form.onsubmit=(e)=>{ e.preventDefault(); run($('.btn',form), fn); }; }
+// Outside a form, Enter in a field presses the main button of its card, or the first one of the page.
+$('#pane').addEventListener('keydown', (e)=>{
+  if(e.key!=='Enter' || e.isComposing || e.target.tagName!=='INPUT' || e.target.form) return;
+  const main='.btn:not(.sec):not(.ghost)', card=e.target.closest('.card');
+  const button=(card && $(main,card)) || $(main,$('#pane'));
+  if(button) button.click();  // a button that works already is disabled, and does nothing
+});
 function showResult(el, ok, text){ el.className='result show '+(ok?'good':'bad'); el.textContent=text; }
 
 function buildPanes(){
@@ -443,6 +450,7 @@ const HTML = {
        double-NAT, and if this Mac is on your private Tailscale network.</p>
     <div class="row"><button class="btn" id="netscan">Scan my network</button></div>
     <div id="netrows" style="margin-top:14px"></div>
+    <div id="routers"></div>
     <div class="card"><h3>Want to improve it?</h3>
       <p class="sub">These run in Terminal, explain every change first, and are reversible:</p>
       ${cmd('sanctum net check')}${cmd('sanctum net optimize')}</div>`,
@@ -634,6 +642,21 @@ const WIRE = {
         row('Tailscale', tn.on?('on the tailnet'+(tn.suffix?(' · '+tn.suffix):'')):'not joined',
             tn.on?'ok':'warn')+
         (r.reason?`<p class="muted" style="margin-top:10px">${esc(r.reason)}</p>`:'');
+      const routers=r.gear||[];
+      $('#routers').innerHTML = routers.map(g=>`<div class="card"><h3>Connect your ${esc(g.label)}</h3>
+        <p class="sub">It answers at ${esc(g.host)}. Sanctum signs in to test the password, and changes nothing on it.</p>
+        <form><label for="pw-${esc(g.kind)}">Password of its user “${esc(g.user)}” ${g.stored?'<span class="pill">stored — leave blank to reuse</span>':''}</label>
+          <input type="password" id="pw-${esc(g.kind)}" autocomplete="off" aria-describedby="res-${esc(g.kind)}" />
+          <div class="row" style="margin-top:14px"><button class="btn">Connect</button></div></form>
+        <div class="result" id="res-${esc(g.kind)}" role="status"></div></div>`).join('');
+      routers.forEach(({kind})=>{
+        const field=$('#pw-'+kind);
+        onSubmit(field.form, async ()=>{
+          const r=await act('network','pair',{kind, password:field.value});
+          showResult($('#res-'+kind), r.ok, (r.ok?'✓ ':'✗ ')+(r.detail||''));
+          if(r.ok) field.value='';
+        });
+      });
     });
   },
   firewalla: ()=>{

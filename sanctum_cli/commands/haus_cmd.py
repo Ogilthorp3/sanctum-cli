@@ -52,6 +52,7 @@ from rich.table import Table
 from sanctum_cli import (
     brain,
     config,
+    control_plane,
     hive_pulse,
     keychain,
     model_pins,
@@ -1856,17 +1857,12 @@ def post_r2d2_heartbeat(
     transport: httpx.BaseTransport | None = None,
 ) -> bool:
     """Post a clean supervisor cycle heartbeat to chitti (:2188) with control-plane IPC token."""
-    tok_path = sanctum_root() / "secrets" / "control-plane-ipc.token"
-    headers: dict[str, str] = {}
-    if tok_path.is_file():
-        tok = tok_path.read_text(encoding="utf-8").strip()
-        if tok:
-            headers["Authorization"] = f"Bearer {tok}"
+    url = f"http://127.0.0.1:{port}/action"
     try:
         with httpx.Client(timeout=2.0, transport=transport) as client:
             r = client.post(
-                f"http://127.0.0.1:{port}/action",
-                headers=headers,
+                url,
+                headers=control_plane.headers(url),
                 json={
                     "service": "r2d2",
                     "pattern": "cycle",

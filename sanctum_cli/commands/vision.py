@@ -1,8 +1,7 @@
 """``sanctum vision FILE "..."`` — multimodal Gemini routing.
 
 Reads the file, auto-detects mime type, attaches it to the user message,
-forces Gemini, and streams the response. Capability-gated: refuses to
-dispatch to a provider without ``Capability.VISION``.
+forces Gemini, and streams the response.
 """
 
 from __future__ import annotations
@@ -15,10 +14,8 @@ import typer
 
 from sanctum_cli import brain, config, telemetry
 from sanctum_cli.commands.chat import open_provider, say
-from sanctum_cli.errors import UserError
 from sanctum_cli.providers import (
     Attachment,
-    Capability,
     ChatOpts,
     Message,
 )
@@ -65,10 +62,6 @@ def vision_command(
 
     cfg = config.load()
     p = open_provider("gemini", cfg.cli)
-    if Capability.VISION not in p.capabilities:
-        msg = "selected provider lacks VISION capability"
-        raise UserError(msg, fix="ensure cli.routing.fallback or -p targets a vision-capable provider")
-
     opts = ChatOpts(stream=not no_stream, max_tokens=max_tokens, temperature=temperature)
     messages = [Message(role="user", content=text, attachments=(attachment,))]
 

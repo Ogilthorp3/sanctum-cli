@@ -1,6 +1,6 @@
 """Sanctum Home Network: the health of the home network in one view.
 
-Apple-style surface: one glance (GREEN / ATTENTION / DEGRADED) and one safe
+Apple-style surface: one glance (GREEN / ATTENTION / DEGRADED / UNKNOWN) and one safe
 action path (``improve``). Pure assembly lives here; impure probes live in the
 CLI handler so unit tests never need a live Firewalla.
 
@@ -8,7 +8,8 @@ Doctrine:
 * Never strand the haus — improve only applies reversible, fail-safe fixes
   (MSS clamp, mtu probing, armor assert). ADMZ cutover is *preflight only*
   unless explicitly armed elsewhere.
-* UNKNOWN probes fail-open for overall (cannot false-alarm DEGRADED).
+* UNKNOWN is no alarm and no all-clear: a check that did not run is named, and
+  GREEN needs every check except the optional hub.
 * DOWN = continuous protection or internet path broken *now*.
 * ATTENTION = works now, better path available (e.g. ADMZ ready, speed class).
 """
@@ -30,6 +31,7 @@ class Overall(Enum):
     GREEN = "GREEN"
     ATTENTION = "ATTENTION"
     DEGRADED = "DEGRADED"
+    UNKNOWN = "UNKNOWN"
 
 
 @dataclass(frozen=True)
@@ -227,9 +229,13 @@ def build_home_report(
         _hub_row(hub),
     )
     statuses = {r.health for r in rows}
+    not_measured = [r.label for r in rows[:-1] if r.health is Health.UNKNOWN]
     if Health.DOWN in statuses:
         overall = Overall.DEGRADED
         headline = "Home network needs attention — something is broken right now."
+    elif not_measured:
+        overall = Overall.UNKNOWN
+        headline = f"Nothing is known to be broken. Not measured: {', '.join(not_measured)}."
     elif Health.ATTENTION in statuses:
         overall = Overall.ATTENTION
         headline = "Home network is working — optional improvements available."

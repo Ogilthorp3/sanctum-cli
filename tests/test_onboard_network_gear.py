@@ -20,7 +20,7 @@ import getpass
 import sys
 import warnings
 from typing import TYPE_CHECKING, Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 import yaml
@@ -28,7 +28,7 @@ from typer.testing import CliRunner
 
 from sanctum_cli import recipes
 from sanctum_cli.cli import app
-from sanctum_cli.commands import onboard
+from sanctum_cli.commands import onboard, setup
 from sanctum_cli.devices.base import Creds, DeviceError, NetContext
 from sanctum_cli.gear.types import DiscoveredDevice, HausInventory
 from sanctum_cli.keychain import KeychainEntryMissingError
@@ -725,6 +725,95 @@ def test_control_c_in_the_try_changes_nothing(
     with pytest.raises(KeyboardInterrupt):
         _pair_1_router(monkeypatch, router, typed="a typo", by_scan=False)
     assert passwords.get("orbi-admin") == before
+
+
+# ── The same in the browser ──────────────────────────────────────────
+
+
+@pytest.fixture
+def orbi(
+    full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch, passwords: dict[str, str]
+) -> _Router:
+    """A home with an Orbi, and the setup page."""
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
+    router = _Router(passwords, is_on=True)
+    monkeypatch.setattr(onboard, "_detect_kind", lambda kind, _net: router if kind == "orbi" else None)
+    monkeypatch.setattr(
+        onboard, "_net_context", lambda: NetContext(gateway_ip="192.168.1.1", runner=None)
+    )
+    return router
+
+
+@pytest.mark.usefixtures("orbi")
+def test_the_scan_of_the_setup_page_names_the_routers(
+    monkeypatch: pytest.MonkeyPatch, passwords: dict[str, str]
+) -> None:
+    """No page took the password of a hub or an Orbi."""
+    monkeypatch.setattr("sanctum_cli.net.detect.detect", lambda **_k: MagicMock())
+    monkeypatch.setattr("sanctum_cli.commands.tailnet._safe_probe", lambda _probe: None)
+    found = {"kind": "orbi", "label": "mesh wifi (Orbi)", "host": "192.168.1.1", "user": "admin"}
+    assert setup.probe("network")["gear"] == [{**found, "stored": False}]
+    passwords["orbi-admin"] = "good"
+    assert setup.probe("network")["gear"] == [{**found, "stored": True}]
+    monkeypatch.setattr(onboard, "detect_network_gear", lambda _net: 1 / 0)
+    assert setup.probe("network")["gear"] == []
+
+
+@pytest.mark.usefixtures("orbi")
+@pytest.mark.parametrize(
+    ("before", "typed", "after", "says"),
+    [
+        (None, " good ", "good", "connected"),
+        (None, "a typo", None, "Nothing was stored"),
+        (None, "", None, "type the password"),
+        ("good", "", "good", "connected"),
+        ("good", "a typo", "good", "The password on this Mac stays as it is"),
+        ("too old", "good", "good", "connected"),
+    ],
+)
+def test_the_setup_page_takes_the_password_of_a_router(
+    full_instance_yaml: Path,
+    passwords: dict[str, str],
+    before: str | None,
+    typed: str,
+    after: str | None,
+    says: str,
+) -> None:
+    if before:
+        passwords["orbi-admin"] = before
+    said = setup.do_action("network", "pair", {"kind": "orbi", "password": typed})
+    assert says in said["detail"]
+    assert said["ok"] is (says == "connected")
+    assert passwords.get("orbi-admin") == after
+    devices = yaml.safe_load(full_instance_yaml.read_text(encoding="utf-8")).get("devices") or {}
+    assert devices.get("orbi") == (
+        {
+            "brand": "orbi",
+            "host": "192.168.1.1",
+            "keychain": {"service": "orbi-admin", "account": "admin"},
+        }
+        if said["ok"]
+        else None
+    )
+
+
+@pytest.mark.usefixtures("orbi")
+@pytest.mark.parametrize("kind", ["hub", "firewalla", ""])
+def test_the_setup_page_needs_a_router_that_answers(passwords: dict[str, str], kind: str) -> None:
+    said = setup.do_action("network", "pair", {"kind": kind, "password": "good"})
+    assert said == {"ok": False, "detail": "It does not answer now. Scan your network again."}
+    assert passwords == {}
+
+
+@pytest.mark.usefixtures("orbi")
+def test_no_password_is_stored_when_the_settings_cannot_take_the_router(
+    full_instance_yaml: Path, passwords: dict[str, str]
+) -> None:
+    full_instance_yaml.write_text("instance: [", encoding="utf-8")
+    said = setup.do_action("network", "pair", {"kind": "orbi", "password": "good"})
+    assert said["ok"] is False
+    assert "YAML parse error" in said["detail"]
+    assert passwords == {}
 
 
 # ── Trifecta mirror best-effort (keychain is the guaranteed tier) ────

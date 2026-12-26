@@ -25,6 +25,14 @@ if TYPE_CHECKING:
     import httpx
 
 
+CONNECT_TIMEOUT_S = 5.0
+
+
+def connect_timeout(seconds: float) -> float:
+    """An answer can take minutes, a connection can not: the next model waits for the end of it."""
+    return min(float(seconds), CONNECT_TIMEOUT_S)
+
+
 class Capability(Flag):
     """What a provider can do. Combined as bitflags."""
 
@@ -74,9 +82,8 @@ class Attachment:
 class Message:
     """One turn in a chat.
 
-    ``attachments`` is the multimodal channel — providers that support
-    VISION inline the bytes; providers that don't either ignore or error
-    via capability gating.
+    ``attachments`` are the pictures of ``sanctum vision``. Only Gemini sends them. The other
+    providers send the text alone.
     """
 
     role: Literal["user", "assistant", "system"]
@@ -176,9 +183,7 @@ def lines_of(response: httpx.Response) -> Iterator[str]:
 class Provider(ABC):
     """Interface every provider must implement.
 
-    The router treats Provider instances as opaque. Capability gating
-    happens before dispatch so a provider that lacks ``VISION`` is
-    never asked to handle an image.
+    The router does not look at ``capabilities``: ``sanctum vision`` names its provider itself.
     """
 
     name: str

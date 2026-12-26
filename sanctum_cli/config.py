@@ -169,13 +169,21 @@ class Telemetry(StrictModel):
 # ─── Cloud backup pointers ──────────────────────────────────────────
 
 # The address of a store can have a password in it: rest:https://me:password@example.com/. It ends
-# at the last @ before the path. restic does not take one with a / in it, but its error shows it.
-_PASSWORD_IN_ADDRESS = re.compile(r"(://[^/\s:\[]*):(?:[^/\s]*|(?!\d+/)\S*)@")
+# at the last @ before the path. restic takes none with a / or a space in it, but its error shows it.
+_PASSWORD_IN_ADDRESS = re.compile(
+    r"(://[^/\s:\[]*):(?:[^/\s]*|(?!\d+/)\S*|(?!\s|\d+[:\s])[^/\"'\n]*)@"
+)
+# rclone takes settings in an address too: rclone:nas,pass=password:folder. Its errors show them.
+_SECRET_IN_RCLONE = re.compile(
+    r"(,[\w-]*(?:pass|secret|token|key|cred|sas|auth|cookie|header|grant|session)[\w-]*=)"
+    r"""(?:"(?:[^"]|"")*"|'(?:[^']|'')*')?[^,:\n]*""",
+    re.IGNORECASE,
+)
 
 
 def redact_password(text: str) -> str:
     """For a screen, a log or an error: the text with *** for the password in an address."""
-    return _PASSWORD_IN_ADDRESS.sub(r"\1:***@", text)
+    return _SECRET_IN_RCLONE.sub(r"\1***", _PASSWORD_IN_ADDRESS.sub(r"\1:***@", text))
 
 
 class CloudBackupRepo(StrictModel):
@@ -200,6 +208,8 @@ class CloudBackup(StrictModel):
 
 
 class UISettings(StrictModel):
+    """No command reads it. It stays, so that settings which have it stay valid."""
+
     color: Literal["auto", "always", "never"] = "auto"
     progress: Literal["auto", "rich", "none"] = "auto"
     json_default: bool = False
@@ -209,16 +219,7 @@ class UISettings(StrictModel):
 
 
 class ModuleConfig(StrictModel):
-    """Per-module operator overrides.
-
-    Only ``enabled`` for now (YAGNI). Keyed by module name under
-    ``cli.modules`` in instance.yaml, e.g.::
-
-        cli:
-          modules:
-            backup:
-              enabled: false
-    """
+    """No command reads it. It stays, so that settings which have it stay valid."""
 
     enabled: bool = True
 

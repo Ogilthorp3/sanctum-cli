@@ -211,6 +211,13 @@ def net_optimize(
         raise typer.Exit(code=0)
 
     pb = playbooks.BUILTINS.get(rep.isp, playbooks.BUILTINS["generic"])
+    if pb.alt_playbook and heal.overlap_for(heal.probe_posture()):
+        # The /1 of Bell's Advanced DMZ covers 0.x to 127.x: this LAN would lose the internet.
+        pb = playbooks.BUILTINS[pb.alt_playbook]
+        console.print(
+            "[yellow]![/] The addresses of your network do not work with Bell's Advanced DMZ. "
+            "This plan keeps your addresses:"
+        )
     console.print(render.render_plan(rep, pb), markup=False)
 
     if plan_only:

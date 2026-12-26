@@ -541,7 +541,34 @@ def _probe_network() -> dict[str, Any]:
             "on": bool(spine and spine.on_tailnet),
             "suffix": spine.suffix if spine else "",
         },
+        "gear": _routers(),
     }
+
+
+def _routers() -> list[dict[str, Any]]:
+    """The hub and the Orbi of this network. Sanctum can use them with their admin password."""
+    from sanctum_cli.commands import net as net_cmd
+    from sanctum_cli.commands import onboard
+
+    try:
+        net = onboard._net_context()
+        kinds = [kind for kind, _provider in onboard.detect_network_gear(net)]
+    except Exception:  # the rest of the scan is right without them
+        return []
+    labels = dict(onboard._NETWORK_GEAR_KINDS)
+    found = []
+    for kind in kinds:
+        service, user = net_cmd.device_keychain_ref(kind)
+        found.append(
+            {
+                "kind": kind,
+                "label": labels[kind],
+                "host": net.gateway_ip,
+                "user": user,
+                "stored": bool(onboard.password_on_this_mac(service=service, account=user)),
+            }
+        )
+    return found
 
 
 def _probe_firewalla() -> dict[str, Any]:
@@ -989,6 +1016,46 @@ def _act_firewalla(payload: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "detail": f"paired ✓ — {result.detail}"}
 
 
+def _act_router(kind: str, typed: str) -> dict[str, Any]:
+    """Keep the admin password of a hub or an Orbi, only when it takes it. As the setup in the
+    terminal does, and nothing changes on the device."""
+    from sanctum_cli.commands import net as net_cmd
+    from sanctum_cli.commands import onboard
+
+    net = onboard._net_context()
+    known = kind in dict(onboard._NETWORK_GEAR_KINDS)
+    provider = onboard._detect_kind(kind, net) if known else None
+    if provider is None:
+        return {"ok": False, "detail": "It does not answer now. Scan your network again."}
+    service, account = net_cmd.device_keychain_ref(kind)
+    before = onboard.password_on_this_mac(service=service, account=account)
+    if not typed and not before:
+        return {"ok": False, "detail": "First, type the password."}
+    try:
+        config.load_raw_if_present(config.instance_path())  # before a password goes anywhere
+        if not onboard.keep_if_it_works(
+            provider,
+            net=net,
+            service=service,
+            account=account,
+            before=before,
+            password=typed or before,
+        ):
+            stays = "The password on this Mac stays as it is" if before else "Nothing was stored"
+            said = "not connected. It did not take the password, or it did not answer"
+            return {"ok": False, "detail": f"{said}. {stays}."}
+        onboard.set_device_reference(
+            kind=kind,
+            brand=type(provider).brand,
+            host=net.gateway_ip or "",
+            keychain_service=service,
+            keychain_account=account,
+        )
+    except ConfigError as exc:
+        return {"ok": False, "detail": f"not connected: {_config_error_detail(exc)}"}
+    return {"ok": True, "detail": f"connected. Now `sanctum net {kind} status` works in Terminal."}
+
+
 def _act_ha(payload: dict[str, Any]) -> dict[str, Any]:
     """Verify-before-store HA Green pairing — mirrors the onboard ha-green gate:
     persist ONLY after the live "API running." marker answers for the candidate
@@ -1078,6 +1145,8 @@ def do_action(step: str, action: str, payload: dict[str, Any]) -> dict[str, Any]
         return _act_backup_keys(str(payload.get("id", "")), str(payload.get("secret", "")))
     if key == "family.save":
         return _act_family(payload)
+    if key == "network.pair":
+        return _act_router(str(payload.get("kind", "")), str(payload.get("password", "")).strip())
     if key == "firewalla.save":
         return _act_firewalla(payload)
     if key == "ha.save":

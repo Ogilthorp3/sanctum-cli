@@ -279,6 +279,7 @@ def _render(report: HomeReport) -> None:
         Overall.GREEN: "green",
         Overall.ATTENTION: "yellow",
         Overall.DEGRADED: "red",
+        Overall.UNKNOWN: "dim",
     }[report.overall]
     console.print(
         Panel(
@@ -372,6 +373,10 @@ def home_improve(
 ) -> None:
     report = collect_report()
     _render(report)
+    guard = next(row for row in report.rows if row.label == "CDN guard")
+    if guard.health is Health.UNKNOWN and not report.improve_safe and not force:
+        console.print(f"[yellow]![/] The CDN guard was not measured ({guard.detail}). Nothing was changed.")
+        raise typer.Exit(1)
     if not report.improve_safe and not force:
         console.print(
             "[green]✓[/] Nothing unsafe pending — CDN guard looks good. "

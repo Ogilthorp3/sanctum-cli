@@ -60,10 +60,12 @@ def test_bug_report_hides_the_new_kind_of_a_google_key() -> None:
     assert key[:12] not in bug_report_cmd.redact_text(f"401 for {key}, says Google")
 
 
-@pytest.mark.parametrize("password", ["s3cret", "s3cret!", "s3/cr@et"])
+@pytest.mark.parametrize("password", ["s3cret", "s3cret!", "s3/cr@et", "s3 cr@ et"])
 def test_bug_report_hides_an_address_with_a_password(password: str) -> None:
     said = bug_report_cmd.redact_text(f"no answer from rest:https://me:{password}@example.com:8000/x")
     assert said == "no answer from rest:https://<REDACTED_ADDRESS>/x"
+    said = bug_report_cmd.redact_text(f"no answer from rclone:nas,pass='{password}':x")
+    assert said == "no answer from rclone:nas,pass=***:x"
 
 
 def test_bug_report_cli_json_and_markdown(monkeypatch: pytest.MonkeyPatch) -> None:

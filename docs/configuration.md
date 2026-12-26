@@ -83,17 +83,6 @@ sanctum backup estimate photos
 sanctum backup run --recipe photos
 ```
 
-## Switch off 1 part
-
-```yaml
-cli:
-  modules:
-    backup:
-      enabled: false
-```
-
-`sanctum module list` shows the names of the parts.
-
 ## Settings for 1 command
 
 Put these in front of a command, or in your shell profile.

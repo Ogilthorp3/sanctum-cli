@@ -26,6 +26,7 @@ from sanctum_cli.providers.base import (
     Message,
     Provider,
     Usage,
+    connect_timeout,
     lines_of,
     without_the_key,
 )
@@ -79,15 +80,32 @@ class GeminiProvider(Provider):
 
             self._client: Any = genai.Client(
                 api_key=api_key,
-                http_options=genai_types.HttpOptions(timeout=int(cfg.timeout_s * 1000)),
+                http_options=genai_types.HttpOptions(
+                    base_url=self._own_address(cfg),
+                    timeout=int(cfg.timeout_s * 1000),
+                    client_args={"event_hooks": {"request": [self._connect_soon]}},
+                ),
             )
             self._http: httpx.Client | None = None
         else:
             self._client = None
             self._http = httpx.Client(
                 base_url=self._resolve_proxy_url(cfg),
-                timeout=float(cfg.timeout_s),
+                timeout=httpx.Timeout(
+                    float(cfg.timeout_s), connect=connect_timeout(cfg.timeout_s)
+                ),
             )
+
+    def _connect_soon(self, request: Any) -> None:
+        """The SDK knows only 1 time limit for the whole request. This is the one to connect."""
+        request.extensions["timeout"]["connect"] = connect_timeout(self._cfg.timeout_s)
+
+    @staticmethod
+    def _own_address(cfg: GeminiProviderConfig) -> str | None:
+        """The key goes to another address only when the settings say ``via: direct`` themselves.
+        In older ones, ``endpoint`` can be the address of a program of the user."""
+        said = "via" in cfg.model_fields_set and cfg.endpoint != DEFAULT_DIRECT_ENDPOINT
+        return cfg.endpoint if said else None
 
     @staticmethod
     def _resolve_proxy_url(cfg: GeminiProviderConfig) -> str:

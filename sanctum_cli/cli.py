@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path  # noqa: TC003 - Typer evaluates the annotation at decoration time
-from traceback import format_exception, format_tb
+from traceback import format_exception, format_exception_only, format_tb
 from typing import Annotated, Any
 
 import typer
@@ -179,8 +179,8 @@ def main(
     Pipes, scripts, and sentinels calling bare ``sanctum`` keep getting the
     banner and a clean exit; an automation must never hang in a REPL.
     """
-    if traceback:
-        sys.excepthook = _excepthook  # Typer put its own hook there when it started
+    # Typer put its own hook there when it started. It shows an error as it is, with its keys.
+    sys.excepthook = _excepthook if traceback else _say_what_went_wrong
 
     try:
         enforce_install_path()
@@ -1679,3 +1679,17 @@ def _say_where(exc: BaseException | None) -> None:
 def _excepthook(_exc_type: type[BaseException], exc: BaseException, _tb: object) -> None:
     """``--traceback``: an error that nobody foresaw, without keys and without variables."""
     sys.stderr.write(bug_report_cmd.redact_keys("".join(format_exception(exc))))
+
+
+def _say_what_went_wrong(
+    _exc_type: type[BaseException], exc: BaseException, _tb: object
+) -> None:
+    """An error that nobody foresaw: its first line, and the way to all of it."""
+    said = bug_report_cmd.redact_keys("".join(format_exception_only(exc)))
+    _report(
+        SanctumError(
+            said.partition("\n")[0],
+            fix="this is a bug in sanctum. Run `sanctum --traceback ...` with the rest of your "
+            "command, and report what it says",
+        )
+    )
