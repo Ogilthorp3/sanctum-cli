@@ -291,7 +291,7 @@ def collect(cfg: config.Config) -> dict[str, Any]:
         Path(cfg.cli.telemetry.path).expanduser(),
         cfg.cli.telemetry.aggregate_window_days,
     )
-    from sanctum_cli.commands import backup_schedule, chat
+    from sanctum_cli.commands import backup_schedule, chat, config_cmd
 
     return {
         "daily_backup": backup_schedule.as_dict(),
@@ -299,6 +299,7 @@ def collect(cfg: config.Config) -> dict[str, Any]:
         "host": socket.gethostname(),
         "default_provider": chat.who_answers(cfg.cli),
         "two_providers": chat.two_providers(cfg.cli),
+        "notes": config_cmd.notes(cfg.cli),
         "disk": disk,
         "backups": backups,
         "telemetry": telemetry,
@@ -394,6 +395,7 @@ def render_json(snap: dict[str, Any]) -> str:
         "backups": [_dataclass_dict(b) for b in snap["backups"]],
         "daily_backup": snap["daily_backup"],
         "telemetry": _dataclass_dict(snap["telemetry"]),
+        "notes": snap["notes"],
     }
     return json.dumps(out, indent=2)
 

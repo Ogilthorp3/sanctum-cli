@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import plistlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -298,6 +299,32 @@ def test_run_install_uses_sudo_without_dash_e_and_python_dash_i(monkeypatch, pro
     assert cmd[-3:] == ["-m", "sanctum_cli.service_user", "install"]
 
 
+def test_the_old_jobs_of_the_user_do_not_come_back_at_the_next_login(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The one of the proxy stayed. After a login, 2 proxies fought for the same port."""
+    system = tmp_path / "LaunchDaemons"
+    system.mkdir()
+    agents = tmp_path / "home" / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    for label in su.WAVE1_LABELS:
+        (agents / f"{label}.plist").write_text("old", encoding="utf-8")
+    monkeypatch.setattr(su, "DAEMON_DIR", system)
+    monkeypatch.setattr(su, "_run", lambda *_a, **_kw: None)
+    su._install_plists(tmp_path / "home")
+    assert sorted(file.name for file in agents.iterdir()) == sorted(
+        f"{label}.plist.disabled-wave1" for label in su.WAVE1_LABELS
+    )
+    assert {file.name for file in system.iterdir()} == {f"{label}.plist" for label in su.WAVE1_LABELS}
+
+
+@pytest.mark.parametrize("label", su.WAVE1_LABELS)
+def test_macos_does_not_slow_a_service_that_others_wait_for(label: str) -> None:
+    """The proxy was a background process: on a busy Mac, macOS gives those almost no time."""
+    job = plistlib.loads(su._package_asset(f"{label}.plist").encode("utf-8"))
+    assert job.get("ProcessType", "Standard") != "Background"
+
+
 def test_ensure_group_and_user_uses_locked_password_not_argv_token(monkeypatch, tmp_path):
     cmds: list[list[str]] = []
     monkeypatch.setattr(su.os, "geteuid", lambda: 0)
@@ -330,7 +357,9 @@ def test_acl_operator_tree_never_recurses_on_sanctum_or_secrets(monkeypatch, tmp
     (sanctum / "secrets" / "command-center-session.key").write_text("secret", encoding="utf-8")
     (sanctum / "secrets" / "ha-token").write_text("svc-tok", encoding="utf-8")
     (sanctum / "certs" / "ca.key").write_text("ca-key", encoding="utf-8")
-    (sanctum / "certs" / "ca.crt").write_text("ca-crt", encoding="utf-8")
+    needed = {"ca.crt", "server.crt", "server.key", "client.crt", "client.key"}
+    for name in needed:
+        (sanctum / "certs" / name).write_text(name, encoding="utf-8")
 
     cmds: list[list[str]] = []
     monkeypatch.setattr(su, "_run", lambda cmd, **_kw: cmds.append(list(cmd)) or su.subprocess.CompletedProcess(cmd, 0, "", ""))
@@ -349,7 +378,9 @@ def test_acl_operator_tree_never_recurses_on_sanctum_or_secrets(monkeypatch, tmp
     assert not any("command-center-session.key" in p for p in touched_files)
     assert not any("ca.key" in p for p in touched_files)
     assert any(p.endswith("ha-token") for p in touched_files)
-    assert any(p.endswith("ca.crt") for p in touched_files)
+    # The proxy of the new user could not read its own key.
+    opened = [c[-1] for c in cmds if c[:2] == ["chmod", "0640"]]
+    assert needed == {Path(p).name for p in opened if Path(p).parent.name == "certs"}
 
 
 def test_h13_acl_operator_tree_keeps_state_and_endocrine_non_group_writable(

@@ -58,10 +58,33 @@ def test_hub_reachable_is_attention() -> None:
     assert hub_row.health is Health.ATTENTION
 
 
-def test_unknown_probes_fail_open() -> None:
+def test_nothing_measured_is_no_alarm_and_no_all_clear() -> None:
     r = build_home_report(internet=None, wan=None, mss=None, armor=None, hub=None)
-    assert r.overall is Overall.GREEN  # all UNKNOWN → fail-open
+    assert r.overall is Overall.UNKNOWN
+    assert "protected" not in r.headline
     assert all(row.health is Health.UNKNOWN for row in r.rows)
+
+
+def test_a_check_that_did_not_run_is_named() -> None:
+    r = build_home_report(**_ok_inputs(mss=None, armor=None))
+    assert r.overall is Overall.UNKNOWN
+    assert r.headline.endswith("Not measured: CDN guard, Armor.")
+
+
+def test_half_a_measurement_is_no_all_clear() -> None:
+    r = build_home_report(**_ok_inputs(mss=MssGuard(True, None, "MSS1400=yes · mtu_probing=?")))
+    assert r.overall is Overall.UNKNOWN
+    assert r.headline.endswith("Not measured: CDN guard.")
+    assert r.improve_safe is False
+
+
+def test_what_is_broken_comes_before_what_is_unknown() -> None:
+    r = build_home_report(**_ok_inputs(mss=MssGuard(False, None, "no clamp"), armor=None))
+    assert r.overall is Overall.DEGRADED
+
+
+def test_the_optional_hub_does_not_take_the_green() -> None:
+    assert build_home_report(**_ok_inputs(hub=None)).overall is Overall.GREEN
 
 
 def test_private_wan_attention() -> None:

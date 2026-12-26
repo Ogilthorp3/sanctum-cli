@@ -222,7 +222,7 @@ def tick_cmd(
                 chitti = (
                     "broadcast→chitti OK"
                     if ok
-                    else "chitti broadcast skipped (unreachable)"
+                    else "chitti broadcast skipped (no answer, or refused)"
                 )
             else:
                 chitti = "dry-run (no broadcast)"

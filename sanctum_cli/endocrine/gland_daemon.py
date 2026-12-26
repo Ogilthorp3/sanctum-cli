@@ -42,6 +42,8 @@ import sys
 import time
 import urllib.request
 
+from sanctum_cli import control_plane
+
 from . import bloodstream
 from .gland import Panel, Signals, step_panel
 from .tick_deadline import EXIT_TEMPFAIL, TickDeadlineExceeded, bounded_tick
@@ -55,8 +57,7 @@ def read_memory_headroom_mb(*, timeout: float = 2.5) -> int | None:
     holds cortisol toward setpoint rather than fabricating "all calm" (the
     no-fabrication doctrine — a blind read is not a healthy read)."""
     try:
-        with urllib.request.urlopen(f"{bloodstream.chitti_base()}/fluid", timeout=timeout) as r:
-            doc = json.loads(r.read())
+        doc = json.loads(control_plane.call(f"{bloodstream.chitti_base()}/fluid", timeout=timeout))
     except Exception:
         return None
     try:
@@ -219,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
                     chitti = (
                         "broadcast→chitti OK"
                         if ok
-                        else "chitti broadcast skipped (unreachable)"
+                        else "chitti broadcast skipped (no answer, or refused)"
                     )
                 else:
                     chitti = "dry-run (no broadcast)"

@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`sanctum setup` takes the password of your Bell hub or your Orbi.** After the scan of your network, the
+  page shows a card for each one that it finds. Sanctum signs in with the password and keeps it only when
+  the device takes it. It changes nothing on the device. `sanctum onboard` does the same in Terminal.
+- **`sanctum config validate` names a setting that does nothing,** for example `cli.modules`. The notes are
+  in `sanctum config validate --json` and in `sanctum status --json` too.
+
+### Changed
+
+- **Sanctum waits 5 seconds for a connection, not minutes.** When a company or your own server does not
+  answer, the next model gets your question. Claude with an API key gets 3 tries first. A model that is
+  connected can still think as long as it needs.
+- **An error that nobody foresaw is 2 lines:** what went wrong, and how to get all of it for a bug report.
+  It shows no keys and no passwords. Before, it was a long piece of Python.
+- **`sanctum net home` says UNKNOWN when a check did not run,** and names the check. GREEN means that every
+  check ran and is right. `sanctum net home improve` changes nothing without a measurement.
+- **Enter works on every page of `sanctum setup`.** It presses the main button of the card that you type in.
+- **`sanctum hive swarm submit` asks for the model that `sanctum haus install` puts on a Mac with 32 GB or
+  more.** On a smaller Mac, name yours with `--model`.
+
+### Fixed
+
+- **`sanctum schedule` shows when the screens open and close on each day,** for each child and each screen:
+  the week, the weekend, a single day, the holidays, and a study period that runs. A child without hours in
+  your settings gets the hours of screen-time. When it cannot read an hour, it names it.
+- **`sanctum net optimize` looks at the addresses of your network first.** Bell's Advanced DMZ does not work
+  with addresses that begin with 0 to 127. With those, you get the plan that keeps your addresses.
+- **A password in the address of your backup store is always `***`,** also in an error, in the bug report,
+  in an address for rclone, and when it has a space or a `/` in it.
+- **The last page of `sanctum onboard` names what is missing for your backup:** restic, a newer restic, the
+  key of your store, or the token of your cloud. It gives the command for that one.
+- **`cli.providers.gemini.endpoint` works with `via: direct`.** Without `via`, your key goes only to Google,
+  and `sanctum config validate` says so.
+- **`sanctum endocrine` sees how much memory your Mac has left.** It shows the local services its token now,
+  as `sanctum self-test` does. Neither of them sends these calls to a proxy of your shell.
+- **After `sanctum service-user install`, the proxy can read its own certificates.** The old job of the proxy
+  does not start a second one, and macOS no longer slows the proxy down as a program in the background.
+- **`paths.armor_kit_dir` can begin with `~`.**
+
 ## [1.0.26] - 2026-12-25
 
 ### Added

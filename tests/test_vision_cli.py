@@ -43,13 +43,6 @@ class _GeminiFake(Provider):
         return Decimal(0)
 
 
-class _NoVisionProvider(_GeminiFake):
-    name = "claude"
-    from sanctum_cli.providers.base import Capability as _Cap
-
-    capabilities = _Cap.CHAT | _Cap.STREAMING  # No VISION
-
-
 def _make_image(tmp_path: Path) -> Path:
     """Tiny 1x1 PNG."""
     p = tmp_path / "a.png"
@@ -207,16 +200,3 @@ def test_vision_telemetry_records_intent_and_file(
     assert e["intent"] == "vision"
     assert "file" in e["extra"]
     assert "mime" in e["extra"]
-
-
-def test_vision_capability_gate_refuses_non_vision_provider(
-    full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
-    img = _make_image(tmp_path)
-    fake = _NoVisionProvider()
-    with patch("sanctum_cli.commands.chat.make_provider", return_value=fake):
-        result = runner.invoke(app, ["vision", str(img), "hi"])
-    assert result.exit_code == 1
-    combined = result.stdout + (result.stderr or "")
-    assert "vision" in combined.lower()

@@ -43,6 +43,7 @@ from sanctum_cli.hive.swarm_crypto import (
     pubkey_fingerprint,
 )
 from sanctum_cli.hive.swarm_types import (
+    DEFAULT_BASE_MODEL,
     ConsensusMode,
     SwarmProject,
     TaskKind,
@@ -165,7 +166,7 @@ def swarm_submit(
     trust_zone: Annotated[
         TrustZone, typer.Option("--trust-zone", help="open_hive or trusted_circle.")
     ] = TrustZone.OPEN_HIVE,
-    base_model: Annotated[str, typer.Option("--model", help="Target Apple Silicon model.")] = "Qwen3.8-27B-4bit",
+    base_model: Annotated[str, typer.Option("--model", help="Target Apple Silicon model.")] = DEFAULT_BASE_MODEL,
     required_ram_gb: Annotated[int, typer.Option("--ram-gb", help="Minimum worker unified RAM (GB).")] = 16,
     redundancy: Annotated[int, typer.Option("--redundancy", help="Byzantine verifier quorum (1-5).")] = 1,
     coordinator: Annotated[str, typer.Option("--coordinator", help="Coordinator URL.")] = "",
@@ -488,7 +489,7 @@ def run_swarm_drill(*, live_mlx: bool = False, mlx_url: str = "https://127.0.0.1
             kind=TaskKind.DILOCO_STEP,
             payload={
                 "round_num": 1,
-                "base_model": "Qwen3.8-27B-4bit",
+                "base_model": DEFAULT_BASE_MODEL,
                 "base_hash": "sha256:" + "a" * 64,
                 "dataset_ref": "open-quebec-reasoning-v1",
                 "local_steps": 200,
@@ -556,7 +557,7 @@ def run_swarm_drill(*, live_mlx: bool = False, mlx_url: str = "https://127.0.0.1
                 title="Live MLX Silicon Verification",
                 kind=TaskKind.INFERENCE_MAP,
                 trust_zone=TrustZone.TRUSTED_CIRCLE,
-                base_model="Qwen3.8-27B-4bit",
+                base_model=DEFAULT_BASE_MODEL,
                 required_ram_gb=16,
                 max_tokens=48,
             )

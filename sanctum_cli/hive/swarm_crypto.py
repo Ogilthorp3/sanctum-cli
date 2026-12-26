@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sanctum_cli.hive.swarm_types import (
+    DEFAULT_BASE_MODEL,
     ConsensusMode,
     DiLoCoDelta,
     SwarmProject,
@@ -150,7 +151,7 @@ def build_signed_project(
     kind: TaskKind,
     description: str = "",
     trust_zone: TrustZone = TrustZone.OPEN_HIVE,
-    base_model: str = "Qwen3.8-27B-4bit",
+    base_model: str = DEFAULT_BASE_MODEL,
     required_ram_gb: int = 16,
     redundancy: int = 1,
     consensus_mode: ConsensusMode = ConsensusMode.EXACT_HASH,

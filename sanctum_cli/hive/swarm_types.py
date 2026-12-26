@@ -16,6 +16,7 @@ from enum import StrEnum
 from typing import Any
 
 __all__ = [
+    "DEFAULT_BASE_MODEL",
     "MAX_OUTPUT_BYTES",
     "MAX_PAYLOAD_BYTES",
     "ConsensusMode",
@@ -34,6 +35,9 @@ __all__ = [
     "sha256_canonical",
     "validate_safe_payload",
 ]
+
+# What ``sanctum haus install`` puts on a Mac with 32 GB or more. A worker answers with its own model.
+DEFAULT_BASE_MODEL = "Duckets/Arete-27B-MLX-4bit"
 
 MAX_PAYLOAD_BYTES = 64 * 1024
 MAX_OUTPUT_BYTES = 128 * 1024
@@ -329,7 +333,7 @@ class SwarmProject:
             description=str(data.get("description", "")),
             kind=TaskKind(str(data["kind"])),
             trust_zone=TrustZone(str(data.get("trust_zone", TrustZone.OPEN_HIVE.value))),
-            base_model=str(data.get("base_model", "Qwen3.8-27B-4bit")),
+            base_model=str(data.get("base_model", DEFAULT_BASE_MODEL)),
             required_ram_gb=int(data.get("required_ram_gb", 16)),
             redundancy=int(data.get("redundancy", 1)),
             consensus_mode=ConsensusMode(

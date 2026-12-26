@@ -498,18 +498,24 @@ def _new_keys(store: config.CloudBackupRepo, gone: str, *, no_open: bool, yes: b
     return True
 
 
-def _no_backup_yet(*, has_store: bool) -> str:
+def _no_backup_yet(store: config.CloudBackupRepo | None) -> str:
     """What the last screen says when the setup went on without a backup."""
-    if has_store:
-        return (
-            "No backup yet, because the keys of your backup store are not on this Mac. Bring them "
-            "back with `sanctum keys restore FILE`, or run `sanctum onboard` again."
-        )
-    if not shutil.which("restic"):
+    if not shutil.which("restic"):  # without it, the next run stops at the same place
         return "No backup yet. Run `brew install restic`, then `sanctum onboard` again."
     if old := b2.old_restic():
         return f"No backup yet: {old.words}. Then run `sanctum onboard` again."
-    return "No backup yet. When you want one, run `sanctum onboard` again."
+    if store is None:
+        return "No backup yet. When you want one, run `sanctum onboard` again."
+    if what := {"r2": "R2 token", "b2": "B2 key"}.get(lost_keys(store)):
+        return (
+            f"No backup yet, because the {what} of your backup store is not on this Mac. Run "
+            "`sanctum onboard` again: it takes a new one. Or bring the old one back with "
+            "`sanctum keys restore FILE`."
+        )
+    return (
+        "No backup yet, because the keys of your backup store are not on this Mac. Bring them "
+        "back with `sanctum keys restore FILE`, or run `sanctum onboard` again."
+    )
 
 
 def _offer_daily_backup(*, recipe: str, yes: bool) -> None:
@@ -726,7 +732,7 @@ def onboard_command(
             "tripping a known file through your cloud bucket. " + _tail
         )
     elif canary is CanaryOutcome.NO_BACKUP:
-        _intro = _no_backup_yet(has_store=_store(cfg, rcp) is not None) + "\n"
+        _intro = _no_backup_yet(_store(cfg, rcp)) + "\n"
     else:
         _intro = _tail
     _try = (
@@ -1409,6 +1415,8 @@ def _settings_for_a_key(kind: str) -> dict[str, Any]:
     not_ours = {name: value for name, value in chosen.items() if name != "keychain"}
     if not_ours.get("model") == _OUR_OLD_MODEL:
         del not_ours["model"]
+    if "via" not in chosen:  # their address did nothing until now: it must not get a new key
+        not_ours.pop("endpoint", None)
     return CLOUDS[kind].settings | not_ours
 
 
@@ -3177,16 +3185,8 @@ def _run_network_gear(*, yes: bool) -> bool:
 def _takes_the_password(
     provider: DeviceProvider, *, net: NetContext, service: str, account: str, label: str
 ) -> bool:
-    """Ask for the admin password of a device, and keep it only when the device takes it.
-
-    The providers read the password from the Keychain, so a new one goes in there before the try.
-    When the try fails, the password from before comes back: a typo, Enter, or a router that is
-    off must not cost the user a password that works. Nothing changes on the device.
-    """
-    try:
-        before = keychain.read(account=account, service=service)
-    except KeychainEntryMissingError:
-        before = ""
+    """Ask for the admin password of a device, and keep it only when the device takes it."""
+    before = password_on_this_mac(service=service, account=account)
     enter = "enter keeps the one on this Mac" if before else "enter to skip"
     typed = Prompt.ask(
         f"  {label} admin password ({enter})", password=True, default="", show_default=False
@@ -3194,7 +3194,41 @@ def _takes_the_password(
     if not typed and not before:
         console.print(f"  [dim]no password, so {label} is skipped[/]")
         return False
-    password = typed or before
+    works = keep_if_it_works(
+        provider, net=net, service=service, account=account, before=before, password=typed or before
+    )
+    if not works:
+        stays = "The password on this Mac stays as it is" if before else "Nothing was stored"
+        console.print(
+            f"  [red]✗[/] {label} not paired — it did not take the password, or it did not answer. "
+            f"{stays}. `sanctum onboard` asks again."
+        )
+    return works
+
+
+def password_on_this_mac(*, service: str, account: str) -> str:
+    """The password of a device in the Keychain. Empty when there is none."""
+    try:
+        return keychain.read(account=account, service=service)
+    except KeychainEntryMissingError:
+        return ""
+
+
+def keep_if_it_works(
+    provider: DeviceProvider,
+    *,
+    net: NetContext,
+    service: str,
+    account: str,
+    before: str,
+    password: str,
+) -> bool:
+    """Try the admin password of a device, and keep it only when the device takes it.
+
+    The providers read the password from the Keychain, so a new one goes in there before the try.
+    When the try fails, the password from before comes back: a typo, Enter, or a router that is
+    off must not cost the user a password that works. Nothing changes on the device.
+    """
     works = False
     try:
         if password != before:
@@ -3206,12 +3240,6 @@ def _takes_the_password(
                 store_device_secret(service=service, account=account, secret=before)
             else:
                 _revoke_device_secret(service=service, account=account)
-    if not works:
-        stays = "The password on this Mac stays as it is" if before else "Nothing was stored"
-        console.print(
-            f"  [red]✗[/] {label} not paired — it did not take the password, or it did not answer. "
-            f"{stays}. `sanctum onboard` asks again."
-        )
     return works
 
 

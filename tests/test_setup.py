@@ -407,6 +407,12 @@ def test_the_ai_pane_has_1_button_and_nobody_leaves_a_key_behind() -> None:
     # A field with a name would put its key into the address when a form is sent the normal way.
     assert "form.onsubmit=(e)=>{ e.preventDefault(); run(" in PAGE
     assert not re.search(r"<(?:input|select|textarea)[^>]*\sname=", PAGE)
+    # Enter in a field outside a form does what the button beside it does.
+    enter = PAGE[PAGE.index("$('#pane').addEventListener('keydown'") : PAGE.index("function showResult(")]
+    assert "e.key!=='Enter' || e.isComposing || e.target.tagName!=='INPUT' || e.target.form" in enter
+    assert "const main='.btn:not(.sec):not(.ghost)', card=e.target.closest('.card');" in enter
+    assert "(card && $(main,card)) || $(main,$('#pane'))" in enter
+    assert "if(button) button.click();" in enter
     # Every way to another step asks first when there is still a key in a field.
     go = PAGE[PAGE.index("function go(to){") : PAGE.index("  cur=to; render();")]
     assert "if($$('#pane input[type=password]').some(el=>el.value.trim()) &&" in go

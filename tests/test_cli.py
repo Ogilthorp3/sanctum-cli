@@ -8,7 +8,6 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 import pytest
-import typer.main
 from typer.testing import CliRunner
 
 from sanctum_cli.cli import app
@@ -164,7 +163,10 @@ WORDS = "error: it did not work\nfix: try again\n"
 
 def _foresee_nothing(**_: Any) -> None:
     passphrase = SETTING
-    raise RuntimeError(f"the server refused {KEY} and {len(passphrase)} more")
+    raise RuntimeError(f"the server refused {KEY} at https://me:s3cret@x/, {len(passphrase)}")
+
+
+REFUSED = "RuntimeError: the server refused <REDACTED_ANTHROPIC_KEY> at https://me:***@x/, 26\n"
 
 
 def _put_it_in_words(*_args: Any, **_options: Any) -> None:
@@ -202,19 +204,25 @@ def test_traceback_shows_where_an_unforeseen_error_came_from(
     assert said.startswith("Traceback (most recent call last):\n")
     assert f'  File "{__file__}", line ' in said
     assert ", in _foresee_nothing\n" in said
-    assert said.endswith("RuntimeError: the server refused <REDACTED_ANTHROPIC_KEY> and 26 more\n")
+    assert said.endswith(f"\n{REFUSED}")
     assert KEY not in said
     assert SETTING not in said
 
 
 @pytest.mark.usefixtures("shell_hook")
-def test_without_the_option_typer_shows_an_unforeseen_error(
+def test_an_unforeseen_error_is_2_lines(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Before, it was a frame of Python that showed keys and passwords as they are."""
     monkeypatch.setattr(config_cmd, "validate_command", _foresee_nothing)
-    code, _ = _shell(["config", "validate"], capsys)
+    args = ["config", "validate"]
+    code, said = _shell(args, capsys)
     assert code == 1
-    assert sys.excepthook is typer.main.except_hook
+    assert said.startswith(f"error: {REFUSED}fix: ")
+    assert said.count("\n") == 2
+    advice = re.search("`sanctum (.*?) ...`", said)
+    assert advice, said
+    assert "in _foresee_nothing" in _shell([advice[1], *args], capsys)[1]
 
 
 @pytest.mark.usefixtures("shell_hook")

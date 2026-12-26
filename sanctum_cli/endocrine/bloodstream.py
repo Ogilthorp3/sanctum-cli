@@ -33,10 +33,11 @@ from __future__ import annotations
 import json
 import os
 import time
-import urllib.request
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
+
+from sanctum_cli import control_plane
 
 from .gland import Panel, samskara_record
 
@@ -146,16 +147,8 @@ def broadcast_to_chitti(panel: Panel, *, timeout: float = 3.0) -> bool:
     file mirror is the durable channel) — the gland keeps stepping.
     """
     rec = samskara_record(panel)
-    body = json.dumps(rec).encode()
-    req = urllib.request.Request(
-        f"{chitti_base()}/action",
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            r.read()
+        control_plane.call(f"{chitti_base()}/action", json.dumps(rec).encode(), timeout=timeout)
         return True
     except Exception:
         return False

@@ -41,7 +41,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
-from sanctum_cli import brain, config, proxyd, upkeep
+from sanctum_cli import brain, config, control_plane, proxyd, upkeep
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -476,37 +476,13 @@ def probe_tcc_grants() -> ProbeResult:
         return ProbeResult(False, f"TCC.db read failed: {e} (needs FDA on Terminal)")
 
 
-def _control_plane_ipc_token() -> str | None:
-    """Read the local control-plane IPC Bearer token (env or ~/.sanctum/secrets)."""
-    env_tok = os.environ.get("SANCTUM_CONTROL_PLANE_IPC_TOKEN", "").strip()
-    if env_tok:
-        return env_tok
-    token_path = Path.home() / ".sanctum/secrets/control-plane-ipc.token"
-    try:
-        if token_path.is_file():
-            tok = token_path.read_text(encoding="utf-8").strip()
-            if tok:
-                return tok
-    except OSError:
-        return None
-    return None
-
-
 def probe_r2d2_heartbeat() -> ProbeResult:
     """R2D2 supervisor reports a recent cycle to chitti."""
     if rest := _rests("haus.sanctum.r2d2", "haus.sanctum.chitti"):
         return rest
     try:
-        headers: dict[str, str] = {}
-        token = _control_plane_ipc_token()
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        req = urllib.request.Request(
-            "http://127.0.0.1:2188/samskara?service=r2d2&pattern=cycle&limit=1",
-            headers=headers,
-        )
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
-            data = json.loads(resp.read())
+        url = "http://127.0.0.1:2188/samskara?service=r2d2&pattern=cycle&limit=1"
+        data = json.loads(control_plane.call(url, timeout=2.5))
         actions = data.get("actions", [])
         if not actions:
             return ProbeResult(False, f"no chitti heartbeat for r2d2{_start_it()}")

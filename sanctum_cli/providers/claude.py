@@ -29,6 +29,7 @@ from sanctum_cli.providers.base import (
     Message,
     Provider,
     Usage,
+    connect_timeout,
     without_the_key,
 )
 
@@ -51,8 +52,9 @@ class ClaudeProvider(Provider):
     def __init__(self, cfg: ClaudeProviderConfig, api_key: str | None) -> None:
         self._cfg = cfg
         self._api_key = api_key
+        seconds, connect = float(cfg.timeout_s), connect_timeout(cfg.timeout_s)
         if cfg.via == "direct":
-            from anthropic import Anthropic
+            from anthropic import Anthropic, Timeout
 
             if not api_key:
                 msg = "via=direct requires an API key from Keychain"
@@ -60,12 +62,14 @@ class ClaudeProvider(Provider):
             self._sdk: Any = Anthropic(
                 api_key=api_key,
                 base_url=cfg.endpoint,
-                timeout=float(cfg.timeout_s),
+                timeout=Timeout(seconds, connect=connect),
                 max_retries=cfg.max_retries,
             )
         else:
             self._sdk = None
-        self._http = httpx.Client(base_url=cfg.endpoint, timeout=float(cfg.timeout_s))
+        self._http = httpx.Client(
+            base_url=cfg.endpoint, timeout=httpx.Timeout(seconds, connect=connect)
+        )
 
     # ─── chat ──────────────────────────────────────────────────────
 

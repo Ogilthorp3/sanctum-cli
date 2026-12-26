@@ -21,7 +21,7 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 
-from sanctum_cli import __version__, brain, hive_pulse
+from sanctum_cli import __version__, brain, config, hive_pulse
 from sanctum_cli.commands import haus_cmd
 from sanctum_cli.mesh.metrics import detect_chip, detect_os, detect_ram_gb
 
@@ -61,12 +61,13 @@ _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 def redact_text(raw: str) -> str:
     """Scrub secrets, PII, usernames, and private network addresses from text."""
-    return _without(_REDACTION_PATTERNS, raw)
+    return _without(_REDACTION_PATTERNS, config.redact_password(raw))
 
 
 def redact_keys(raw: str) -> str:
-    """Scrub keys and tokens only. For a report that its user reads: names and addresses stay."""
-    return _without(_KEY_PATTERNS, raw)
+    """Scrub keys, tokens and passwords in addresses. For a report that its user reads: names and
+    addresses stay."""
+    return _without(_KEY_PATTERNS, config.redact_password(raw))
 
 
 def _without(patterns: tuple[tuple[re.Pattern[str], str], ...], text: str) -> str:

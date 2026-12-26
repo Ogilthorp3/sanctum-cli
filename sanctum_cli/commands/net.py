@@ -211,6 +211,17 @@ def net_optimize(
         raise typer.Exit(code=0)
 
     pb = playbooks.BUILTINS.get(rep.isp, playbooks.BUILTINS["generic"])
+    # A Mac on a cable can have no Wi-Fi address. Its gateway is in the same network.
+    gateway = f"{detect.parse_default_gateway(runner(('route',)))}/32"
+    if pb.alt_playbook and (
+        detect.lan_conflicts_with_bell_dmz(gateway) or heal.overlap_for(heal.probe_posture())
+    ):
+        # The /1 of Bell's Advanced DMZ covers 0.x to 127.x: this LAN would lose the internet.
+        pb = playbooks.BUILTINS[pb.alt_playbook]
+        console.print(
+            "[yellow]![/] The addresses of your network do not work with Bell's Advanced DMZ. "
+            "This plan keeps your addresses:"
+        )
     console.print(render.render_plan(rep, pb), markup=False)
 
     if plan_only:

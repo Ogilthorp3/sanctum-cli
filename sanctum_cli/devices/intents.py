@@ -351,7 +351,10 @@ def _armor_kit_dir() -> str:
     fresh operator whose ``sanctum-singlenat-armor`` lives elsewhere
     points BOTH deploy seams at their own checkout with one config key.
     """
-    return str(config.instance_value("paths.armor_kit_dir", _DEFAULT_ARMOR_KIT_DIR))
+    kit = str(config.instance_value("paths.armor_kit_dir", _DEFAULT_ARMOR_KIT_DIR))
+    with contextlib.suppress(RuntimeError):  # a ~name that nobody has stays as it is
+        kit = str(Path(kit).expanduser())
+    return kit
 
 
 def _default_armor_installer() -> ArmorInstaller:

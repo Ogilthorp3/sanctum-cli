@@ -562,7 +562,16 @@ def _acl_operator_tree(op_home: Path) -> None:
         if clients.is_dir() and not clients.is_symlink():
             _run(["chgrp", SERVICE_USERNAME, str(clients)], check=False)
             _run(["chmod", "g+rx", str(clients)], check=False)
-        for rel in ("ca.crt", "clients/canary.crt", "clients/canary-pkcs8.key"):
+        # The proxy runs as the new user. It needs its own key and the one that opens the brain.
+        for rel in (
+            "ca.crt",
+            "server.crt",
+            "server.key",
+            "client.crt",
+            "client.key",
+            "clients/canary.crt",
+            "clients/canary-pkcs8.key",
+        ):
             cf = certs / rel
             if cf.is_file() and not cf.is_symlink():
                 _run(["chgrp", SERVICE_USERNAME, str(cf)], check=False)
@@ -589,7 +598,7 @@ def _acl_operator_tree(op_home: Path) -> None:
 
 
 def _install_plists(op_home: Path) -> None:
-    dest = Path("/Library/LaunchDaemons")
+    dest = DAEMON_DIR
     op_uid = None
     sudo_user = os.environ.get("SUDO_USER")
     if sudo_user:
@@ -624,7 +633,7 @@ def _install_plists(op_home: Path) -> None:
 
     # disable operator-side agents that would double-run
     agents = op_home / "Library" / "LaunchAgents"
-    for label in ("haus.sanctum.force-flow", "haus.sanctum.memory-vault"):
+    for label in WAVE1_LABELS:
         agent = agents / f"{label}.plist"
         disabled = agents / f"{label}.plist.disabled-wave1"
         if agent.is_file() and not disabled.is_file():

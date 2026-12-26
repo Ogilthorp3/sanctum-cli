@@ -23,6 +23,7 @@ from sanctum_cli.providers.base import (
     Message,
     Provider,
     Usage,
+    connect_timeout,
     lines_of,
 )
 
@@ -96,7 +97,7 @@ class MlxLocalProvider(Provider):
             headers = {"Authorization": f"Bearer {token}"}
         self._client = httpx.Client(
             base_url=cfg.endpoint,
-            timeout=float(cfg.timeout_s),
+            timeout=httpx.Timeout(float(cfg.timeout_s), connect=connect_timeout(cfg.timeout_s)),
             headers=headers,
             verify=verify,
             follow_redirects=False,

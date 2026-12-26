@@ -191,9 +191,7 @@ def probe_mss() -> MssGuard | None:
         "test -x /home/pi/.firewalla/config/sanctum-mss-fastly-fix.sh && echo SCRIPT=yes || echo SCRIPT=no",
         timeout=12,
     )
-    if code != 0 and "no firewalla" in out:
-        return None
-    if code == 124:
+    if code != 0:  # no key, no answer, or the box refused the key
         return None
     mss_ok = "set-mss 1400" in out or "--set-mss 1400" in out
     probing_ok = None
@@ -279,6 +277,7 @@ def _render(report: HomeReport) -> None:
         Overall.GREEN: "green",
         Overall.ATTENTION: "yellow",
         Overall.DEGRADED: "red",
+        Overall.UNKNOWN: "dim",
     }[report.overall]
     console.print(
         Panel(
@@ -372,6 +371,10 @@ def home_improve(
 ) -> None:
     report = collect_report()
     _render(report)
+    guard = next(row for row in report.rows if row.label == "CDN guard")
+    if guard.health is Health.UNKNOWN and not report.improve_safe and not force:
+        console.print(f"[yellow]![/] The CDN guard was not measured ({guard.detail}). Nothing was changed.")
+        raise typer.Exit(1)
     if not report.improve_safe and not force:
         console.print(
             "[green]✓[/] Nothing unsafe pending — CDN guard looks good. "
